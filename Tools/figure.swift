@@ -363,7 +363,7 @@ func bakePeace(_ values: inout [Float], _ clip: Clip) {
         for c in 0..<4 { values[offset+chest+c] = rotation[c] }
     }
 }
-func fitMovingSkirt(_ guides: [Int], running: Bool, world: [simd_float4x4], values: inout [Float], base: Int) {
+func fitMovingSkirt(_ guides: [Int], running: Bool, wideStance: Bool = false, world: [simd_float4x4], values: inout [Float], base: Int) {
     let pelvis = rotation(of:world[hips]) * rotation(of:newBind[hips]).inverse
     func thigh(_ side: String) -> SIMD3<Float> {
         let line = world[joint(side+"Leg")][3] - world[joint(side+"UpLeg")][3]
@@ -378,7 +378,9 @@ func fitMovingSkirt(_ guides: [Int], running: Bool, world: [simd_float4x4], valu
         let forward = front ? max(0,leg.z) : min(0,leg.z)
         let strideLift = running && front ? max(0,forward-0.54) : 0
         let bend = simd_quatf(angle:-0.72*forward-0.64*strideLift,axis:SIMD3(1,0,0))
-        let flare = simd_quatf(angle:0.42*leg.x,axis:SIMD3(0,0,1))
+        // A wide squat spreads the thighs further than this flare follows; open the skirt the rest of the way.
+        let spread = wideStance ? (leg.x < 0 ? -1 : 1)*1.6*max(0,abs(leg.x)-0.4) : 0
+        let flare = simd_quatf(angle:0.42*leg.x+spread,axis:SIMD3(0,0,1))
         let desired = pelvis * flare * bend * rotation(of:newBind[i])
         let parent = joints[i].parent
         let local = simd_normalize(rotation(of:world[parent]).inverse * desired).vector
@@ -487,6 +489,7 @@ func bake(_ values:inout [Float],_ clip:Clip, supplementalDance: Bool = false) {
         "LeftForeArm","RightForeArm","LeftLeg","RightLeg","HeadTop_End"].map(joint) : supports
     let adjustsHair = clip.name == "HairBrush"
     let evaluated = !seated && !adjustsHair && !movingSkirt ? legs : Array(joints.indices)
+    var runLifts=[Float]()
     for frame in 0..<clip.frames {
         let base=clip.offset+frame*count*10
         for i in evaluated {
@@ -501,6 +504,9 @@ func bake(_ values:inout [Float],_ clip:Clip, supplementalDance: Bool = false) {
             let p=joints[i].parent,local=trs(values,base+i*10)
             newWorld[i]=p<0 ? local:newWorld[p]*local
         }
+        // The run lowers its high steps below. Grounding on that lowered foot would hoist the whole body
+        // for a frame or two each stride, so the run keeps the floor contact of the fitted source pose.
+        let fittedLow=floorSupports.map{newWorld[$0][3].y}.min()!
         if seated {
             for i in cloth {
                 let offset = oldWorld[i][3] - oldWorld[hips][3]
@@ -527,7 +533,7 @@ func bake(_ values:inout [Float],_ clip:Clip, supplementalDance: Bool = false) {
                     newWorld[i]=p<0 ? local:newWorld[p]*local
                 }
             }
-            fitMovingSkirt(cloth,running:running,world:newWorld,values:&values,base:base)
+            fitMovingSkirt(cloth,running:running,wideStance:clip.name == "Dancing_Twerk",world:newWorld,values:&values,base:base)
         }
         if seated { relaxCrossedKnee(world:newWorld,values:&values,base:base) }
         if adjustsHair {
@@ -539,13 +545,28 @@ func bake(_ values:inout [Float],_ clip:Clip, supplementalDance: Bool = false) {
         }
         // Retain the source clip's foot contact and jump height, even with bent knees.
         let low=floorSupports.map{oldWorld[$0][3].y}.min()!
-        let lift=low*scale-floorSupports.map{newWorld[$0][3].y}.min()!
+        let lift=low*scale-(running ? fittedLow : floorSupports.map{newWorld[$0][3].y}.min()!)
         if clip.name=="Jump" {clearance.append(low)}
+        if running {runLifts.append(lift)}
         values[base+hips*10+1]+=lift
         values[base+coin*10+1]+=lift
         if seated {
             // Feet of the chair stay grounded; its seat follows the seated pelvis.
             values[base+seat*10+8] *= 1+(extra+lift)/(0.28*scale)
+        }
+    }
+    if running && runLifts.count > 2 {
+        // Both feet leave the floor mid-stride, so the per-frame contact jitters. Smooth it around the loop;
+        // the hips then keep the even bob of the source run. The last frame repeats the first.
+        let cycle=runLifts.count-1
+        let weights:[Float]=[1,4,6,4,1]
+        for frame in 0..<runLifts.count {
+            var sum:Float=0
+            for (k,w) in weights.enumerated() { sum+=w*runLifts[((frame%cycle)+k-2+cycle)%cycle] }
+            let delta=sum/16-runLifts[frame]
+            let base=clip.offset+frame*count*10
+            values[base+hips*10+1]+=delta
+            values[base+coin*10+1]+=delta
         }
     }
     if clip.name == "CrossPeace" { bakePeace(&values, clip) }
