@@ -536,12 +536,39 @@ final class DenimPose {
         }
     }
 
+    /// Knee bend and hip flexion of each leg, for the creases in the denim shader.
+    private var shownFolds = SIMD4<Float>(repeating:-1)
+    private func updateFolds(_ bones:[SCNNode], _ root:SCNNode) {
+        let pelvis=bones[hips].simdConvertTransform(matrix_identity_float4x4,to:root)*inverse[hips]
+        let up=unit(pelvis.columns.1.xyz), front=unit(pelvis.columns.2.xyz)
+        var folds=SIMD4<Float>.zero
+        for side in 0..<2 {
+            let ids=chains[side]
+            let a=bones[ids[0]].simdConvertPosition(.zero,to:root)
+            let b=bones[ids[1]].simdConvertPosition(.zero,to:root)
+            let c=bones[ids[2]].simdConvertPosition(.zero,to:root)
+            let thigh=unit(b-a)
+            folds[side]=acos(min(1,max(-1,simd_dot(thigh,unit(c-b)))))
+            folds[side+2]=acos(min(1,max(-1,-simd_dot(thigh,up))))*ease(-0.05,0.3,simd_dot(thigh,front))
+        }
+        // Quantise so a still pose does not rewrite the material every frame.
+        folds=(folds*200).rounded(.toNearestOrAwayFromZero)/200
+        guard folds != shownFolds else { return }
+        shownFolds=folds
+        for material in geometry.materials where material.name=="denim" && material.shaderModifiers != nil {
+            for (key,value) in zip(["kneeLeft","kneeRight","hipLeft","hipRight"],[folds.x,folds.y,folds.z,folds.w]) {
+                material.setValue(value,forKey:key)
+            }
+        }
+    }
+
     func update(seat: Float, action:PetAction?, time:Double?) {
         let bones=character.skinBones
         let root=character.root
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
+        updateFolds(bones,root)
         if seat>0.9999 {
             draw.isHidden=true; original.isHidden=false
             lastSeat=seat
