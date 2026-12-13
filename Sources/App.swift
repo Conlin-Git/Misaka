@@ -35,7 +35,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var carried = false
     private var lastMouse = NSPoint.zero
     private var mouseMovedAt = 0.0
-    private var nextAutoAction = 0.0
+    /// When the automatic schedule last restarted; the next automatic action follows after the chosen interval.
+    private var autoSince = 0.0
     private var lastAction: PetAction?
     private var resizeAfterDrag = false
     private let defaults=UserDefaults.standard
@@ -63,7 +64,23 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var updater:SPUStandardUpdaterController?
     /// The version a scheduled check found; the status menu offers it instead of a window popping up.
     private var waitingUpdate:String?
-    private var activeProfile:Profile {library.profile(library.active)}
+    private var activeProfile:Profile {saveYaw();return library.profile(library.active)}
+    /// The camera turn waiting to be saved. Scrolling sends dozens of events a second, and every save
+    /// republishes the profiles, which re-renders the open settings window; so the turn is saved once it rests.
+    private var pendingYaw:Float?, yawTimer:Timer?
+    private func scheduleYawSave(_ yaw:Float) {
+        pendingYaw=yaw
+        yawTimer?.invalidate()
+        let timer=Timer(timeInterval:0.4,repeats:false) { [weak self] _ in self?.saveYaw() }
+        RunLoop.main.add(timer,forMode:.common)
+        yawTimer=timer
+    }
+    private func saveYaw() {
+        yawTimer?.invalidate();yawTimer=nil
+        guard let yaw=pendingYaw else {return}
+        pendingYaw=nil
+        var p=activeProfile;p.yaw=yaw;library.save(p)
+    }
     func applicationDidFinishLaunching(_ notification:Notification) {
         IntentCommands.handler = { [weak self] command in self?.perform(command) }
         do {
@@ -85,7 +102,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 try apply(library.profile("original"));library.error="上次的角色载入失败，已恢复御坂美琴。"+problem
             }
             view.onCamera={ [weak self] yaw in
-                guard let self else{return};var p=self.activeProfile;p.yaw=yaw;self.library.save(p)
+                self?.scheduleYawSave(yaw)
             }
             library.onDesktopSizeChange={ [weak self] in
                 self?.resizePet()
@@ -123,7 +140,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             image.accessibilityDescription="御坂美琴"
             item.button?.image=image;item.button?.toolTip="Misaka";item.menu=makeStatusMenu()
             panel.orderFrontRegardless()
-            nextAutoAction=ProcessInfo.processInfo.systemUptime+15
+            autoSince=ProcessInfo.processInfo.systemUptime
             let clock=DisplayClock(display:petDisplay) { [weak self] in self?.displayFrame() }
             self.clock=clock
             stopClock={clock.stop()}
@@ -210,7 +227,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         // Nothing on screen to draw: keep the schedule running, skip the rig and the renderer.
         let petVisible = shownOnDesktop && panel.occlusionState.contains(.visible)
         if petVisible { view.tick(now); updatePointer(now) }
-        if wasDancing && !view.player.isDancing {nextAutoAction=now+15}
+        if wasDancing && !view.player.isDancing {autoSince=now}
         let previewing = settings?.occlusionState.contains(.visible) == true && studio?.tab == 0 && studio?.presentedPreview != nil
         if previewing { studio?.presentedPreview?.tick(now) }
         if bubbleSize != nil {placeBubble()}
@@ -218,8 +235,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if previous != view.player.action {
             item.button?.toolTip=view.player.action.map { "Misaka · "+$0.title } ?? "Misaka"
         }
-        if now >= nextAutoAction, view.player.action == nil, view.animated, trip == nil, !view.isTracking {
-            nextAutoAction=now+15
+        if now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
+            autoSince=now
             if !wander(now) {
                 let alternatives=view.slots.filter{$0 != lastAction}
                 if let action=(alternatives.isEmpty ? view.slots:alternatives).randomElement() {play(action)}
@@ -251,7 +268,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if recent {library.noteRecent(action.rawValue)}
         if occasion == .click { clearTransient() }
         let now=ProcessInfo.processInfo.systemUptime
-        nextAutoAction=now+15;lastAction=action
+        autoSince=now;lastAction=action
         view.play(action,at:now,repeating:repeating)
         log.notice("Playing \(action.rawValue, privacy: .public)")
         item?.button?.toolTip="Misaka · "+action.title
@@ -341,7 +358,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if occasion == .click { clearTransient() }
         savePin(nil)
         let now=ProcessInfo.processInfo.systemUptime
-        view.player.returnToIdle(at:now);nextAutoAction=now+15
+        view.player.returnToIdle(at:now);autoSince=now
         item?.button?.toolTip="Misaka"
     }
     @objc private func toggleDancing() {
@@ -377,7 +394,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             play(action,repeating:true)
         } else {
             let now=ProcessInfo.processInfo.systemUptime
-            view.player.returnToIdle(at:now);nextAutoAction=now+15
+            view.player.returnToIdle(at:now);autoSince=now
         }
         if item != nil {resizePet();item.menu=makeStatusMenu()}
     }
@@ -713,6 +730,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     func applicationWillTerminate(_ notification:Notification){
         speech.cancel { _ in true };stopClock?();hotKeys.unregister();calendarWatch.stop()
         if panel != nil {savePosition()}
+        saveYaw()
     }
 
 
@@ -920,7 +938,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             if library.clickReplies, !quiet, occasion == nil, let line = book.pick(scene:"perch") { showLine(line,occasion:.click) }
         case .hopDown:
             view.player.character.chairHidden = false
-            nextAutoAction = now+15
+            autoSince=now
             groundOrigin = panel.frame.origin
             savePosition()
         }
@@ -995,7 +1013,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             play(action,repeating:true)
         } else if view.player.repeating {
             view.player.returnToIdle(at:now)
-            nextAutoAction = now+15
+            autoSince=now
         }
     }
 

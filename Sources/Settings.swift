@@ -457,7 +457,13 @@ private struct ActionStudio:View {
                 Text("桌面轮播").font(.headline)
                 Text("\(rotation.count)/\(Profile.slotCount)").monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
-                Text("自动模式下每 15 秒从这里随机挑一个").font(.caption).foregroundStyle(.secondary)
+                Text("自动模式下每隔").font(.caption).foregroundStyle(.secondary)
+                Picker("自动播放间隔",selection:$library.autoPlaySeconds) {
+                    ForEach(Library.autoPlayChoices,id:\.self) {seconds in
+                        Text(seconds < 60 ? "\(seconds) 秒" : "\(seconds/60) 分钟").tag(seconds)
+                    }
+                }.labelsHidden().fixedSize().controlSize(.small)
+                Text("从这里随机挑一个").font(.caption).foregroundStyle(.secondary)
             }
             if rotation.isEmpty {
                 Text("在上方动作库点 ＋ 加入").font(.callout).foregroundStyle(.secondary)
@@ -896,7 +902,10 @@ private struct TasksView:View {
         HStack(spacing:12) {
             Image(systemName:"clock").foregroundStyle(.secondary)
             VStack(alignment:.leading,spacing:3) {
-                Text(alarm.reminder?.timeLabel ?? "定时提醒").font(.title3.monospacedDigit())
+                HStack(alignment:.firstTextBaseline,spacing:8) {
+                    Text(alarm.reminder?.timeLabel ?? "定时提醒").font(.title3.monospacedDigit())
+                    Text(alarm.title).lineLimit(1).truncationMode(.tail)
+                }
                 if let plan=alarm.reminder {
                     let days=ReminderEditor.weekdays.enumerated().compactMap {plan.weekdays.contains($0.offset+1) ? $0.element:nil}.joined(separator:"、")
                     let cadence=plan.repeats ? "每周\(days)" : (alarm.delivered ? "已提醒" : "单次提醒")
@@ -927,6 +936,7 @@ struct ReminderEditor:View {
     @State private var repeatDays:Set<Int>
     @State private var duration:Int
     @State private var action:String
+    @State private var text:String
     @Environment(\.dismiss) private var dismiss
 
     init(library:Library,target:PetTask?) {
@@ -939,7 +949,10 @@ struct ReminderEditor:View {
         _repeatDays=State(initialValue:plan.weekdays)
         _duration=State(initialValue:plan.duration)
         _action=State(initialValue:plan.action ?? "")
+        _text=State(initialValue:target?.title ?? "")
     }
+    /// A to-do keeps its own text; a standalone reminder falls back to the default text.
+    private var textValid:Bool {target?.isAlarm != false || !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
 
     private var plan:ReminderPlan? {
         guard let h=Int(hour),(0...23).contains(h),let m=Int(minute),(0...59).contains(m) else {return nil}
@@ -949,6 +962,9 @@ struct ReminderEditor:View {
     var body:some View {
         VStack(alignment:.leading,spacing:20) {
             Text(target==nil ? "添加定时提醒" : "设置提醒").font(.title3.weight(.semibold))
+            TextField(target?.isAlarm == false ? "待办内容" : "提醒文案（默认：\(Library.defaultAlarmText)）",text:$text)
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+                .accessibilityLabel("提醒文案").help("提醒时桌宠气泡和系统通知显示的文字")
             VStack(spacing:8) {
                 HStack(spacing:8) {
                     timeField("小时",value:$hour)
@@ -996,7 +1012,7 @@ struct ReminderEditor:View {
                 }
                 Spacer()
                 Button("取消"){dismiss()}.keyboardShortcut(.cancelAction)
-                Button("保存",action:save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(plan==nil)
+                Button("保存",action:save).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(plan==nil || !textValid)
             }
         }.padding(24).frame(width:430)
     }
@@ -1009,7 +1025,7 @@ struct ReminderEditor:View {
 
     private func save() {
         guard let plan else {return}
-        let saved=target.map {library.saveReminder(plan,for:$0)} ?? library.addAlarm(plan)
+        let saved=target.map {library.saveReminder(plan,for:$0,title:text)} ?? library.addAlarm(plan,title:text)
         if saved {dismiss()}
     }
 }

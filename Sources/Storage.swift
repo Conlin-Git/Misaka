@@ -135,6 +135,8 @@ final class Library:ObservableObject {
     @Published var quietInCalls: Bool { didSet { defaults.set(quietInCalls,forKey:"quietInCalls") } }
     @Published var calendarAlerts: Bool { didSet { defaults.set(calendarAlerts,forKey:"calendarAlerts"); onCalendarChange?() } }
     @Published var calendarLead: Int { didSet { defaults.set(calendarLead,forKey:"calendarLead"); onCalendarChange?() } }
+    /// Seconds between automatic actions from the desktop rotation.
+    @Published var autoPlaySeconds: Int { didSet { defaults.set(autoPlaySeconds,forKey:"autoPlaySeconds") } }
     @Published var hotKeys: Bool { didSet { defaults.set(hotKeys,forKey:"hotKeys"); onHotKeysChange?() } }
     /// The shortcut of each global action; a missing entry means the user cleared it.
     @Published private(set) var shortcuts: [HotKeyAction:HotKeyShortcut]
@@ -152,6 +154,7 @@ final class Library:ObservableObject {
     }
     static let sedentaryChoices = [30,45,60,90]
     static let calendarLeadChoices = [5,10,15,30]
+    static let autoPlayChoices = [15,30,60,300]
     var onActivityChange: (() -> Void)?
     var onCalendarChange: (() -> Void)?
     var onHotKeysChange: (() -> Void)?
@@ -202,6 +205,7 @@ final class Library:ObservableObject {
         quietInCalls = flag("quietInCalls",true)
         calendarAlerts = flag("calendarAlerts",false)
         calendarLead = Self.calendarLeadChoices.contains(defaults.integer(forKey:"calendarLead")) ? defaults.integer(forKey:"calendarLead") : 10
+        autoPlaySeconds = Self.autoPlayChoices.contains(defaults.integer(forKey:"autoPlaySeconds")) ? defaults.integer(forKey:"autoPlaySeconds") : 15
         hotKeys = flag("hotKeys",true)
         shortcuts = Dictionary(uniqueKeysWithValues:HotKeyAction.allCases.compactMap { action in
             HotKeyShortcut.stored(for:action,in:defaults).map { (action,$0) }
@@ -321,11 +325,13 @@ final class Library:ObservableObject {
         }
         return set(current)
     }
-    func saveReminder(_ plan:ReminderPlan?, for target:PetTask, now:Date=Date())->Bool {
+    /// `title`: the reminder text; nil or blank keeps the current one.
+    func saveReminder(_ plan:ReminderPlan?, for target:PetTask, title:String?=nil, now:Date=Date())->Bool {
         guard var current=tasks.first(where:{$0.id==target.id}), !current.done else {
             error="这条待办或提醒已不可编辑"
             return false
         }
+        if let text=title?.trimmingCharacters(in:.whitespacesAndNewlines), !text.isEmpty {current.title=text}
         if let plan {
             let sameTime=current.reminder.map { $0.usesSameTime(as:plan) } ?? (
                 !plan.repeats && current.due.map { due in
@@ -345,9 +351,12 @@ final class Library:ObservableObject {
         current.reminder=plan
         return set(current)
     }
-    func addAlarm(_ plan:ReminderPlan, now:Date=Date())->Bool {
+    static let defaultAlarmText="到时间啦！"
+    /// `title`: the reminder text; nil or blank uses the default.
+    func addAlarm(_ plan:ReminderPlan, title:String?=nil, now:Date=Date())->Bool {
         guard let due=plan.nextDate(after:now) else {return false}
-        var alarm=PetTask(title:"到时间啦！",due:due)
+        let text=title?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        var alarm=PetTask(title:text.isEmpty ? Self.defaultAlarmText:text,due:due)
         alarm.alarm=true
         alarm.reminder=plan
         return set(alarm)
