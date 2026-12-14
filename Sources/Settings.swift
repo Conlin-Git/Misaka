@@ -558,6 +558,7 @@ private struct CategoryBar:View {
                     chip(group.category.title,id:group.category.id,count:group.actions.count)
                 }
             }
+            .background(HorizontalWheelBridge())
         }
     }
     private func chip(_ title:String,id:String?,count:Int)->some View {
@@ -567,6 +568,50 @@ private struct CategoryBar:View {
                 .foregroundStyle(on ? Color.white:Color.primary)
                 .background(on ? Color.accentColor:Color.secondary.opacity(0.12),in:Capsule())
         }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected:[])
+    }
+}
+
+/// Translates vertical mouse-wheel scrolling into horizontal scrolling for the enclosing horizontal NSScrollView.
+private struct HorizontalWheelBridge: NSViewRepresentable {
+    final class Coordinator {
+        weak var scrollView: NSScrollView?
+        var monitor: Any?
+        func attach(to view: NSView) {
+            var cur: NSView? = view.superview
+            while let v = cur {
+                if let sv = v as? NSScrollView { scrollView = sv; break }
+                cur = v.superview
+            }
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let sv = self?.scrollView, let win = sv.window, event.window === win else { return event }
+                let pt = sv.convert(event.locationInWindow, from: nil)
+                guard sv.bounds.contains(pt) else { return event }
+                let dy = event.scrollingDeltaY, dx = event.scrollingDeltaX
+                guard abs(dy) > abs(dx), dy != 0, let doc = sv.documentView else { return event }
+                let clip = sv.contentView
+                let maxX = max(0, doc.frame.width - clip.bounds.width)
+                guard maxX > 0 else { return event }
+                let step = event.hasPreciseScrollingDeltas ? dy : dy * 14
+                var next = clip.bounds.origin
+                next.x = min(maxX, max(0, next.x - step))
+                clip.setBoundsOrigin(next)
+                sv.reflectScrolledClipView(clip)
+                return nil
+            }
+        }
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        DispatchQueue.main.async { context.coordinator.attach(to: v) }
+        return v
+    }
+    func updateNSView(_ nsView: NSView, context: Context) {
+        if context.coordinator.scrollView == nil {
+            DispatchQueue.main.async { context.coordinator.attach(to: nsView) }
+        }
     }
 }
 

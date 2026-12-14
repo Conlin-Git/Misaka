@@ -405,6 +405,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if item != nil {resizePet();item.menu=makeStatusMenu()}
     }
     private func openSettings(_ tab:Int) {
+        let clickScreen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
+            ?? petScreen ?? NSScreen.main ?? NSScreen.screens.first
         if studio==nil || settings==nil {
             let editor=Studio(library:library,character:view.player.character,tab:tab)
             editor.onApply={ [weak self] p,model in self?.apply(p,model:model);self?.settings?.close() }
@@ -413,8 +415,17 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 self?.reminders.requestNotifications{[weak self] message in self?.library.error=message}
             },update:{[weak self] in self?.checkUpdates()})
             let w=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:540),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
-            w.title="汐见音羽";w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:content);w.center()
+            w.title="汐见音羽";w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:content)
             studio=editor;settings=w;w.delegate=self
+        }
+        if let w=settings, let screen=clickScreen, (!w.isVisible || w.screen != screen) {
+            let visible = screen.visibleFrame
+            let size = w.frame.size
+            let origin = NSPoint(
+                x: max(visible.minX, min(visible.maxX - size.width, (visible.midX - size.width / 2).rounded())),
+                y: max(visible.minY, min(visible.maxY - size.height, (visible.midY - size.height / 2).rounded()))
+            )
+            w.setFrameOrigin(origin)
         }
         studio?.tab=tab
         NSApp.activate(ignoringOtherApps:true);settings?.makeKeyAndOrderFront(nil)

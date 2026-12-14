@@ -16,6 +16,8 @@ colors = {
     'denim': (63,89,125), 'loops': (56,79,112), 'button': (198,164,126),
     'buttonEdge': (155,122,88), 'patent': (23,12,17), 'instep': (233,190,168),
     'silver': (179,173,164), 'rubber': (36,35,40),
+    'skirt': (78,69,62), 'skirtBand': (72,64,58), 'skirtLiner': (38,35,36),
+    'sockRib': (236,234,232), 'bareLeg': (238,191,168),
 }
 
 
@@ -305,6 +307,29 @@ def finish(src,name):
         panel(src,['skin'],'04  Ankles')
     if name=='mary-janes':
         panel(src,list(src.parts),'07  Mary Janes')
+    if name=='skirt':
+        pleats = panel(src,['skirt'],'08  Pleated skirt')
+        band_obj = panel(src,['skirtBand'],'09  Skirt waistband')
+        sub = band_obj.modifiers.new('Smooth waistband','SUBSURF')
+        sub.levels = sub.render_levels = 1
+        sub.uv_smooth = 'PRESERVE_BOUNDARIES'
+        liner = panel(src,['skirtLiner'],'10  Skirt liner')
+        extract(src,['skirtBand'])
+        export(band_obj,src)
+    if name=='bare-legs':
+        legs = panel(src,['bareLeg'],'11  Bare legs')
+        sub = legs.modifiers.new('Smooth calves','SUBSURF')
+        sub.levels = sub.render_levels = 1
+        sub.uv_smooth = 'PRESERVE_BOUNDARIES'
+        extract(src,['bareLeg'])
+        export(legs,src)
+    if name=='socks':
+        socks_obj = panel(src,['sockRib'],'12  Crew socks')
+        sub = socks_obj.modifiers.new('Smooth socks','SUBSURF')
+        sub.levels = sub.render_levels = 1
+        sub.uv_smooth = 'PRESERVE_BOUNDARIES'
+        extract(src,['sockRib'])
+        export(socks_obj,src)
 
 
 def save(path):

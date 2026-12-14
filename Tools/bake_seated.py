@@ -34,6 +34,8 @@ if '--install' in sys.argv:
         raise ValueError('SideSit rig mismatch. Rebuild with Blender Python.')
     with motion.open('r+b') as f:
         f.seek(offset)
+        (resource / 'SideSit-skirt.bin').write_bytes(f.read(size))
+        f.seek(offset)
         f.write(data[32:])
     sys.exit(0)
 

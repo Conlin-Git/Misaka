@@ -47,6 +47,7 @@ final class PetView: NSView {
         undress()
         imported=model
         player.wardrobePose=model == nil ? WardrobePose(player.character) : nil
+        player.character.usesSkirtSit = true
         player.character.root.isHidden=model != nil
         if let model {
             scene?.rootNode.addChildNode(model.root)
@@ -105,6 +106,7 @@ final class PetView: NSView {
     var hasSkirt:Bool {bodyParts.first?.skin.bones.contains {GarmentFitter.isSkirtBone($0.name)} ?? false}
     private var garmentNodes:[SCNNode]=[]
     private var denimPose: DenimPose?
+    private var skirtPose: SkirtPose?
     private weak var seatedDenim: SCNMorpher?
     private weak var seatedRib: SCNMorpher?
     private weak var denimMaterial: SCNMaterial?
@@ -115,15 +117,19 @@ final class PetView: NSView {
         seatedRib=nil
         denimPose?.draw.removeFromParentNode()
         denimPose=nil
+        skirtPose?.draw.removeFromParentNode()
+        skirtPose=nil
         seatedDenim=nil
         denimMaterial=nil
     }
     private func fitDenim() {
-        guard let seatedDenim, let seatIndex = player.seatIndex else { return }
+        guard let seatIndex = player.seatIndex else { return }
         // The seat track also blends on interruption and when the chair is
         // hidden for window perching. Use only the final part of the bend.
         let t = CGFloat(min(1,max(0,(player.pose[seatIndex].scale.x-0.5)*2)))
         let weight = t*t*(3-2*t)
+        skirtPose?.update(seated:Float(weight))
+        guard let seatedDenim else { return }
         denimPose?.update(seat:Float(weight),action:player.action,time:player.clipTime)
         let lift=CGFloat(denimPose?.hemLift ?? 0)*(1-weight)
         guard seatedDenim.weight(forTargetAt:0) != weight ||
@@ -201,6 +207,7 @@ final class PetView: NSView {
                 for garment in dressed { bounds.addMesh(garment.fit,inverses:inverses) }
                 silhouette = bounds
             }
+            let userIDs = Set(garments.map(\.id))
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.outfitJob==job,self.imported===model else {return}
                 self.drawer.expectNewContent()
@@ -214,6 +221,7 @@ final class PetView: NSView {
                 } else {
                     self.player.character.dress(painted["character"],hidden:hidden[0] ?? [],hidesLining:lining,
                                                 separated:separated,silhouette:silhouette)
+                    self.player.character.usesSkirtSit = !jeans
                     if let separated, uniformTop, let node=self.player.character.bodyNode {
                         self.seatedRib=BuiltinClothing.seatedRib(separated,on:node)
                     }
@@ -223,17 +231,17 @@ final class PetView: NSView {
                     if self.skirtActive != includeSkirt { self.buildSprings(includeSkirt:includeSkirt) }
                 }
                 self.dressedKey=key
-                self.garmentStatus=Dictionary(dressed.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
+                self.garmentStatus=Dictionary(dressed.filter { userIDs.contains($0.item) }.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
                 self.garmentNodes.forEach {$0.removeFromParentNode()};self.garmentNodes=[]
                 if let first=self.bodyParts.first,let parent=first.node.parent {
-                    for garment in dressed {
+                    for garment in dressed where !garment.fit.parts.isEmpty {
                         let node=garment.fit.makeNode(bones:first.skin.bones,inverses:first.skin.boneInverseBindTransforms ?? [],compact:jeans) {part in
                             garment.materials[ObjectIdentifier(part.material)] ?? part.material
                         }
                         if garment.item == BuiltinClothing.jeans {
                             self.seatedDenim = BuiltinClothing.seatCorrection(for:node,coveredWaist:uniformTop)
                             self.denimMaterial = node.geometry?.materials.first { $0.name == "denim" && $0.shaderModifiers != nil }
-                            if let drape=DenimPose(node,fit:garment.fit,character:self.player.character) {
+                            if let drape=DenimPose(node,fit:garment.fit,character:self.player.character,vest:uniformTop ? separated : nil) {
                                 self.denimPose=drape
                                 parent.addChildNode(drape.draw)
                             }
@@ -368,9 +376,9 @@ final class PetView: NSView {
             if type != .ambient {node.look(at:SCNVector3(0,0.55,0))}
             world.rootNode.addChildNode(node)
         }
-        light(.ambient,650,SCNVector3Zero)
+        light(.ambient,620,SCNVector3Zero)
         light(.directional,670,SCNVector3(-1.5,2.5,2.5))
-        light(.directional,280,SCNVector3(1.5,1,-1.5))
+        light(.directional,410,SCNVector3(1.4,2.0,-2.0))
         resetView()
         registerForDraggedTypes([.string])
         setAccessibilityElement(true);setAccessibilityRole(.button)
@@ -537,7 +545,9 @@ final class PetView: NSView {
     private func drawFrame() {
         frameScheduled=false
         guard window != nil, let metal=layer as? CAMetalLayer else { return }
-        let size=convertToBacking(bounds).size
+        let scale = max(window?.backingScaleFactor ?? 2, 2.0)
+        if metal.contentsScale != scale { metal.contentsScale = scale }
+        let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
         if metal.drawableSize != size { metal.drawableSize=size }
         drawer.draw(metal)
     }
@@ -600,7 +610,7 @@ private final class SceneDrawer {
         let until = CACurrentMediaTime()+seconds
         clearUntil.withLock { $0 = max($0,until) }
     }
-    static let sampleCount = 2
+    static let sampleCount = 4
     init() {
         device = MTLCreateSystemDefaultDevice()
         commands = device?.makeCommandQueue()

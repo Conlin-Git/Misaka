@@ -24,6 +24,7 @@ final class DenimArms {
     }
 
     func fit(_ pose: inout [Transform], action: PetAction, time: Double, denim: Bool = true, tee: Bool = true) {
+        if action == .sit && !denim { return }
         let key = (denim ? "jeans/" : "skirt/") + (tee ? "tee/" : "uniform/") + action.rawValue
         guard joints.count == 4, let offsets = Self.tracks[key] else { return }
         let last = offsets.count / 12 - 1

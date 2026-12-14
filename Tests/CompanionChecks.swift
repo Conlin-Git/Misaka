@@ -300,6 +300,8 @@ func checkMotionCodec(_ c: Character, resources: URL) throws {
         }
         return node.simdConvertPosition(.zero,to:seated.root)
     }
+    seated.usesSkirtSit = false
+    guard let seatedSeat = seated.seatHeight else { throw PetError("验证失败 · 找不到坐姿椅面") }
     let duration = seated.duration(.sit)
     for i in 0...24 {
         seated.apply(seated.sample(.sit,duration*Double(i)/24))
@@ -315,7 +317,7 @@ func checkMotionCodec(_ c: Character, resources: URL) throws {
         try check(abs(foot.y-0.0653)<0.001 && abs(toe.y-0.0027)<0.001,"坐姿支撑脚前后都踩实")
         try check(abs(knee.y-pelvis.y)<0.025 && (0.11...0.155).contains(raised.y-knee.y),
                   "支撑腿近水平，交叠腿保持抬膝")
-        try check((0.075...0.09).contains(pelvis.y-seat) && abs(neck.x-pelvis.x)<0.005 &&
+        try check((0.075...0.09).contains(pelvis.y-seatedSeat) && abs(neck.x-pelvis.x)<0.005 &&
                   (0.02...0.055).contains(pelvis.z-neck.z) && abs(head.z-neck.z)<0.008,
                   "坐姿骨盆贴近椅面，脊柱轻靠后且颈部直立")
     }

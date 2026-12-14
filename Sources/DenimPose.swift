@@ -53,11 +53,19 @@ final class DenimPose {
     private var previous = [simd_float4x4]()
     private var lastSeat: Float = -1
     private(set) var hemLift: Float = 0
+    private struct VestPoint {
+        let base, bent, seated: Point
+        let joints: SIMD4<UInt16>
+        let weights: SIMD4<Float>
+    }
+    private var vestHem: [VestPoint] = []
+    private var upperJeans: [Int] = []
+    private let spine: Int?
     private let heights: [Int]
     private let chains: [[Int]]
     private let hips: Int
 
-    init?(_ node:SCNNode, fit:GarmentFit, character:Character) {
+    init?(_ node:SCNNode, fit:GarmentFit, character:Character, vest:GarmentFit? = nil) {
         guard let mesh=node.geometry,let tex=mesh.sources(for:.texcoord).first,
               let panel=fit.parts.first(where:{$0.material.name=="denim"}),
               let pose=node.morpher?.targets.first?.sources(for:.vertex).first,
@@ -75,6 +83,7 @@ final class DenimPose {
         seated=MeshReader.vectors(pose).map{Point($0.x,$0.y,$0.z)}
         seatedNormals=MeshReader.vectors(shading).map{Point($0.x,$0.y,$0.z)}
         let bones=character.skinBones
+        spine=bones.firstIndex(where:{$0.name=="mixamorig:Spine"})
         chains=["Left","Right"].map { side in
             ["UpLeg","Leg","Foot"].compactMap { part in bones.firstIndex(where:{$0.name=="mixamorig:"+side+part}) }
         }
@@ -82,6 +91,31 @@ final class DenimPose {
               seatedNormals.count==fit.normals.count, chains.allSatisfy({$0.count==3}) else { return nil }
         var used=Set<Int>()
         for j in fit.joints { for i in 0..<4 {used.insert(Int(j[i]))} }
+        if let vest {
+            if let spine { used.insert(spine) }
+            // Keep a compact sample of ONLY the school uniform sweater vest hem
+            // (strictly torso bones Hips/Spine/Spine1 — never arms/hands!)
+            let torsoBones = Set(bones.indices.filter { i in
+                let n = bones[i].name ?? ""
+                return n == "mixamorig:Hips" || n == "mixamorig:Spine" || n == "mixamorig:Spine1"
+            })
+            var seenVest = Set<SIMD3<Int32>>()
+            for i in vest.positions.indices {
+                let p = vest.positions[i]
+                guard p.y > 0.670, p.y < 0.770, abs(p.x) < 0.125 else { continue }
+                let j = vest.joints[i], w = vest.weights[i]
+                var isTorso = true
+                for k in 0..<4 where w[k] > 0.01 {
+                    if !torsoBones.contains(Int(j[k])) { isTorso = false; break }
+                }
+                guard isTorso else { continue }
+                let qkey = SIMD3<Int32>((p * 500).rounded(.toNearestOrAwayFromZero)) // 2mm dedup grid
+                guard seenVest.insert(qkey).inserted else { continue }
+                for k in 0..<4 where w[k] > 0 { used.insert(Int(j[k])) }
+                let deltas = BuiltinClothing.vestHemMorphDeltas(p)
+                vestHem.append(VestPoint(base: p, bent: deltas.bent, seated: deltas.seated, joints: j, weights: w))
+            }
+        }
         guard used.allSatisfy({bones.indices.contains($0)}) else {return nil}
         palette=used.sorted()
         positions=fit.positions
@@ -105,6 +139,11 @@ final class DenimPose {
             if r<=722 && j>=0 && j<64 {grid[side][r,default:Array(repeating:-1,count:64)][j]=i}
         }
         weld=welded
+        if !vestHem.isEmpty {
+            upperJeans = welded.indices.filter { i in
+                welded[i] == i && fit.positions[i].y >= 0.635
+            }
+        }
         seamCopies = welded.indices.filter { i in
             let h=750-635*fit.uvs[i].y
             return welded[i] != i && h>475 && h<615
@@ -519,11 +558,11 @@ final class DenimPose {
     // Secondary folds at the shared front/back join during floor work.
     // Positive keys retain the pelvis silhouette, negative keys distribute
     // compression along the inside seam. Only the cloth changes here.
-    private func easeSeam(_ action:PetAction?, _ time:Double?, _ frame:simd_float4x4) {
-        guard let action,let time,let track=Self.seamTracks[action.rawValue], !track.isEmpty else {return}
+    private func easeSeam(_ action:PetAction?, _ time:Double?, _ frame:simd_float4x4, amount:Float) {
+        guard amount>0, let action,let time,let track=Self.seamTracks[action.rawValue], !track.isEmpty else {return}
         let t=max(0,min(time*30,Double(track.count-1)))
         let i=Int(t)
-        let strength=track[i]+(track[min(i+1,track.count-1)]-track[i])*Float(t-Double(i))
+        let strength=(track[i]+(track[min(i+1,track.count-1)]-track[i])*Float(t-Double(i)))*amount
         if strength>0 {
             for (i,weight) in waistAnchors {
                 let target=(frame*SIMD4(fit.positions[i],1)).xyz
@@ -533,6 +572,118 @@ final class DenimPose {
             let steps=min(64,-strength)
             let n=Int(ceil(steps))
             relax(junction,passes:n,flex:SIMD2(repeating:steps/Float(n)))
+        }
+    }
+
+    /// Guarantee that the upper jeans stay cleanly inside the posed school uniform
+    /// sweater vest hem (including Spine bend/twist and seatedRib morpher) on every frame,
+    /// with a smooth vertical feather below the hem so the hip silhouette stays natural.
+    private func tuckUnderVest(pelvis:simd_float4x4, transforms:[simd_float4x4], seat:Float, lift:Float) {
+        guard !vestHem.isEmpty, !upperJeans.isEmpty else { return }
+        let invPelvis = pelvis.inverse
+        let bentW = lift * (1 - seat)
+        let nAng = 48
+        let nY = 16
+        var minY = Float.greatestFiniteMagnitude
+        var maxY = -Float.greatestFiniteMagnitude
+        var vLocal = [Point]()
+        vLocal.reserveCapacity(vestHem.count)
+        for vp in vestHem {
+            let pt = vp.base + vp.bent * bentW + vp.seated * seat
+            let j = vp.joints, w = vp.weights
+            var m = transforms[Int(j.x)] * w.x
+            if w.y > 0 { m += transforms[Int(j.y)] * w.y }
+            if w.z > 0 { m += transforms[Int(j.z)] * w.z }
+            if w.w > 0 { m += transforms[Int(j.w)] * w.w }
+            let worldP = (m * SIMD4(pt, 1)).xyz
+            let q = (invPelvis * SIMD4(worldP, 1)).xyz
+            vLocal.append(q)
+            if q.y < minY { minY = q.y }
+            if q.y > maxY { maxY = q.y }
+        }
+        guard maxY - minY > 0.015 else { return }
+        let invSpanY = Float(nY - 1) / (maxY - minY)
+        let invTwoPi = Float(nAng) / (2 * Float.pi)
+        var grid = [Float](repeating: Float.greatestFiniteMagnitude, count: nY * nAng)
+        var colMinY = [Float](repeating: Float.greatestFiniteMagnitude, count: nAng)
+        for q in vLocal {
+            let cx = q.x, cz = q.z + 0.008
+            let r = hypot(cx, cz)
+            if r < 0.03 { continue }
+            let ang = atan2(cx, cz) + Float.pi // 0..2pi
+            let ai = min(nAng - 1, max(0, Int(ang * invTwoPi) % nAng))
+            let yi = min(nY - 1, max(0, Int(((q.y - minY) * invSpanY).rounded())))
+            let idx = yi * nAng + ai
+            if r < grid[idx] { grid[idx] = r }
+            if q.y < colMinY[ai] { colMinY[ai] = q.y }
+        }
+        // Fill any sparse (yi, ai) cells from vertical then angular neighbors.
+        for ai in 0..<nAng {
+            if colMinY[ai] == Float.greatestFiniteMagnitude {
+                let l = colMinY[(ai + nAng - 1) % nAng], r = colMinY[(ai + 1) % nAng]
+                colMinY[ai] = min(l, r) < Float.greatestFiniteMagnitude ? min(l, r) : minY
+            }
+            var last: Float = 0
+            for yi in 0..<nY {
+                let v = grid[yi * nAng + ai]
+                if v < Float.greatestFiniteMagnitude { last = v }
+                else if last > 0 { grid[yi * nAng + ai] = last }
+            }
+            last = 0
+            for yi in stride(from: nY - 1, through: 0, by: -1) {
+                let v = grid[yi * nAng + ai]
+                if v < Float.greatestFiniteMagnitude { last = v }
+                else if last > 0 { grid[yi * nAng + ai] = last }
+            }
+        }
+        // Smooth angularly (one 3-tap pass) so the envelope is continuous without bin steps.
+        var smoothGrid = grid
+        for yi in 0..<nY {
+            let row = yi * nAng
+            for ai in 0..<nAng {
+                let a = grid[row + (ai + nAng - 1) % nAng]
+                let b = grid[row + ai]
+                let c = grid[row + (ai + 1) % nAng]
+                var sum: Float = 0, wt: Float = 0
+                if a < 10 { sum += a * 0.25; wt += 0.25 }
+                if b < 10 { sum += b * 0.50; wt += 0.50 }
+                if c < 10 { sum += c * 0.25; wt += 0.25 }
+                if wt > 0 { smoothGrid[row + ai] = sum / wt }
+            }
+        }
+        var smoothMinY = colMinY
+        for ai in 0..<nAng {
+            smoothMinY[ai] = 0.25 * colMinY[(ai + nAng - 1) % nAng] + 0.50 * colMinY[ai] + 0.25 * colMinY[(ai + 1) % nAng]
+        }
+        let margin: Float = 0.0055
+        for i in upperJeans {
+            var q = (invPelvis * SIMD4(positions[i], 1)).xyz
+            let cx = q.x, cz = q.z + 0.008
+            let jr = hypot(cx, cz)
+            guard jr > 0.02 else { continue }
+            let angF = (atan2(cx, cz) + Float.pi) * invTwoPi
+            let a0 = ((Int(floor(angF)) % nAng) + nAng) % nAng
+            let a1 = (a0 + 1) % nAng
+            let fa = angF - floor(angF)
+            let bottom = smoothMinY[a0] * (1 - fa) + smoothMinY[a1] * fa
+            if q.y < bottom - 0.018 { continue }
+            let vWeight = ease(bottom - 0.018, bottom - 0.002, q.y)
+            let yF = max(0, min(Float(nY - 1), (q.y - minY) * invSpanY))
+            let y0 = min(nY - 2, Int(floor(yF)))
+            let y1 = y0 + 1
+            let fy = yF - Float(y0)
+            let r00 = smoothGrid[y0 * nAng + a0], r01 = smoothGrid[y0 * nAng + a1]
+            let r10 = smoothGrid[y1 * nAng + a0], r11 = smoothGrid[y1 * nAng + a1]
+            let vr = (r00 * (1 - fa) + r01 * fa) * (1 - fy) + (r10 * (1 - fa) + r11 * fa) * fy
+            guard vr < 10, vr > 0.03 else { continue }
+            let targetR = vr - margin
+            if jr > targetR {
+                let newR = jr + (targetR - jr) * vWeight
+                let s = newR / jr
+                q.x = cx * s
+                q.z = cz * s - 0.008
+                positions[i] = (pelvis * SIMD4(q, 1)).xyz
+            }
         }
     }
 
@@ -594,10 +745,18 @@ final class DenimPose {
         hemLift = ease(1.28,1.73,max(legs[0].lift, legs[1].lift))
         // Ease into the correction at small bends to avoid a visible
         // switch between CPU-fitted and SceneKit-skinned trousers.
+        var spineTilt: Float = 0
+        if !vestHem.isEmpty, let s = spine {
+            let spineUp = unit(transforms[s].columns.1.xyz)
+            let spineFront = unit(transforms[s].columns.2.xyz)
+            spineTilt = max(acos(min(1, max(-1, simd_dot(up, spineUp)))),
+                            acos(min(1, max(-1, simd_dot(front, spineFront)))))
+        }
         let blend=max(ease(0.35,0.52,max(legs[0].bend,legs[1].bend)),
                       ease(0.2,0.37,max(legs[0].lift,legs[1].lift)),
                       1-ease(0.20,0.222,simd_distance(legs[0].knee,legs[1].knee)),
-                      1-ease(0.15,0.17,simd_distance(legs[0].ankle,legs[1].ankle)))
+                      1-ease(0.15,0.17,simd_distance(legs[0].ankle,legs[1].ankle)),
+                      ease(0.03,0.12,spineTilt))
         let amount=blend*(1-seat)
         let active=amount>0
         original.isHidden=active;draw.isHidden = !active
@@ -641,7 +800,8 @@ final class DenimPose {
         restorePelvis(transforms[hips],amount:amount)
         let crouch = ease(0.65,1.85,min(legs[0].lift,legs[1].lift))*amount
         lap(up,amount:crouch*(1-ease(0.24,0.5,simd_distance(left,right))))
-        easeSeam(action,time,transforms[hips])
+        easeSeam(action,time,transforms[hips],amount:amount)
+        tuckUnderVest(pelvis:transforms[hips],transforms:transforms,seat:seat,lift:hemLift)
         for i in positions.indices where i != weld[i] {positions[i]=positions[weld[i]]}
         for i in stride(from:0,to:triangles.count,by:3) {
             let a=weld[Int(triangles[i])],b=weld[Int(triangles[i+1])],c=weld[Int(triangles[i+2])]

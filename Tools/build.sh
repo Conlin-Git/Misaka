@@ -17,8 +17,8 @@ CACHE="$BUILD/cache"
 JOBS="${OTOHA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
 (( JOBS >= 1 )) || JOBS=1
 SIGN_IDENTITY="${OTOHA_SIGN_IDENTITY:--}"
-# The character is about 500 px tall on screen, so the clothing texture ships at most this wide.
-TEXTURE_MAX=2048
+# Keep full 4K native texture clarity (do not downscale 4096x4096 source atlases).
+TEXTURE_MAX=4096
 mkdir -p "$CONTENTS"/{MacOS,Frameworks} "$BUILD/swift-cache" "$CACHE/tools"
 SWIFT_VERSION=$(swiftc --version 2>/dev/null | head -1)
 

@@ -211,6 +211,11 @@ final class Character {
     let clips: [PetAction:ClipInfo]
     private let frames: [Transform]
     private let tangents: [PoseTangent]
+    private let skirtSitFrames: [Transform]?
+    private let skirtSitTangents: [PoseTangent]?
+    /// Original school-uniform skirt uses the pre-denim SideSit pose (commit c800b87) where
+    /// the skirt drapes naturally over the crossed lap; jeans uses the baked SideSit.zlib pose.
+    var usesSkirtSit = true
     let rest: [Transform]
     private(set) var face: PaintedFace?
     private var uniformSilhouette = PetSilhouette()
@@ -275,6 +280,25 @@ final class Character {
             }
         }
         tangents=slopes
+        if let sitClip = dictionary[.sit],
+           let skirtData = try? bytes("SideSit-skirt.bin"),
+           skirtData.count == sitClip.frames * count * 40 {
+            let sv: [Float] = skirtData.withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
+            let sf = stride(from:0, to:sv.count, by:10).map { Transform(sv, $0) }
+            var st = Array(repeating: PoseTangent(), count: sf.count)
+            let last = sitClip.frames - 1
+            for f in 0...last {
+                let prev = max(0, f - 1), next = min(last, f + 1)
+                for b in 0..<count {
+                    st[f*count+b] = PoseTangent(sf[prev*count+b], sf[f*count+b], sf[next*count+b])
+                }
+            }
+            skirtSitFrames = sf
+            skirtSitTangents = st
+        } else {
+            skirtSitFrames = nil
+            skirtSitTangents = nil
+        }
         clips = dictionary
         bones = info.bones.map { b in let n=SCNNode(); n.name=b.name; return n }
         rest = info.bones.map { Transform($0.rest) }
@@ -347,11 +371,38 @@ final class Character {
                 mat.diffuse.contentsTransform=SCNMatrix4MakeScale(1,-1,1)
                 mat.diffuse.wrapS = .repeat; mat.diffuse.wrapT = .repeat
                 mat.diffuse.mipFilter = .linear
+                mat.diffuse.maxAnisotropy = 16
                 let grain = resources.appendingPathComponent("Clothing/uniform-weave.png")
                 mat.multiply.contents = NSImage(contentsOf:grain)
                 mat.multiply.contentsTransform = mat.diffuse.contentsTransform
                 mat.multiply.wrapS = .repeat; mat.multiply.wrapT = .repeat
                 mat.multiply.mipFilter = .linear
+                mat.multiply.maxAnisotropy = 16
+                // Enhance only the original dark olive-charcoal skirt with crisp wool-serge
+                // diagonal twill, subtle cross-weave grain, and soft grazing-angle wool sheen.
+                mat.shaderModifiers = [.surface: """
+                    #pragma body
+                    float3 c = _surface.diffuse.rgb;
+                    float maxC = max(c.r, max(c.g, c.b));
+                    float minC = min(c.r, min(c.g, c.b));
+                    // Select the original skirt's muted dark olive-charcoal cloth (leaves skin, hair, vest, socks, loafers untouched).
+                    float isSkirt = (1.0 - smoothstep(0.11, 0.19, maxC))
+                                  * smoothstep(0.012, 0.030, minC)
+                                  * (1.0 - smoothstep(0.045, 0.090, c.r - c.b));
+                    if (isSkirt > 0.001) {
+                        float2 uv = _surface.diffuseTexcoord;
+                        float2 yarn = uv * float2(1150.0, 1150.0);
+                        float diag = yarn.x + yarn.y * 0.92;
+                        float aa = 1.0 - smoothstep(0.22, 0.62, fwidth(diag));
+                        float twill = sin(diag * 6.283185);
+                        float crossGrain = cos(yarn.x * 6.283185) * cos(yarn.y * 6.283185);
+                        float weave = aa * (0.085 * twill + 0.032 * crossGrain);
+                        float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
+                        float nap = (1.0 - facing) * (1.0 - facing);
+                        _surface.diffuse.rgb *= 1.0 + weave * isSkirt;
+                        _surface.diffuse.rgb += float3(0.022, 0.019, 0.017) * nap * isSkirt;
+                    }
+                    """]
                 textureURL = resources.appendingPathComponent("uniform.jpg")
                 bodyMaterial = mat
             } else if mesh.name == "chair" {
@@ -386,6 +437,7 @@ final class Character {
     init(sharing source:Character) {
         uniformSilhouette=source.uniformSilhouette
         info=source.info; clips=source.clips; frames=source.frames; tangents=source.tangents
+        skirtSitFrames=source.skirtSitFrames; skirtSitTangents=source.skirtSitTangents
         rest=source.rest; spineIndex=source.spineIndex; actionGaze=source.actionGaze
         seatVertices=source.seatVertices
         textureURL=source.textureURL; bodyMaterial=source.bodyMaterial; bodySource=source.bodySource
@@ -532,10 +584,17 @@ final class Character {
         }
         let f=min(Double(clip.frames-1),max(0,time*30))
         let k=Int(f), t=Float(f-Double(k)), count=bones.count
-        let i=clip.offset/10+k*count, j=clip.offset/10+min(k+1,clip.frames-1)*count
         if let heights=clip.lift, heights.count==clip.frames {
             lift=heights[k]+(heights[min(k+1,clip.frames-1)]-heights[k])*t
         }
+        if a == .sit && usesSkirtSit, let sf = skirtSitFrames, let st = skirtSitTangents {
+            let i=k*count, j=min(k+1,clip.frames-1)*count
+            for b in 0..<count {
+                out[b]=hermite(sf[i+b],sf[j+b],st[i+b],st[j+b],t)
+            }
+            return
+        }
+        let i=clip.offset/10+k*count, j=clip.offset/10+min(k+1,clip.frames-1)*count
         for b in 0..<count {
             out[b]=hermite(frames[i+b],frames[j+b],tangents[i+b],tangents[j+b],t)
         }
@@ -719,8 +778,11 @@ final class Player {
         didSet {
             // The studio can switch outfits without restarting the clip.
             guard let action, length>0 else { return }
+            let duration = character.duration(action)
             sample(action,0,into:&first)
-            sample(action,character.duration(action),into:&last)
+            sample(action,duration,into:&last)
+            let aligned = action == .run || zip(first,last).allSatisfy { $0.matchesLoopEndpoint($1) }
+            loopBlendDuration = aligned ? 0 : min(0.3, duration*0.2)
         }
     }
     private(set) var action: PetAction?
@@ -892,8 +954,8 @@ final class Player {
             length=max(length,0.42)
         }
         clipTime=nil
-        let aligned=zip(first,last).allSatisfy { $0.matchesLoopEndpoint($1) }
-        loopBlendDuration=aligned ? 0:min(0.3,length*0.2)
+        let aligned = next == .run || zip(first,last).allSatisfy { $0.matchesLoopEndpoint($1) }
+        loopBlendDuration = aligned ? 0 : min(0.3, length*0.2)
         if next == .run { length *= 3 }
         leave = next == .sit ? 1.08 : 0.42
         return true

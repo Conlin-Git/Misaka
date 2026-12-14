@@ -5,13 +5,21 @@ enum BuiltinClothing {
     static let tee = "otoha-cotton-tee"
     static let jeans = "otoha-straight-jeans"
     static let maryJanes = "otoha-patent-mary-janes"
+    static let socks = "otoha-white-socks"
+    static let bareLegs = "otoha-bare-legs"
+    static let pleatedSkirt = "otoha-pleated-skirt"
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("Clothing")
     static let denimSet = [
         WardrobeItem(id:tee,folder:folder,spec:.init(name:"纯白圆领短款 T 恤",slot:.top,mesh:"tee.mesh")),
         WardrobeItem(id:jeans,folder:folder,spec:.init(name:"水洗蓝直筒九分牛仔裤",slot:.bottom,mesh:"jeans.mesh")),
         WardrobeItem(id:maryJanes,folder:folder,spec:.init(name:"漆皮厚底玛丽珍鞋",slot:.shoes,mesh:"mary-janes.mesh"))
     ]
-    static let items = denimSet
+    static let legwearSet = [
+        WardrobeItem(id:socks,folder:folder,spec:.init(name:"白色袜子",slot:.legwear,mesh:"socks.mesh")),
+        WardrobeItem(id:bareLegs,folder:folder,spec:.init(name:"不穿袜子",slot:.legwear,mesh:"bare-legs.mesh"))
+    ]
+    static let pleatedSkirtItem = WardrobeItem(id:pleatedSkirt,folder:folder,spec:.init(name:"百褶短裙",slot:.bottom,mesh:"skirt.mesh"))
+    static let items = denimSet + legwearSet
 
     // The source has separate UV islands along the arm. A pair of
     // coincident points must still rotate as one at the elbow and wrist.
@@ -79,8 +87,23 @@ enum BuiltinClothing {
     // blends it before skinning, so the knees still follow the animated joints.
     static func seatCorrection(for node: SCNNode, coveredWaist: Bool) -> SCNMorpher? {
         guard let geometry = node.geometry, let count = geometry.sources(for:.vertex).first?.vectorCount,
-              let data = try? Data(contentsOf:folder.appendingPathComponent("jeans-seat.bin"),options:.mappedIfSafe),
-              data.count == count*24 else { return nil }
+              let raw = try? Data(contentsOf:folder.appendingPathComponent("jeans-seat.bin"),options:.mappedIfSafe),
+              raw.count == count*24 else { return nil }
+        var data = raw
+        if coveredWaist {
+            var floats = raw.withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
+            for i in 0..<count {
+                let o = i*6
+                let x = floats[o], y = floats[o+1], z = floats[o+2]
+                let t = simd_smoothstep(Float(0.684), 0.724, y)
+                if t > 0 {
+                    let k = 1 - 0.125 * t
+                    floats[o] = x * k
+                    floats[o+2] = (z + 0.008) * k - 0.008
+                }
+            }
+            data = floats.withUnsafeBytes { Data($0) }
+        }
         func source(_ semantic: SCNGeometrySource.Semantic, _ offset:Int) -> SCNGeometrySource {
             SCNGeometrySource(data:data,semantic:semantic,vectorCount:count,usesFloatComponents:true,
                               componentsPerVector:3,bytesPerComponent:4,dataOffset:offset,dataStride:24)
@@ -122,7 +145,7 @@ enum BuiltinClothing {
                 float welting = exp(-seam*seam*2500.0);
                 float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
                 float fuzz = (1.0-facing)*(1.0-facing);
-                float shade = \(coveredWaist ? "0.30" : "0.0") * (1.0-smoothstep(0.025,0.066,uv.y));
+                float shade = \(coveredWaist ? "0.26" : "0.0") * (1.0 - smoothstep(0.082, 0.142, uv.y));
                 _surface.diffuse.rgb *= 1.0 + detail*weave - 0.038*welting - shade;
                 _surface.diffuse.rgb += float3(0.013,0.017,0.024)*fuzz*(1.0-0.38*fade);
                 """]
@@ -226,7 +249,15 @@ enum BuiltinClothing {
         case "denim", "loops":
             m.diffuse.contents = OutfitPainter.image(folder.appendingPathComponent("denim.jpg"))
             m.diffuse.mipFilter = .linear
-            m.diffuse.maxAnisotropy = 8
+            m.diffuse.maxAnisotropy = 16
+            if let normal = OutfitPainter.image(folder.appendingPathComponent("denim-normal.png")) {
+                m.normal.contents = normal
+                m.normal.intensity = 0.88
+                m.normal.mipFilter = .linear
+                m.normal.maxAnisotropy = 16
+            }
+            m.specular.contents = color(44,48,56)
+            m.shininess = 0.08
         case "button", "buttonEdge":
             m.diffuse.contents = finish == "button" ? color(174,152,136) : color(119,94,74)
             m.specular.contents = color(249,235,208)
@@ -242,7 +273,7 @@ enum BuiltinClothing {
             let cloth = OutfitPainter.dress(m,with:jersey)
             cloth.diffuse.wrapS = .repeat
             cloth.diffuse.mipFilter = .linear
-            cloth.diffuse.maxAnisotropy = 8
+            cloth.diffuse.maxAnisotropy = 16
             cloth.normal.intensity = 0.55
             cloth.shaderModifiers = [.surface:cottonFinish(thread:finish=="thread")]
             return cloth
@@ -308,17 +339,120 @@ enum BuiltinClothing {
                 """]
         case "sole": m.diffuse.contents = color(15,14,17)
         case "vestRib":
-            m.diffuse.contents = color(183,146,127)
+            m.diffuse.contents = color(184,147,128)
             m.shaderModifiers = [.surface:"""
                 #pragma body
                 float2 uv = _surface.diffuseTexcoord;
-                float phase = uv.x * 108.0;
-                float aa = 1.0 - smoothstep(0.22, 0.63, fwidth(phase));
-                float loop = cos(phase * 6.283185);
-                float ribs = 1.0 + aa * (0.091*loop - 0.065*cos(phase*12.56637));
-                _surface.diffuse.rgb *= ribs * uv.y;
+                float phase = uv.x * 116.0;
+                float aa = 1.0 - smoothstep(0.20, 0.62, fwidth(phase));
+                float angle = phase * 6.283185;
+                float loop = cos(angle);
+                float slope = -sin(angle);
+                // 3D normal tilt along the 1x1 knit wales so directional light catches the ribbing.
+                float3 N = normalize(_surface.normal);
+                float3 dp1 = dfdx(_surface.position), dp2 = dfdy(_surface.position);
+                float2 du1 = dfdx(uv), du2 = dfdy(uv);
+                float3 T = cross(dp2, N) * du1.x + cross(N, dp1) * du2.x;
+                float lt = length(T);
+                if (lt > 1e-12) {
+                    _surface.normal = normalize(N + (T / lt) * (0.22 * aa * slope));
+                }
+                float course = 0.5 + 0.5 * cos(uv.y * 54.0 + 0.35 * loop);
+                float ribs = 1.0 + aa * (0.068 * loop - 0.038 * cos(angle * 2.0) + 0.018 * (course - 0.5));
+                // Soft knit fuzz at grazing angles + subtle seam shade where the bloused vest meets the rib.
+                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
+                float fuzz = (1.0 - facing) * (1.0 - facing);
+                float topSeam = 1.0 - 0.14 * smoothstep(0.84, 1.0, uv.y);
+                float bottomTurn = 1.0 - 0.12 * (1.0 - smoothstep(0.0, 0.14, uv.y));
+                _surface.diffuse.rgb *= ribs * topSeam * bottomTurn;
+                _surface.diffuse.rgb += float3(0.024, 0.018, 0.015) * fuzz;
                 """]
-        case "waistband": m.diffuse.contents = color(72,65,60)
+        case "skirt":
+            // Rich wool-serge twill with crisp knife-pleat crease normals, valley AO, and woven heather.
+            m.diffuse.contents = color(82,73,65)
+            m.shaderModifiers = [.surface:"""
+                #pragma body
+                float2 uv = _surface.diffuseTexcoord;
+                float p = fract(uv.x);
+                float v = uv.y;
+                // Fine 2x2 diagonal wool-serge twill + subtle warp heather, anti-aliased cleanly.
+                float2 yarn = float2(uv.x * 30.0, v * 175.0);
+                float diag = yarn.x + yarn.y * 0.85;
+                float aa = 1.0 - smoothstep(0.24, 0.62, fwidth(diag));
+                float twill = sin(diag * 6.283185);
+                float crossWeft = cos(yarn.y * 6.283185) * cos(yarn.x * 6.283185);
+                float weave = aa * (0.072 * twill + 0.028 * crossWeft);
+                // Crisp 3D normal tilt across each knife pleat so directional light defines sharp edges.
+                float depth = smoothstep(0.0, 0.22, v);
+                float3 N = normalize(_surface.normal);
+                float3 dp1 = dfdx(_surface.position), dp2 = dfdy(_surface.position);
+                float2 du1 = dfdx(uv), du2 = dfdy(uv);
+                float3 T = cross(dp2, N) * du1.x + cross(N, dp1) * du2.x;
+                float lt = length(T);
+                if (lt > 1e-12) {
+                    float creaseTilt = (p < 0.54 ? 0.14 : -0.34) * depth;
+                    _surface.normal = normalize(N + (T / lt) * creaseTilt);
+                }
+                // Deep under-fold valley AO + sharp highlight right along the outer knife edge.
+                float valley = smoothstep(0.54, 0.68, p) * (1.0 - smoothstep(0.84, 1.0, p));
+                float crest = exp(-pow((p - 0.51) / 0.048, 2.0));
+                float topShade = 0.16 * (1.0 - smoothstep(0.0, 0.08, v));
+                float hemStitch = 0.075 * exp(-pow((v - 0.962) / 0.007, 2.0));
+                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
+                float nap = (1.0 - facing) * (1.0 - facing);
+                float tone = 1.0 + weave - 0.42 * valley * depth + 0.10 * crest * depth - topShade - hemStitch;
+                _surface.diffuse.rgb *= tone;
+                _surface.diffuse.rgb += float3(0.030, 0.026, 0.023) * nap;
+                """]
+        case "skirtBand":
+            m.diffuse.contents = color(75,67,60)
+            m.shaderModifiers = [.surface:"""
+                #pragma body
+                float2 uv = _surface.diffuseTexcoord;
+                float2 yarn = float2(uv.x * 360.0, uv.y * 42.0);
+                float diag = yarn.x + yarn.y * 0.85;
+                float aa = 1.0 - smoothstep(0.24, 0.62, fwidth(diag));
+                float twill = aa * 0.045 * sin(diag * 6.283185);
+                // Neat top & bottom waistband topstitching.
+                float stitch = 0.07 * (exp(-pow((uv.y - 0.16) / 0.025, 2.0)) + exp(-pow((uv.y - 0.86) / 0.025, 2.0)));
+                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
+                float nap = (1.0 - facing) * (1.0 - facing);
+                _surface.diffuse.rgb *= 1.0 + twill - stitch;
+                _surface.diffuse.rgb += float3(0.022, 0.020, 0.018) * nap;
+                """]
+        case "skirtLiner":
+            m.diffuse.contents = color(38,35,36)
+        case "sockRib":
+            m.diffuse.contents = color(236,234,232)
+            m.shaderModifiers = [.surface:"""
+                #pragma body
+                float2 uv = _surface.diffuseTexcoord;
+                float phase = uv.x * 46.0;
+                float aa = 1.0 - smoothstep(0.22, 0.62, fwidth(phase));
+                float rib = cos(phase * 6.283185);
+                float cuff = smoothstep(0.45, 0.85, uv.y);
+                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
+                float fuzz = (1.0 - facing) * (1.0 - facing);
+                _surface.diffuse.rgb *= 1.0 + aa * (0.036 + 0.028 * cuff) * rib;
+                _surface.diffuse.rgb += float3(0.02, 0.02, 0.02) * fuzz;
+                """]
+        case "bareLeg":
+            m.diffuse.contents = color(238,194,170)
+            m.specular.contents = NSColor(calibratedWhite:0.055,alpha:1)
+        case "waistband":
+            m.diffuse.contents = color(74,65,58)
+            m.shaderModifiers = [.surface:"""
+                #pragma body
+                float2 uv = _surface.diffuseTexcoord;
+                float2 yarn = float2(uv.x * 380.0, uv.y * 120.0);
+                float diag = yarn.x + yarn.y * 0.92;
+                float aa = 1.0 - smoothstep(0.22, 0.62, fwidth(diag));
+                float twill = aa * (0.065 * sin(diag * 6.283185) + 0.022 * cos(yarn.x * 6.283185) * cos(yarn.y * 6.283185));
+                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
+                float nap = (1.0 - facing) * (1.0 - facing);
+                _surface.diffuse.rgb *= 1.0 + twill;
+                _surface.diffuse.rgb += float3(0.020, 0.018, 0.016) * nap;
+                """]
         default: m.diffuse.contents = color(233,190,168)
         }
         return m
@@ -353,46 +487,61 @@ enum BuiltinClothing {
         """
     }
 
-    // Keep the hem shadow for either outfit. Only the jeans cast a second
-    // shadow along their higher, scooped waistband.
+    // Keep the hem shadow for either outfit. Cast a soft shadow along the
+    // jeans waistband or the pleated skirt waistband right below the bare midriff.
     private static func waistShadow(denim: Bool) -> String {
-        """
+        let rimExpr = denim
+            ? "750.0 - 4.0*c - 3.0*front*front*front + 0.6*sin(3.0*a + 0.5)"
+            : "711.0"
+        let rimStrength = denim ? "0.21" : "0.15"
+        return """
         #pragma body
         float2 uv = _surface.diffuseTexcoord;
         float a = (uv.x - 0.5) * 6.283185;
         float c = cos(a), front = max(c, 0.0);
         float y = 766.0 + (uv.y - 0.5) * 128.0;
-        float rim = 750.0 - 4.0*c - 3.0*front*front*front + 0.6*sin(3.0*a + 0.5);
+        float rim = \(rimExpr);
         float shade = 0.24 * smoothstep(780.0, 797.0, y - 3.0*c);
-        shade += \(denim ? "0.21" : "0.0") * (1.0 - smoothstep(0.0, 6.5, abs(y - rim)));
+        shade += \(rimStrength) * (1.0 - smoothstep(0.0, 6.0, abs(y - rim)));
         _surface.diffuse.rgb *= 1.0 - shade;
         """
     }
 
-    /// Adapt only the exposed panels, keeping the cached fits intact. The original
-    /// legs have white socks and a lower skirt waist. Jeans include bare ankles.
+    /// Adapt exposed panels across all mix-and-match combinations, keeping cached
+    /// fits intact. Both tops use the original skirt; the school uniform top preserves
+    /// its original sculpted sweater hem over smooth, un-pinched jeans.
     static func layer(_ garments: [GarmentLibrary.Dressed]) -> [GarmentLibrary.Dressed] {
         let denim = garments.contains { $0.item == jeans }
+        let hasTee = garments.contains { $0.item == tee }
+        let uniformTop = !hasTee
+        let hasSocks = garments.contains { $0.item == socks }
+        let hasBareLegs = garments.contains { $0.item == bareLegs }
+        let wearingSocks = hasSocks || (!denim && !hasBareLegs)
         return garments.map { garment in
             if !denim && garment.item == tee {
-                // Carry the band over the cut edges of the pleats. The
-                // lower rim is tucked in and the upper one stays on the
-                // same hip joint as the exposed waist during a bend.
+                // Smoothly taper the skirt waistband into the bare midriff at the top
+                // (no hard shelf) while wrapping cleanly over the original skirt pleat roots.
                 var fit = garment.fit
                 let edges = fit.parts.filter { ["waistband","waistExtension"].contains($0.material.name ?? "") }
                 for id in Set(edges.flatMap(\.triangles)) {
                     let i=Int(id), p=fit.positions[i]
                     switch Int((p.y*1000).rounded()) {
                     case 682:
-                        fit.positions[i]=SIMD3(p.x*1.10,0.683,(p.z+0.010)*1.17-0.016)
+                        fit.positions[i]=SIMD3(p.x*1.105,0.683,(p.z+0.010)*1.17-0.016)
                     case 694:
-                        fit.positions[i]=SIMD3(p.x*1.045,0.705,(p.z+0.009)*1.085-0.012)
+                        fit.positions[i]=SIMD3(p.x*1.026,0.705,(p.z+0.009)*1.045-0.010)
                     case 708:
                         fit.positions[i].y=0.711
                     default: break
                     }
                 }
-                return .init(item:tee,fit:fit,materials:garment.materials)
+                var materials = garment.materials
+                if let body = fit.parts.first(where: { $0.material.name == "midriff" })?.material,
+                   let shaded = body.copy() as? SCNMaterial {
+                    shaded.shaderModifiers = [.surface:waistShadow(denim:false)]
+                    materials[ObjectIdentifier(body)] = shaded
+                }
+                return .init(item:tee,fit:fit,materials:materials)
             }
             if denim && garment.item == tee {
                 var fit = garment.fit
@@ -405,7 +554,38 @@ enum BuiltinClothing {
                 }
                 return .init(item:tee,fit:fit,materials:materials)
             }
-            if !denim && garment.item == maryJanes,
+            if garment.item == jeans {
+                var fit = garment.fit
+                if hasSocks {
+                    // Socks replace the bare ankles inside cropped jeans, preventing Z-fighting.
+                    fit.parts.removeAll { $0.material.name == "skin" }
+                }
+                if uniformTop {
+                    // Keep the jeans hip silhouette 100% smooth; only hide belt loops & button
+                    // and gently tuck the very top waistband completely inside the sweater vest.
+                    fit.parts.removeAll { ["loops","button","buttonEdge"].contains($0.material.name ?? "") }
+                    for i in fit.positions.indices {
+                        let p = fit.positions[i]
+                        let t = simd_smoothstep(Float(0.684), 0.724, p.y)
+                        if t > 0 {
+                            let k = 1 - 0.125 * t
+                            fit.positions[i] = SIMD3(p.x * k, p.y, (p.z + 0.008) * k - 0.008)
+                        }
+                    }
+                }
+                return .init(item:jeans,fit:fit,materials:garment.materials)
+            }
+            if garment.item == bareLegs && denim {
+                var fit = garment.fit
+                fit.parts.removeAll()
+                return .init(item:bareLegs,fit:fit,materials:garment.materials)
+            }
+            if garment.item == socks && !denim {
+                var fit = garment.fit
+                fit.parts.removeAll()
+                return .init(item:socks,fit:fit,materials:garment.materials)
+            }
+            if garment.item == maryJanes, wearingSocks,
                let instep = garment.fit.parts.first(where: { $0.material.name == "instep" }) {
                 var materials = garment.materials
                 materials[ObjectIdentifier(instep.material)] = material("sock")
@@ -448,10 +628,11 @@ enum BuiltinClothing {
         if item.id == jeans, let denim = parts.first(where: { $0.material.name == "denim" }) {
             liftSeat(&positions,&normals,triangles:denim.triangles)
         }
+        let hidesLining = item.id == jeans || item.id == pleatedSkirt
         return GarmentFit(positions:positions,normals:normals,
                           uvs:rows.map { SIMD2(vertices[$0+6],vertices[$0+7]) },parts:parts,joints:joints,
                           weights:pattern.weights.withUnsafeBytes { Array($0.bindMemory(to:SIMD4<Float>.self)) },
-                          anchors:[],hidden:[0:hidden],covers:[:],hidesLining:item.id == jeans,follow:.limbs,weightSource:.own)
+                          anchors:[],hidden:[0:hidden],covers:[:],hidesLining:hidesLining,follow:.limbs,weightSource:.own)
     }
 
     /// Round the seat of the jeans a little further back above the gluteal fold and draw the fold
@@ -507,69 +688,86 @@ enum BuiltinClothing {
         }
     }
 
-    // The knit follows the pelvis over the belt. Its turned lower edge stays
-    // forward of the fly, tapering up a little where the lap folds in a seat.
-    private static func addRibbing(_ fit: inout GarmentFit, hips: UInt16) {
+    // Soft, inward-hugging 1x1 knit ribbing that tucks smoothly under the bloused
+    // uniform vest and rests snugly over the jeans waistband without flaring out.
+    private static func addRibbing(_ fit: inout GarmentFit, hips: UInt16, spine: UInt16) {
         let sections = 128
-        let profile: [(Float, Float, Float, Float)] = [
-            // Height fraction, radial allowance (mm), normal pitch, fabric shade
-            (0.94,-1.95,0.95,0.60), (1.0,-1.6,0.72,0.80),
-            (1.00,0.0,0.38,0.90), (0.96,1.4,0.08,1.00),
-            (0.91,1.6,0.02,0.98), (0.84,1.1,0.05,0.94),
-            (0.76,1.0,0.05,1.00), (0.28,0.8,0.08,1.00),
-            (0.12,1.05,0.03,0.96), (0.05,1.1,-0.22,1.00),
-            (0.0,0.25,-0.65,0.89), (0.02,-1.1,-0.87,0.75),
-            (0.12,-1.7,-0.80,0.62)
+        let profile: [(Float, Float, Float)] = [
+            // Height fraction (0=bottom, 1=top), radial offset (mm), normal pitch
+            (1.00, -1.8,  0.55), (0.96, -0.4,  0.22),
+            (0.88,  0.5,  0.06), (0.74,  0.9,  0.02),
+            (0.55,  1.1,  0.00), (0.34,  1.0, -0.04),
+            (0.16,  0.5, -0.14), (0.06, -0.3, -0.35),
+            (0.00, -1.0, -0.72), (0.03, -1.6, -0.88),
+            (0.12, -1.9, -0.78)
         ]
         var triangles = [UInt32]()
-        for (row,s) in profile.enumerated() {
+        for (row, s) in profile.enumerated() {
             for column in 0...sections {
                 let u = Float(column)/Float(sections)
                 let a = 2*Float.pi*u, x = sin(a), z = cos(a)
                 let front = max(z,0)
-                let wave = 1.3*sin(3*a+0.8)+0.75*cos(5*a)
-                let bottom:Float = 721+2*front+wave
-                let h = bottom+(747+5*front+wave-bottom)*s.0
-                let dr = s.1+0.5*sin(a*8)+0.38*cos(a*11)
-                let rx:Float = 91.0-5.1*s.0+dr
-                let rz:Float = 67.5-4.8*s.0+dr
-                let offset:Float = -7.2+1.5*s.0
-                let position = SIMD3(x*rx,h,offset+z*rz)*0.001
-                let normal = simd_normalize(SIMD3(x*rz/rx,s.2,z))
+                let wave = 0.9*sin(3*a+0.8) + 0.55*cos(5*a)
+                let bottom: Float = 723.0 + 1.8*front + wave
+                let top: Float = 753.0 + 3.0*front + wave
+                let h = bottom + (top - bottom)*s.0
+                let dr = s.1 + 0.35*sin(a*8) + 0.28*cos(a*11)
+                // Gently taper inward at the bottom edge while staying clear of the button & loops.
+                let rx: Float = 84.6 - 1.2*s.0 + dr
+                let rz: Float = 61.4 - 0.8*s.0 + dr + 1.0*front*front
+                let offset: Float = -5.8 + 0.5*s.0
+                let position = SIMD3(x*rx, h, offset + z*rz)*0.001
+                let normal = simd_normalize(SIMD3(x*rz/rx, s.2, z))
                 let i = UInt32(fit.positions.count)
                 fit.positions.append(position)
                 fit.normals.append(normal)
-                fit.joints.append(SIMD4(hips,0,0,0))
-                fit.weights.append(SIMD4(1,0,0,0))
-                fit.uvs.append(SIMD2(u,s.3))
-                if column>0 && row>0 {
-                    let a = i-UInt32(sections+1)
-                    triangles += [a-1,i-1,i,a-1,i,a]
+                let spineShare = simd_smoothstep(Float(0.68), 1.0, s.0) * 0.22
+                fit.joints.append(SIMD4(hips, spine, 0, 0))
+                fit.weights.append(SIMD4(1 - spineShare, spineShare, 0, 0))
+                fit.uvs.append(SIMD2(u, s.0))
+                if column > 0 && row > 0 {
+                    let a = i - UInt32(sections + 1)
+                    triangles += [a-1, i-1, i, a-1, i, a]
                 }
             }
         }
-        fit.parts.append(.init(triangles:triangles,material:material("vestRib")))
+        fit.parts.append(.init(triangles:triangles, material:material("vestRib")))
     }
 
-    /// Three forms share the same topology. Gather the front as either thigh
-    /// rises, then shorten the left side over the crossed knee when seated.
+    /// Per-vertex morph deltas on the school uniform sweater vest hem for bent (target 0) and seated (target 1).
+    static func vestHemMorphDeltas(_ p: SIMD3<Float>) -> (bent: SIMD3<Float>, seated: SIMD3<Float>) {
+        guard p.y > 0.692, p.y < 0.774, abs(p.x) < 0.132 else { return (.zero, .zero) }
+        let vertical = 1 - simd_smoothstep(Float(0.700), 0.772, p.y)
+        guard vertical > 0 else { return (.zero, .zero) }
+        let norm = simd_normalize(SIMD2(p.x / 0.088, (p.z + 0.008) / 0.064))
+        let front = max(Float(0), norm.y)
+        let back = max(Float(0), -norm.y)
+        let sideFront = max(Float(0), 0.76 * norm.y + 0.65 * norm.x)
+        let bent = SIMD3<Float>(0, 0.015 * front * vertical, 0.006 * front * vertical)
+        let lift = (0.022 * front + 0.018 * sideFront * sideFront) * vertical
+        let out = (0.011 * front + 0.009 * sideFront) * vertical
+        let seated = SIMD3<Float>(norm.x * (out * 0.55 - 0.004 * back * vertical),
+                                  lift,
+                                  norm.y * out + 0.005 * back * vertical)
+        return (bent, seated)
+    }
+
+    /// Three forms share the same topology on the original sweater vest hem.
+    /// Gather and lift the front as either thigh rises (Run, Squat, Kick), then
+    /// lift over the crossed left thigh and tuck the lower back cleanly when seated.
     static func seatedRib(_ fit: GarmentFit, on node: SCNNode) -> SCNMorpher? {
-        guard let band=fit.parts.first(where: { $0.material.name == "vestRib" }),
-              let geometry=node.geometry else { return nil }
+        guard let geometry=node.geometry else { return nil }
         var bent=fit.positions, seated=fit.positions
-        for index in Set(band.triangles) {
-            let i=Int(index), p=bent[i]
-            let a=fit.uvs[i].x*(2*Float.pi)
-            let front=max(cos(a),0)
-            let wave=1.3*sin(3*a+0.8)+0.75*cos(5*a)
-            let top:Float = 747+5*front+wave
-            let bottom:Float = 721+2*front+wave
-            let vertical=(top-p.y*1000)/(top-bottom)
-            bent[i].y+=0.013*front*vertical
-            let normal=simd_normalize(SIMD2(p.x/0.092,(p.z+0.006)/0.066))
-            let pressure=max(0,0.71*(normal.x+normal.y))
-            seated[i].y=bent[i].y+0.012*pressure*pressure*min(1,max(0.3,(0.758-bent[i].y)/0.027))
+        var changed = false
+        for i in fit.positions.indices {
+            let p = fit.positions[i]
+            let deltas = vestHemMorphDeltas(p)
+            guard simd_length_squared(deltas.bent) > 0 || simd_length_squared(deltas.seated) > 0 else { continue }
+            bent[i] = p + deltas.bent
+            seated[i] = p + deltas.seated
+            changed = true
         }
+        guard changed else { return nil }
         let morph=SCNMorpher()
         morph.calculationMode = .normalized
         morph.targets=[bent,seated].map { positions in
@@ -584,13 +782,22 @@ enum BuiltinClothing {
 
     /// Re-index only the retained faces. The old skirt is sewn to the waist and legs,
     /// so even exposed border vertices may carry some skirt weight. Pin that share to
-    /// the pelvis. The source mesh remains available for switching back to uniform.
+    /// the pelvis while keeping the original school uniform top silhouette 100% intact.
     static func separateBody(_ body: GarmentBody, hidden: IndexSet, uniformTop: Bool) -> GarmentFit? {
         guard let surface = GarmentLibrary.shared.bodySurfaces(body)?.first,
               let texture = body.parts.first?.geometry.sources(for:.texcoord).first,
               let hips = body.boneNames.firstIndex(of:"mixamorig:Hips") else { return nil }
         let uv = MeshReader.vectors(texture)
         let target = body.boneNames.indices.map { UInt16(GarmentFitter.isSkirtBone(body.boneNames[$0]) ? hips : $0) }
+        let upperTarget = body.boneNames.indices.map { i -> UInt16 in
+            let name = body.boneNames[i]
+            if GarmentFitter.isSkirtBone(name) ||
+               name == "mixamorig:LeftUpLeg" || name == "mixamorig:RightUpLeg" ||
+               name == "mixamorig:LeftLeg" || name == "mixamorig:RightLeg" {
+                return UInt16(hips)
+            }
+            return UInt16(i)
+        }
         var original = [Int](), triangles = [UInt32]()
         var lookup = [UInt32](repeating:.max,count:surface.positions.count)
         for t in 0..<surface.triangles.count/3 where !hidden.contains(t) {
@@ -603,45 +810,39 @@ enum BuiltinClothing {
                 triangles.append(lookup[v])
             }
         }
-        var joints = original.map { v -> SIMD4<UInt16> in
+        let joints = original.map { v -> SIMD4<UInt16> in
             var indices = surface.joints[v]
-            for k in 0..<4 { indices[k] = target[Int(indices[k])] }
+            let map = (uniformTop && surface.positions[v].y > 0.640) ? upperTarget : target
+            for k in 0..<4 { indices[k] = map[Int(indices[k])] }
             return indices
         }
         var positions = original.map { surface.positions[$0] }
-        var weights = original.map { surface.weights[$0] }
-        // Expand the original jersey over the belt, then gather it under
-        // the top of the rib. The spine regains control above the waistband.
-        for i in positions.indices where uniformTop {
-            let p = positions[i]
-            guard p.y < 0.801, p.y > 0.675, abs(p.x)<0.125 else { continue }
-            let t = simd_smoothstep(Float(0.762),0.801,p.y)
-            let depth = p.z+0.006
-            let radius = simd_length(SIMD2(p.x/0.084,depth/0.061))
-            let fullness = simd_smoothstep(Float(0.740),0.751,p.y)
-            let target = 0.95 + 0.08*fullness + 0.36*(radius-0.93)
-            let k = 1+(target/max(0.1,radius)-1)*(1-t)
-            positions[i] = SIMD3(p.x*k,p.y,depth*k-0.006)
-            if t < 0.001 {
-                weights[i] = SIMD4(1,0,0,0)
-                joints[i] = SIMD4(UInt16(hips),0,0,0)
-            } else {
-                var sum = Float(0)
-                for k in 0..<4 {
-                    if Int(joints[i][k]) == hips {sum += weights[i][k];weights[i][k] = 0}
-                    else {sum += (1-t)*weights[i][k]; weights[i][k] *= t}
+        var normals = original.map { surface.normals[$0] }
+        // Preserve the original school uniform sweater vest & sculpted ribbed hem,
+        // easing it gently over smooth un-pinched jeans without flaring into a stiff cone.
+        if uniformTop {
+            let before = faceNormals(positions, triangles)
+            for i in positions.indices {
+                let p = positions[i]
+                guard p.y > 0.670, p.y < 0.746, abs(p.x) < 0.128 else { continue }
+                let ease = 1 - simd_smoothstep(Float(0.682), 0.744, p.y)
+                let depth = p.z + 0.008
+                let front = max(Float(0), depth)
+                let k = 1 + 0.058 * ease
+                positions[i] = SIMD3(p.x * k, p.y, depth * k - 0.008 + 0.035 * front * ease)
+            }
+            let after = faceNormals(positions, triangles)
+            for i in normals.indices {
+                let change = after[i] - before[i]
+                if simd_length_squared(change) > 0 {
+                    normals[i] = simd_normalize(normals[i] + change)
                 }
-                let slot = (0..<4).min { weights[i][$0] < weights[i][$1] }!
-                joints[i][slot] = UInt16(hips)
-                weights[i][slot] += sum
             }
         }
-        var fit = GarmentFit(positions:positions,normals:original.map { surface.normals[$0] },
+        return GarmentFit(positions:positions,normals:normals,
                           uvs:original.map { SIMD2(uv[$0].x,uv[$0].y) },
                           parts:[.init(triangles:triangles,material:body.parts[0].geometry.materials[0])],
-                          joints:joints,weights:weights,anchors:[],hidden:[:],
+                          joints:joints,weights:original.map { surface.weights[$0] },anchors:[],hidden:[:],
                           covers:[:],hidesLining:true,follow:.limbs)
-        if uniformTop { addRibbing(&fit,hips:UInt16(hips)) }
-        return fit
     }
 }

@@ -140,7 +140,7 @@ struct WardrobeItem: Identifiable, Equatable {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
     }
     var isAccessory: Bool { spec.slot == .accessory }
-    var isBuiltin: Bool { BuiltinClothing.items.contains { $0.id == id } }
+    var isBuiltin: Bool { id == BuiltinClothing.pleatedSkirt || BuiltinClothing.items.contains { $0.id == id } }
     var isGarment: Bool { !isAccessory && spec.mesh != nil }
     var paints: Bool { !isAccessory && !isGarment && (spec.overlay != nil || spec.mask != nil) }
     /// Everything that changes how the garment is fitted to the body.
@@ -364,8 +364,8 @@ struct OutfitTexture {
 }
 
 enum OutfitPainter {
-    /// Normal and specular maps carry low-frequency detail and stay at most this wide.
-    static let detailWidth = 2048
+    /// Normal and specular maps preserve full 4K detail.
+    static let detailWidth = 4096
 
     static func image(_ url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL,nil) else { return nil }
