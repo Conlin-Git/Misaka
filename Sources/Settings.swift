@@ -862,6 +862,13 @@ private struct TasksView:View {
                 guard var current=library.tasks.first(where:{$0.id==task.id}) else {return}
                 current.done.toggle()
                 current.delivered=false
+                // A reopened task whose reminder time already passed would fire at once: move a repeating
+                // reminder to its next time, and leave a one-off reminder as already given.
+                let now=Date()
+                if !current.done, let due=current.due, due<=now {
+                    if let plan=current.reminder, plan.repeats { current.due=plan.nextDate(after:now) ?? due }
+                    else { current.delivered=true }
+                }
                 library.set(current)
             } label: {
                 Image(systemName:task.done ? "checkmark.circle.fill" : "circle")

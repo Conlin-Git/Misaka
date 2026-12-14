@@ -213,7 +213,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         }
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {
-        panel?.orderFrontRegardless();openStudio();return true
+        // Bring a hidden pet back through the usual path, so drawing and clicks resume with the window.
+        if userHidden { toggleHidden() } else if shownOnDesktop { panel?.orderFrontRegardless() }
+        openStudio();return true
     }
     @objc private func displayFrame() {
         let now=ProcessInfo.processInfo.systemUptime

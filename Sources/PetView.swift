@@ -39,6 +39,7 @@ final class PetView: NSView {
         player.character.root.simdOrientation=simd_quatf(angle:0,axis:SIMD3(0,1,0))
         player.character.chairHidden=false
         gaze = .zero
+        gazeVelocity = .zero
         lastGazeTime=now
         player.character.look(.zero)
         if imported != nil { springs?.restorePose() }
@@ -253,6 +254,10 @@ final class PetView: NSView {
     }
     func tick(_ time:Double) {
         guard animated else{return}
+        // Garments commit their own transactions partway through the frame. Holding the scene lock keeps
+        // the renderer, which runs on its own queue, from drawing a body that is only half posed.
+        SCNTransaction.lock()
+        defer { SCNTransaction.unlock() }
         let step = Float(min(0.1,max(0,time-lastHeadingTime)))
         lastHeadingTime = time
         if shownHeading != heading {
@@ -323,9 +328,8 @@ final class PetView: NSView {
     }
     let cameraNode=SCNNode()
     private(set) var yaw: Float = 0
-    private var gazeAtActionStart = SIMD2<Float>.zero
-    private var gazeReturnTime = 0.0
     private var gaze = SIMD2<Float>.zero
+    private var gazeVelocity = SIMD2<Float>.zero
     private var lastGazeTime = ProcessInfo.processInfo.systemUptime
     var onMenu: ((NSEvent) -> Void)?
     var onTap: ((BodyPart) -> Void)?
@@ -428,37 +432,41 @@ final class PetView: NSView {
     override func rightMouseDragged(with event:NSEvent) {drag(to:NSEvent.mouseLocation)}
     override func rightMouseUp(with event:NSEvent) {endDrag(event)}
     func play(_ action:PetAction,at time:Double,repeating:Bool=false) {
-        gazeAtActionStart=gaze
-        gazeReturnTime=time
         player.play(action,at:time,repeating:repeating)
     }
     func startDancing(at time:Double) {
-        gazeAtActionStart=gaze
-        gazeReturnTime=time
         player.startDancing(at:time)
     }
     func followMouse(at screenPoint: NSPoint = NSEvent.mouseLocation, time: Double = ProcessInfo.processInfo.systemUptime) {
         let character = player.character
-        if player.action != nil {
-            let t=Float(min(1,max(0,(time-gazeReturnTime)/0.22)))
-            gaze=gazeAtActionStart*(1-t*t*(3-2*t))
-            lastGazeTime=time
-            character.look(gaze)
-            return
+        let step = Float(min(0.1, max(0, time - lastGazeTime)))
+        var target = SIMD2<Float>.zero
+        // An action brings the head back to the clip's own gaze; idle follows the pointer.
+        var smoothing: Float = 0.09
+        if player.action == nil {
+            guard let window else { return }
+            let eye = cameraNode.simdConvertPosition(character.gazeOrigin, from: character.head)
+            let pointsPerUnit = Float(bounds.height) / (2 * Float(cameraNode.camera!.orthographicScale))
+            let cursor = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
+            let dx = Float(cursor.x - bounds.midX) - eye.x * pointsPerUnit
+            let dy = Float(cursor.y - bounds.midY) * (isFlipped ? -1 : 1) - eye.y * pointsPerUnit
+            // A screen-space target, expressed in the character's axes as the camera orbits.
+            let horizontal = atan2(sin(yaw) + cos(yaw) * dx / 65,
+                                   cos(yaw) - sin(yaw) * dx / 65)
+            // Behind her the angle wraps at ±π; fade the turn out there instead of flipping sides.
+            let behind = min(1, max(0, (Float.pi - abs(horizontal)) / (Float.pi / 2)))
+            target = SIMD2<Float>(min(1,max(-1,horizontal / 1.15)) * behind, tanh(dy / 85))
+            smoothing = 0.13
         }
-        guard let window else { return }
-        let eye = cameraNode.simdConvertPosition(character.gazeOrigin, from: character.head)
-        let pointsPerUnit = Float(bounds.height) / (2 * Float(cameraNode.camera!.orthographicScale))
-        let cursor = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
-        let dx = Float(cursor.x - bounds.midX) - eye.x * pointsPerUnit
-        let dy = Float(cursor.y - bounds.midY) * (isFlipped ? -1 : 1) - eye.y * pointsPerUnit
-        let factor = Float(1 - exp(-10 * min(0.15, max(0,time - lastGazeTime))))
         lastGazeTime = time
-        // A screen-space target, expressed in the character's axes as the camera orbits.
-        let horizontal = atan2(sin(yaw) + cos(yaw) * dx / 65,
-                               cos(yaw) - sin(yaw) * dx / 65)
-        let target = SIMD2<Float>(min(1,max(-1,horizontal / 1.15)), tanh(dy / 85))
-        gaze += (target - gaze) * factor
+        // A critically damped spring: the head speeds up and slows down smoothly, rather than starting each
+        // new target at full speed, which jerked the head at the end of every action.
+        let omega = 2 / smoothing, x = omega * step
+        let decay = 1 / (1 + x + 0.48*x*x + 0.235*x*x*x)
+        let change = gaze - target
+        let carry = (gazeVelocity + omega * change) * step
+        gazeVelocity = (gazeVelocity - omega * carry) * decay
+        gaze = target + (change + carry) * decay
         character.look(gaze)
     }
 

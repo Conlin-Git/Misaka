@@ -546,15 +546,18 @@ final class Character {
                 n.simdPosition=pose[i].position; n.simdOrientation=pose[i].rotation; n.simdScale=pose[i].scale
             }
             lastPose=pose
+            placeHead()
             return
         }
         for (i,n) in bones.enumerated() {
             let t=pose[i], old=lastPose[i]
             if old.position != t.position { n.simdPosition=t.position }
-            if n === head || old.rotation.vector != t.rotation.vector { n.simdOrientation=t.rotation }
+            // The head is written once, with the gaze already on it, below.
+            if n !== head, old.rotation.vector != t.rotation.vector { n.simdOrientation=t.rotation }
             if old.scale != t.scale { n.simdScale=t.scale }
             lastPose[i]=t
         }
+        placeHead()
     }
 
     /// The prop chair, hidden while the pet sits on the edge of a window instead.
@@ -648,12 +651,31 @@ final class Character {
         return SIMD3(point.x, point.y, point.z)
     }
 
+    /// The pointer gaze, kept so every pose written to the head already carries it. A head first written
+    /// without the gaze can reach the renderer when a transaction is committed partway through a frame,
+    /// and then shows as a one-frame twitch toward the front.
+    private(set) var gaze = SIMD2<Float>.zero
+
     func look(_ direction: SIMD2<Float>) {
-        let turn = simd_quatf(angle: direction.x * 0.55, axis: SIMD3(0,1,0))
-        let tilt = simd_quatf(angle: -direction.y * 0.28, axis: SIMD3(1,0,0))
-        head.simdWorldOrientation = turn * tilt * head.simdWorldOrientation
+        gaze = direction
+        placeHead()
         let local = eyeBindInverse * SIMD4(direction.x * 0.0043, direction.y * 0.0028, 0, 0)
         eyes.simdPosition = SIMD3(local.x, local.y, local.z)
+    }
+
+    /// The animated head rotation with the gaze turn applied in world space, computed from the pose
+    /// rather than the node, so writing it again never adds the turn twice.
+    private func placeHead() {
+        guard let i = actionGaze.chain.last, lastPose.indices.contains(i) else { return }
+        let local = lastPose[i].rotation
+        guard gaze != .zero, let parent = head.parent else {
+            head.simdOrientation = local
+            return
+        }
+        let turn = simd_quatf(angle: gaze.x * 0.55, axis: SIMD3(0,1,0))
+        let tilt = simd_quatf(angle: -gaze.y * 0.28, axis: SIMD3(1,0,0))
+        let parentWorld = parent.simdWorldOrientation
+        head.simdOrientation = parentWorld.inverse * turn * tilt * parentWorld * local
     }
 
     func standingPose() -> [Transform] {
