@@ -17,10 +17,13 @@ enum WindowProbe {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]]) ?? []
     }
     private static func frame(_ info: [String:Any]) -> CGRect? {
+        guard let primary = NSScreen.screens.first?.frame else { return nil }
+        return frame(info,primaryTop:primary.maxY)
+    }
+    private static func frame(_ info: [String:Any], primaryTop: CGFloat) -> CGRect? {
         guard let dictionary = info[kCGWindowBounds as String] as? NSDictionary,
-              let bounds = CGRect(dictionaryRepresentation:dictionary as CFDictionary),
-              let primary = NSScreen.screens.first?.frame else { return nil }
-        return CGRect(x:bounds.minX,y:primary.maxY-bounds.maxY,width:bounds.width,height:bounds.height)
+              let bounds = CGRect(dictionaryRepresentation:dictionary as CFDictionary) else { return nil }
+        return CGRect(x:bounds.minX,y:primaryTop-bounds.maxY,width:bounds.width,height:bounds.height)
     }
     /// Front-most normal windows of the active application, in AppKit screen coordinates.
     static func frontWindow() -> (id: Int, frame: CGRect)? {
@@ -42,13 +45,17 @@ enum WindowProbe {
     }
     /// True when the active application covers the whole of `screen`, menu bar included.
     static func fullScreen(on screen: NSScreen) -> Bool {
+        fullScreen(covering:screen.frame,primaryTop:NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY)
+    }
+    /// Safe to call off the main thread: takes the screen's frame and the primary screen's top edge rather than screens.
+    static func fullScreen(covering screen: CGRect, primaryTop: CGFloat) -> Bool {
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
         return windows().contains { info in
             (info[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier
                 && (info[kCGWindowLayer as String] as? Int) == 0
-                && frame(info).map { abs($0.width-screen.frame.width) < 1 && abs($0.height-screen.frame.height) < 1
-                    && $0.intersects(screen.frame) } == true
+                && frame(info,primaryTop:primaryTop).map { abs($0.width-screen.width) < 1 && abs($0.height-screen.height) < 1
+                    && $0.intersects(screen) } == true
         }
     }
 }
@@ -174,26 +181,46 @@ final class CalendarWatch {
 /// so the clock binds to the display that shows the pet and follows it between screens.
 /// Below `timerBelow` fps (the hidden pet) a plain timer ticks instead, so the display link
 /// does not wake at the full refresh rate only to skip almost every frame.
+/// A display link stops calling back while its display sleeps, is mirrored or is being
+/// reconfigured, which froze the pet mid-action on some Macs until the link came back.
+/// A watchdog notices the silence and ticks from a timer until the link resumes.
 final class DisplayClock {
     static let timerBelow: Float = 10
+    /// Silence of the display link, in seconds, before the fallback timer takes over.
+    static let stallLimit = 0.3
     private var link: CVDisplayLink?
     private let lock = NSLock()
     private var interval = 1.0/30, last = 0.0, pending = false
     private let tick: () -> Void
     private var timer: Timer?
     private var stopped = false
+    /// Main thread only.
+    private var watchdog: Timer?, fallback: Timer?
+    /// Guarded by `lock`: the last callback of the link, due or not, and whether the fallback timer runs.
+    private var linkHeard = ProcessInfo.processInfo.systemUptime, fallingBack = false
+    /// Called on the main thread when the fallback starts (with the silence in seconds) and when the link resumes (nil).
+    var onStall: ((Double?) -> Void)?
 
     init(display: CGDirectDisplayID?, _ tick: @escaping () -> Void) {
         self.tick = tick
-        if let display { CVDisplayLinkCreateWithCGDisplay(display,&link) } else { CVDisplayLinkCreateWithActiveCGDisplays(&link) }
+        startWatchdog()
+        // A display that went away between reading its id and binding to it fails to bind; follow the active displays instead.
+        if let display, CVDisplayLinkCreateWithCGDisplay(display,&link) == kCVReturnSuccess, link != nil {} else {
+            link = nil
+            CVDisplayLinkCreateWithActiveCGDisplays(&link)
+        }
         guard let link else { return }
         CVDisplayLinkSetOutputHandler(link) { [weak self] _,_,_,_,_ in
             guard let self else { return kCVReturnSuccess }
             let now = ProcessInfo.processInfo.systemUptime
             self.lock.lock()
+            self.linkHeard = now
+            let resumed = self.fallingBack
+            self.fallingBack = false
             let due = !self.pending && now-self.last >= self.interval*0.9
             if due { self.pending = true; self.last = now }
             self.lock.unlock()
+            if resumed { DispatchQueue.main.async { self.endFallback() } }
             if due {
                 DispatchQueue.main.async {
                     tick()
@@ -204,13 +231,50 @@ final class DisplayClock {
         }
         CVDisplayLinkStart(link)
     }
+    private func startWatchdog() {
+        let watchdog = Timer(timeInterval:0.25,repeats:true) { [weak self] _ in self?.checkLink() }
+        watchdog.tolerance = 0.05
+        RunLoop.main.add(watchdog,forMode:.common)
+        self.watchdog = watchdog
+    }
+    /// The link should be ticking but has not been heard from for a while: tick from a timer instead.
+    private func checkLink() {
+        // Without a link at all, the timer is the clock.
+        guard !stopped, timer == nil, fallback == nil, link.map(CVDisplayLinkIsRunning) ?? true else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        let silence = now-linkHeard, every = interval
+        if silence > Self.stallLimit { fallingBack = true }
+        lock.unlock()
+        guard silence > Self.stallLimit else { return }
+        let fallback = Timer(timeInterval:every,repeats:true) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock(); self.last = ProcessInfo.processInfo.systemUptime; self.lock.unlock()
+            self.tick()
+        }
+        fallback.tolerance = every*0.1
+        RunLoop.main.add(fallback,forMode:.common)
+        self.fallback = fallback
+        onStall?(silence)
+        tick()
+    }
+    private func endFallback() {
+        guard let fallback else { return }
+        fallback.invalidate(); self.fallback = nil
+        lock.lock(); fallingBack = false; lock.unlock()
+        onStall?(nil)
+    }
     /// True while the display link drives the clock rather than the low-rate timer.
     var usesDisplayLink: Bool { link.map(CVDisplayLinkIsRunning) ?? false }
     func setDisplay(_ id: CGDirectDisplayID) { if let link { CVDisplayLinkSetCurrentCGDisplay(link,id) } }
     /// Called on the main thread.
     func setRate(_ fps: Float) {
         lock.lock(); interval = 1/Double(max(1,fps)); lock.unlock()
-        guard !stopped, let link else { return }
+        guard !stopped else { return }
+        // A running fallback keeps its old interval; the watchdog restarts it at the new rate if the link is still silent.
+        endFallback()
+        lock.lock(); linkHeard = ProcessInfo.processInfo.systemUptime; lock.unlock()
+        guard let link else { return }
         if fps < Self.timerBelow {
             if CVDisplayLinkIsRunning(link) { CVDisplayLinkStop(link) }
             timer?.invalidate()
@@ -231,6 +295,8 @@ final class DisplayClock {
     func stop() {
         stopped = true
         timer?.invalidate(); timer = nil
+        watchdog?.invalidate(); watchdog = nil
+        fallback?.invalidate(); fallback = nil
         if let link { CVDisplayLinkStop(link) }
     }
 }

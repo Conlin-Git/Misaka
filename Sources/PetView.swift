@@ -31,6 +31,7 @@ final class PetView: NSView {
     var animated:Bool {imported?.canAnimate ?? true}
     func show(_ model:ImportedModel?, profile:Profile) {
         let now=ProcessInfo.processInfo.systemUptime
+        drawer.expectNewContent()
         flickEffect?.hide()
         player.keepsHandsClear=model == nil
         player.resetToIdle(at:now)
@@ -201,6 +202,7 @@ final class PetView: NSView {
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.outfitJob==job,self.imported===model else {return}
+                self.drawer.expectNewContent()
                 self.removeDenim()
                 if let model {
                     let names=model.skinnedParts.map(\.name)
@@ -581,6 +583,15 @@ private final class SceneDrawer {
     static let trailingDelay = 0.25
     /// Used only on the render queue.
     private var targets: (color: MTLTexture, depth: MTLTexture)?
+    /// SceneKit encodes nothing while it is still preparing a scene, so its pass never clears the drawable,
+    /// and a recycled drawable can show whatever the GPU last stored there, often a texture it just uploaded.
+    /// Until this media time, each frame clears the drawable itself before SceneKit draws.
+    private let clearUntil = OSAllocatedUnfairLock(initialState:CACurrentMediaTime()+3)
+    /// New geometry or materials are about to show: clear each frame for a moment while SceneKit prepares them.
+    func expectNewContent(for seconds: Double = 1.5) {
+        let until = CACurrentMediaTime()+seconds
+        clearUntil.withLock { $0 = max($0,until) }
+    }
     static let sampleCount = 2
     init() {
         device = MTLCreateSystemDefaultDevice()
@@ -649,6 +660,14 @@ private final class SceneDrawer {
             targets = (color,depth)
         }
         guard let targets else { return }
+        if CACurrentMediaTime() < clearUntil.withLock({ $0 }) {
+            let clear = MTLRenderPassDescriptor()
+            clear.colorAttachments[0].texture = output
+            clear.colorAttachments[0].loadAction = .clear
+            clear.colorAttachments[0].clearColor = MTLClearColor(red:0,green:0,blue:0,alpha:0)
+            clear.colorAttachments[0].storeAction = .store
+            buffer.makeRenderCommandEncoder(descriptor:clear)?.endEncoding()
+        }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = targets.color
         pass.colorAttachments[0].resolveTexture = output

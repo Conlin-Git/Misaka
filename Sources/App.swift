@@ -142,6 +142,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             panel.orderFrontRegardless()
             autoSince=ProcessInfo.processInfo.systemUptime
             let clock=DisplayClock(display:petDisplay) { [weak self] in self?.displayFrame() }
+            clock.onStall={ [weak self] silence in
+                if let silence { self?.log.notice("Display link silent for \(silence, format:.fixed(precision:2), privacy:.public) s, ticking from a timer") }
+                else { self?.log.notice("Display link resumed") }
+            }
             self.clock=clock
             stopClock={clock.stop()}
             setClockRate={ fps in clock.setRate(fps) }
@@ -253,7 +257,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let moving = view.player.action != nil || previewing || speech.speaking || pendingLine != nil
             || trip != nil || perch != nil
         let rate = library.frameRate.rate(visible:petVisible || previewing,moving:moving,following:now-mouseMovedAt < 0.6,
-                                          saving:powerSaving)
+                                          saving:powerSaving,away:!session.available)
         guard rate != clockRate else { return }
         clockRate=rate
         setClockRate?(rate)
@@ -751,6 +755,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         shownOnDesktop = visible
         if !visible { endTrip(); hoverSince = nil; view.hovering = false }
         sessionChanged(visible,greetOnReturn:greet && session.available)
+        // The clock may be at the away rate; draw now and pick the rate for the desktop at once.
+        if visible { displayFrame() }
     }
     @objc private func toggleHidden() { userHidden.toggle(); refreshVisibility() }
     /// Registers the shortcuts saved in settings; while one is being recorded, none are active.
@@ -803,9 +809,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if perch != nil, now >= nextPerchProbe { nextPerchProbe = now+1.0/30; followPerch(now) }
         guard now >= nextProbe else { return }
         nextProbe = now+1
-        let full = library.hideInFullScreen && petScreen.map(WindowProbe.fullScreen(on:)) == true
-        if full != fullScreenHidden { fullScreenHidden = full; refreshVisibility() }
-        inCall = library.quietInCalls && CallProbe.active()
+        // Nobody sees the desktop: no full-screen app or call to react to.
+        if session.available { probeDevices() }
         if let event = focus.update(now:Date().timeIntervalSinceReferenceDate,restMinutes:library.restMinutes) { focusChanged(event) }
         guard shownOnDesktop else { return }
         let limit = library.sedentary ? Double(library.sedentaryMinutes*60) : nil
@@ -820,6 +825,29 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             if view.animated, !view.player.repeating, !view.player.isDancing, let stretch = PetAction(rawValue:"Arm_Stretching") { play(stretch) }
             showLine(line,occasion:.chat,delay:0.4)
         case nil: break
+        }
+    }
+
+    /// The window list and the camera and microphone queries can block for a long time on some Macs,
+    /// for example while virtual camera plug-ins load, so they run off the main thread and the next frame uses the answer.
+    private static let probes = DispatchQueue(label:"misaka.probes",qos:.utility)
+    private var probing = false
+    private func probeDevices() {
+        guard !probing else { return }
+        probing = true
+        let frame = library.hideInFullScreen ? petScreen?.frame : nil
+        let top = NSScreen.screens.first?.frame.maxY ?? frame?.maxY ?? 0
+        let calls = library.quietInCalls
+        Self.probes.async { [weak self] in
+            let full = frame.map { WindowProbe.fullScreen(covering:$0,primaryTop:top) } == true
+            let call = calls && CallProbe.active()
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.probing = false
+                let full = full && self.library.hideInFullScreen
+                if full != self.fullScreenHidden { self.fullScreenHidden = full; self.refreshVisibility() }
+                self.inCall = call && self.library.quietInCalls
+            }
         }
     }
 

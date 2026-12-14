@@ -46,8 +46,9 @@ struct CompanionSchedule {
 
 final class DesktopSession {
     private var observers: [(NotificationCenter,NSObjectProtocol)] = []
-    private var locked: Bool, inactive: Bool, sleeping = false
-    var available: Bool { !locked && !inactive && !sleeping }
+    /// The displays can sleep on their own, without locking the screen; nothing of the pet shows then.
+    private var locked: Bool, inactive: Bool, sleeping = false, displaysAsleep = false
+    var available: Bool { !locked && !inactive && !sleeping && !displaysAsleep }
     private var returnsFromLock = false
     var changed: ((Bool, Bool) -> Void)?
     private static var session: [String:Any] { CGSessionCopyCurrentDictionary() as? [String:Any] ?? [:] }
@@ -86,6 +87,8 @@ final class DesktopSession {
         observe(workspace,NSWorkspace.sessionDidBecomeActiveNotification) { $0.inactive = false; $0.locked = Self.screenLocked }
         observe(workspace,NSWorkspace.willSleepNotification) { $0.sleeping = true }
         observe(workspace,NSWorkspace.didWakeNotification) { $0.sleeping = false; $0.locked = Self.screenLocked }
+        observe(workspace,NSWorkspace.screensDidSleepNotification) { $0.displaysAsleep = true }
+        observe(workspace,NSWorkspace.screensDidWakeNotification) { $0.displaysAsleep = false; $0.locked = Self.screenLocked }
     }
     deinit { for (center,token) in observers { center.removeObserver(token) } }
 }

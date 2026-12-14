@@ -24,7 +24,10 @@ struct FrameRatePolicy: Equatable {
     var fixed = false
     var top = 60
 
-    func rate(visible: Bool, moving: Bool, following: Bool, saving: Bool = false) -> Float {
+    /// While the screen is locked, the displays sleep or the session is switched away, only reminders and timers need the clock.
+    static let awayRate: Float = 1
+    func rate(visible: Bool, moving: Bool, following: Bool, saving: Bool = false, away: Bool = false) -> Float {
+        if away { return Self.awayRate }
         guard visible else { return 5 }
         let top = saving ? min(Self.savingTop,self.top) : self.top
         if fixed { return Float(top) }

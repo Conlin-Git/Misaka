@@ -402,6 +402,16 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     try check(fixed.rate(visible:true,moving:false,following:false) == 60 && fixed.rate(visible:false,moving:true,following:false) == 5,
               "固定帧率在显示时恒定，隐藏时仍降到最低")
     try check(fixed.rate(visible:true,moving:false,following:false,saving:true) == 30,"低电量或过热时固定帧率也降到 30 帧")
+    try check(adaptive.rate(visible:true,moving:true,following:true,away:true) == 1 &&
+              fixed.rate(visible:false,moving:true,following:false,away:true) == 1,"锁屏、显示器休眠或切走用户时时钟降到每秒 1 次")
+    let desk = DesktopSession()
+    let present = desk.available
+    var seen: [Bool] = []
+    desk.changed = { available,_ in seen.append(available) }
+    NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.screensDidSleepNotification,object:NSWorkspace.shared)
+    try check(!desk.available,"显示器休眠时桌宠视为不在桌面")
+    NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.screensDidWakeNotification,object:NSWorkspace.shared)
+    try check(desk.available == present && seen == (present ? [false,true] : []),"显示器唤醒后恢复，并各通知一次")
     let clock = DisplayClock(display:CGMainDisplayID()) {}
     clock.setRate(5)
     let idle = !clock.usesDisplayLink
