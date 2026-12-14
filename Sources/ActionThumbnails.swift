@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Small stills for the action library: each action at its most expressive moment. Rows ask as they scroll
 /// into view; one still renders at a time off the main thread, the newest request first, and every still is
-/// kept in Application Support/Misaka/Thumbnails under the character, the action and the resource version.
+/// kept in Application Support/ShiomiOtoha/Thumbnails under the character, the action and the resource version.
 final class ActionThumbnails {
     /// Rendered size in pixels; rows show it at 30 × 33 points.
     static let pixels = CGSize(width:72,height:80)
@@ -45,7 +45,7 @@ final class ActionThumbnails {
 
     private let directory: URL
     private let source: Character
-    private let queue = DispatchQueue(label:"misaka.thumbnails",qos:.utility)
+    private let queue = DispatchQueue(label:"otoha.thumbnails",qos:.utility)
     private let memory = NSCache<NSString,NSImage>()
     private var failed = Set<String>()
     private var requests: [Request] = []

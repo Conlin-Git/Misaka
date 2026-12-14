@@ -1,4 +1,4 @@
-"""Rebuild with Blender Python: python Tools/bake_seated.py Build/Misaka.app/Contents/Resources
+"""Rebuild with Blender Python: python Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources
 The normal app build only needs the standard library to install the baked clip.
 """
 import hashlib

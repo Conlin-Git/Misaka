@@ -60,7 +60,7 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     try check((try? library.importWardrobe(escapeFolder,as:.folder,profile:profile)) == nil,"服饰文件名不能指向文件夹外")
     let items = library.wardrobe(profile)
     try check(items.filter(\.isBuiltin).map(\.id) == [BuiltinClothing.tee,BuiltinClothing.jeans,BuiltinClothing.maryJanes]
-              && library.wardrobe("custom").allSatisfy { !$0.isBuiltin },"内置套装只列在美琴的衣橱")
+              && library.wardrobe("custom").allSatisfy { !$0.isBuiltin },"内置套装只列在音羽的衣橱")
     try check(items.filter { !$0.isBuiltin }.map(\.id) == [top.id,shoes.id,charm.id],"服饰按导入顺序列出")
     try check(items.first { $0.id == top.id }?.spec == top.spec,"服饰调整写回 item.json")
 
@@ -72,7 +72,7 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     let decoded = try JSONDecoder().decode(Profile.self,from:JSONEncoder().encode(dressedProfile))
     try check(decoded.outfit == outfit,"搭配随角色设置保存")
     var retired = outfit
-    retired.worn["shoes"] = "misaka-black-loafers"
+    retired.worn["shoes"] = Outfit.retiredShoe
     var fallback = outfit
     fallback.worn["shoes"] = nil
     let migrated = try JSONDecoder().decode(Outfit.self,from:JSONEncoder().encode(retired))

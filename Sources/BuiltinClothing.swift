@@ -2,9 +2,9 @@ import SceneKit
 import simd
 
 enum BuiltinClothing {
-    static let tee = "misaka-cotton-tee"
-    static let jeans = "misaka-straight-jeans"
-    static let maryJanes = "misaka-patent-mary-janes"
+    static let tee = "otoha-cotton-tee"
+    static let jeans = "otoha-straight-jeans"
+    static let maryJanes = "otoha-patent-mary-janes"
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("Clothing")
     static let denimSet = [
         WardrobeItem(id:tee,folder:folder,spec:.init(name:"纯白圆领短款 T 恤",slot:.top,mesh:"tee.mesh")),

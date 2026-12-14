@@ -1,22 +1,22 @@
 #!/bin/bash
-# Builds Build/Misaka.app. Unchanged work is reused:
+# Builds Build/ShiomiOtoha.app. Unchanged work is reused:
 # - Swift sources compile incrementally, so a small edit recompiles only what it affects.
 # - The resource pipeline (model, motions, figure fit, arm declipping, clip packing, dialogue) is cached by the content
 #   of its inputs; a build that changes only code copies the cached result.
 # - Native tools rebuild only when their sources are newer.
-# MISAKA_JOBS caps parallel work (default: half the cores); the build runs at lower priority so the Mac stays responsive.
-# MISAKA_RELEASE=1 builds for release: whole-module optimisation, with the dSYM kept in Build/Release-<version>/ outside the app.
-# MISAKA_SIGN_IDENTITY names the keychain certificate to sign with (see Tools/make-signing-cert.sh); unset means ad-hoc.
+# OTOHA_JOBS caps parallel work (default: half the cores); the build runs at lower priority so the Mac stays responsive.
+# OTOHA_RELEASE=1 builds for release: whole-module optimisation, with the dSYM kept in Build/Release-<version>/ outside the app.
+# OTOHA_SIGN_IDENTITY names the keychain certificate to sign with (see Tools/make-signing-cert.sh); unset means ad-hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 renice -n 10 $$ >/dev/null 2>&1 || true
-BUILD="${MISAKA_BUILD_DIR:-$PWD/Build}"
-APP="$BUILD/Misaka.app"
+BUILD="${OTOHA_BUILD_DIR:-$PWD/Build}"
+APP="$BUILD/ShiomiOtoha.app"
 CONTENTS="$APP/Contents"
 CACHE="$BUILD/cache"
-JOBS="${MISAKA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
+JOBS="${OTOHA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
 (( JOBS >= 1 )) || JOBS=1
-SIGN_IDENTITY="${MISAKA_SIGN_IDENTITY:--}"
+SIGN_IDENTITY="${OTOHA_SIGN_IDENTITY:--}"
 # The character is about 500 px tall on screen, so the clothing texture ships at most this wide.
 TEXTURE_MAX=2048
 mkdir -p "$CONTENTS"/{MacOS,Frameworks} "$BUILD/swift-cache" "$CACHE/tools"
@@ -45,7 +45,7 @@ cp "$CACHE/tools/import-fbx" "$CONTENTS/MacOS/import-fbx"
 ditto Vendor/Sparkle/Sparkle.framework "$CONTENTS/Frameworks/Sparkle.framework"
 
 # The app, compiled incrementally: each source keeps its object and dependency record between builds.
-OBJ="$CACHE/obj/Misaka"
+OBJ="$CACHE/obj/ShiomiOtoha"
 mkdir -p "$OBJ"
 {
     printf '{"":{"swift-dependencies":"%s/module.swiftdeps"}' "$OBJ"
@@ -62,47 +62,47 @@ mkdir -p "$OBJ"
 printf '%s' '["AnyResolverProviding","AppEntity","AppEnum","AppExtension","AppIntent","AppIntentsPackage","AppShortcutProviding","AppShortcutsProvider","AppUnionValue","AppUnionValueCasesProviding","DynamicOptionsProvider","EntityQuery","ExtensionPointDefining","IntentValueQuery","Resolver","TransientEntity","_AssistantIntentsProvider","_GenerativeFunctionExtractable","_IntentValueRepresentable"]' \
     > "$CACHE/obj/intent-protocols.json"
 INTENT_FLAGS=(-emit-const-values -const-gather-protocols-list "$CACHE/obj/intent-protocols.json")
-if [[ -n "${MISAKA_RELEASE:-}" ]]; then
+if [[ -n "${OTOHA_RELEASE:-}" ]]; then
     # Release: one whole-module compile with debug info; the dSYM goes next to the release archive, not into the app.
     version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
     REL="$CACHE/obj/Release"
     rm -rf "$REL"; mkdir -p "$REL" "$BUILD/Release-$version"
     # Run inside $REL: a whole-module compile with -g leaves module files in the current folder.
-    (cd "$REL" && swiftc -O -wmo -num-threads "$JOBS" -g -target arm64-apple-macos13.0 -module-name Misaka \
+    (cd "$REL" && swiftc -O -wmo -num-threads "$JOBS" -g -target arm64-apple-macos13.0 -module-name ShiomiOtoha \
         -module-cache-path "$BUILD/swift-cache" -F "$OLDPWD/Vendor/Sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-        "${INTENT_FLAGS[@]}" -emit-const-values-path "$REL/Misaka.swiftconstvalues" -Xlinker -dependency_info -Xlinker "$REL/link-deps.dat" \
-        -lsqlite3 "$OLDPWD"/Sources/*.swift -o "$REL/Misaka")
-    CONST_VALUES=("$REL/Misaka.swiftconstvalues")
+        "${INTENT_FLAGS[@]}" -emit-const-values-path "$REL/ShiomiOtoha.swiftconstvalues" -Xlinker -dependency_info -Xlinker "$REL/link-deps.dat" \
+        -lsqlite3 "$OLDPWD"/Sources/*.swift -o "$REL/ShiomiOtoha")
+    CONST_VALUES=("$REL/ShiomiOtoha.swiftconstvalues")
     LINK_DEPS="$REL/link-deps.dat"
-    [[ -d "$REL/Misaka.dSYM" ]] || dsymutil "$REL/Misaka" -o "$REL/Misaka.dSYM"
-    rm -rf "$BUILD/Release-$version/Misaka.app.dSYM"
-    mv "$REL/Misaka.dSYM" "$BUILD/Release-$version/Misaka.app.dSYM"
+    [[ -d "$REL/ShiomiOtoha.dSYM" ]] || dsymutil "$REL/ShiomiOtoha" -o "$REL/ShiomiOtoha.dSYM"
+    rm -rf "$BUILD/Release-$version/ShiomiOtoha.app.dSYM"
+    mv "$REL/ShiomiOtoha.dSYM" "$BUILD/Release-$version/ShiomiOtoha.app.dSYM"
     # The debug map only points at temporary objects; the dSYM (same UUID) has the debug info.
-    strip -S "$REL/Misaka"
-    cp "$REL/Misaka" "$CONTENTS/MacOS/Misaka"
-    echo "发布构建：dSYM 在 $BUILD/Release-$version/Misaka.app.dSYM"
+    strip -S "$REL/ShiomiOtoha"
+    cp "$REL/ShiomiOtoha" "$CONTENTS/MacOS/ShiomiOtoha"
+    echo "发布构建：dSYM 在 $BUILD/Release-$version/ShiomiOtoha.app.dSYM"
 else
-    swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-name Misaka \
+    swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-name ShiomiOtoha \
         -module-cache-path "$BUILD/swift-cache" -F Vendor/Sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
         "${INTENT_FLAGS[@]}" -Xlinker -dependency_info -Xlinker "$OBJ/link-deps.dat" \
-        -lsqlite3 "$PWD"/Sources/*.swift -o "$CONTENTS/MacOS/Misaka"
+        -lsqlite3 "$PWD"/Sources/*.swift -o "$CONTENTS/MacOS/ShiomiOtoha"
     CONST_VALUES=()
     for f in "$PWD"/Sources/*.swift; do CONST_VALUES+=("$OBJ/$(basename "$f" .swift).swiftconstvalues"); done
     LINK_DEPS="$OBJ/link-deps.dat"
 fi
 
 # Resources: reuse the cached result when none of the inputs changed.
-archive="${MISAKA_ASSET_ZIP:-$BUILD/DeskMate-2.0.0.zip}"
-if [[ -z "${MISAKA_DANCE_DIR:-}" && -f "$PWD/Build/dances/dance-catalog.json" ]]; then
-    MISAKA_DANCE_DIR="$PWD/Build/dances"
+archive="${OTOHA_ASSET_ZIP:-$BUILD/DeskMate-2.0.0.zip}"
+if [[ -z "${OTOHA_DANCE_DIR:-}" && -f "$PWD/Build/dances/dance-catalog.json" ]]; then
+    OTOHA_DANCE_DIR="$PWD/Build/dances"
 fi
-if [[ -n "${MISAKA_DANCE_DIR:-}" && ! -f "$MISAKA_DANCE_DIR/dance-catalog.json" ]]; then
+if [[ -n "${OTOHA_DANCE_DIR:-}" && ! -f "$OTOHA_DANCE_DIR/dance-catalog.json" ]]; then
     echo "找不到烘焙后的舞蹈目录" >&2
     exit 1
 fi
 key=$(fingerprint Assets Brand/Face Resources/companion-lines.json Tools/figure.swift Tools/declip_motion.py Tools/pack_clips.swift \
-      Tools/bake_dialogue.swift Sources/ClipCodec.swift Sources/TextScore.swift ${MISAKA_DANCE_DIR:+"$MISAKA_DANCE_DIR"} \
-      "archive 94c7242e65f5ef2bac3607fc1656c18d9747805b3bf2d358a098beee378cf0f5" "declip ${MISAKA_SKIP_DECLIP:-on}" "texture $TEXTURE_MAX")
+      Tools/bake_dialogue.swift Sources/ClipCodec.swift Sources/TextScore.swift ${OTOHA_DANCE_DIR:+"$OTOHA_DANCE_DIR"} \
+      "archive 94c7242e65f5ef2bac3607fc1656c18d9747805b3bf2d358a098beee378cf0f5" "declip ${OTOHA_SKIP_DECLIP:-on}" "texture $TEXTURE_MAX")
 RESOURCES="$CACHE/resources/$key"
 if [[ -d "$RESOURCES" ]]; then
     echo "资源未变化，复用缓存 $key"
@@ -132,21 +132,21 @@ else
         cp Assets/catalog.json "$STAGE/"
         rm -r "$extracted"
     fi
-    unzip -qo Assets/MisakaModel.zip -d "$STAGE"
+    unzip -qo Assets/OtohaModel.zip -d "$STAGE"
     # Garment layers and masks are mapped by UV, so they compose onto the smaller texture at any size.
     if (( $(sips -g pixelWidth "$STAGE/uniform.jpg" | awk '/pixelWidth/ {print $2}') > TEXTURE_MAX )); then
         sips -s formatOptions 90 -Z "$TEXTURE_MAX" "$STAGE/uniform.jpg" >/dev/null
     fi
     cp Assets/dance-show.json Assets/action-catalog.json "$STAGE/"
-    if [[ -n "${MISAKA_DANCE_DIR:-}" ]]; then
+    if [[ -n "${OTOHA_DANCE_DIR:-}" ]]; then
         mkdir -p "$STAGE/Dances"
-        cp "$MISAKA_DANCE_DIR"/dance-catalog.json "$MISAKA_DANCE_DIR"/*.clip "$STAGE/Dances/"
+        cp "$OTOHA_DANCE_DIR"/dance-catalog.json "$OTOHA_DANCE_DIR"/*.clip "$STAGE/Dances/"
     fi
     if stale "$CACHE/tools/figure" Tools/figure.swift; then
         swiftc -O -module-cache-path "$BUILD/swift-cache" Tools/figure.swift -o "$CACHE/tools/figure"
     fi
     "$CACHE/tools/figure" "$STAGE" "$PWD/Assets/flick-secondary.json"
-    if [[ -d "$STAGE/Dances" && -z "${MISAKA_SKIP_DECLIP:-}" ]]; then
+    if [[ -d "$STAGE/Dances" && -z "${OTOHA_SKIP_DECLIP:-}" ]]; then
         # Push hands and forearms out of the body in the refitted dances; unchanged clips come from the cache.
         python3 -W ignore Tools/declip_motion.py fix "$STAGE" "$STAGE/Dances" --cache "$BUILD/declip-cache" --jobs "$JOBS" > "$BUILD/declip-report.log"
     fi
@@ -174,18 +174,18 @@ cp -cR "$RESOURCES" "$CONTENTS/Resources" 2>/dev/null || ditto "$RESOURCES" "$CO
 ditto Resources/Clothing "$CONTENTS/Resources/Clothing"
 python3 Tools/bake_seated.py "$CONTENTS/Resources" --install
 cp Info.plist "$CONTENTS/"
-cp Brand/MisakaStatusTemplate.pdf PetIcon.icns 使用说明.txt "$CONTENTS/Resources/"
+cp Brand/StatusTemplate.pdf PetIcon.icns 使用说明.txt "$CONTENTS/Resources/"
 cp Vendor/ufbx/LICENSE "$CONTENTS/Resources/ufbx-LICENSE.txt"
 cp Vendor/Sparkle/LICENSE "$CONTENTS/Resources/Sparkle-LICENSE.txt"
 # Shortcuts actions: needs Xcode (not only the Command Line Tools). Without it the app works, but Shortcuts lists no actions.
 if processor=$(xcrun --find appintentsmetadataprocessor 2>/dev/null); then
     printf '%s\n' "$PWD"/Sources/*.swift > "$CACHE/obj/intent-sources.txt"
     printf '%s\n' "${CONST_VALUES[@]}" > "$CACHE/obj/intent-const-values.txt"
-    "$processor" --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")" --module-name Misaka \
+    "$processor" --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")" --module-name ShiomiOtoha \
         --sdk-root "$(xcrun --show-sdk-path)" --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $3}')" \
         --platform-family macOS --deployment-target 13.0 --target-triple arm64-apple-macos13.0 \
         --bundle-identifier "$(plutil -extract CFBundleIdentifier raw Info.plist)" --output "$CONTENTS/Resources" \
-        --binary-file "$CONTENTS/MacOS/Misaka" --dependency-file "$LINK_DEPS" \
+        --binary-file "$CONTENTS/MacOS/ShiomiOtoha" --dependency-file "$LINK_DEPS" \
         --stringsdata-file "$CACHE/obj/intent-shortcuts.stringsdata" --source-file-list "$CACHE/obj/intent-sources.txt" \
         --swift-const-vals-list "$CACHE/obj/intent-const-values.txt" --compile-time-extraction --deployment-aware-processing \
         --no-app-shortcuts-localization --force > "$CACHE/obj/intent-metadata.log" 2>&1 \
@@ -193,7 +193,7 @@ if processor=$(xcrun --find appintentsmetadataprocessor 2>/dev/null); then
     [[ -f "$CONTENTS/Resources/Metadata.appintents/extract.actionsdata" ]] \
         || { cat "$CACHE/obj/intent-metadata.log" >&2; echo "没有生成快捷指令元数据" >&2; exit 1; }
 else
-    echo "警告：找不到 appintentsmetadataprocessor（需要安装 Xcode），「快捷指令」里不会出现 Misaka 的动作。" >&2
+    echo "警告：找不到 appintentsmetadataprocessor（需要安装 Xcode），「快捷指令」里不会出现汐见音羽的动作。" >&2
 fi
 if [[ "$SIGN_IDENTITY" != - ]]; then
     echo "签名证书：$SIGN_IDENTITY"

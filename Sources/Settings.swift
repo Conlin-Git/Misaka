@@ -144,7 +144,7 @@ final class Studio:ObservableObject {
         let panel=NSSavePanel();panel.allowedContentTypes=[UTType(filenameExtension:"obj") ?? .data]
         panel.nameFieldStringValue="\(draft.name)-身体.obj"
         guard panel.runModal() == .OK,let url=panel.url else {return}
-        var text="# Misaka body in bind pose. Metres, Y up, facing +Z. Model garments around it.\n"
+        var text="# Shiomi Otoha body in bind pose. Metres, Y up, facing +Z. Model garments around it.\n"
         var offset=1
         for part in preview.bodyParts {
             guard let p=part.geometry.sources(for:.vertex).first,let element=part.geometry.elements.first else {continue}
@@ -283,7 +283,7 @@ struct SettingsView:View {
         } message: {profile in
             Text("「\(profile.name)」的导入副本将移到废纸篓。")
         }
-        .alert("Misaka",isPresented:Binding(get:{!library.error.isEmpty},set:{if !$0{library.error=""}})){Button("好"){library.error=""}} message:{Text(library.error)}
+        .alert("汐见音羽",isPresented:Binding(get:{!library.error.isEmpty},set:{if !$0{library.error=""}})){Button("好"){library.error=""}} message:{Text(library.error)}
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in login=SMAppService.mainApp.status}
     }
 
@@ -324,7 +324,7 @@ struct SettingsView:View {
     private var generalForm:some View {
         Form {
             Section("启动") {
-                Toggle("登录 Mac 时启动 Misaka",isOn:Binding(get:{login == .enabled || login == .requiresApproval},set:{on in
+                Toggle("登录 Mac 时启动汐见音羽",isOn:Binding(get:{login == .enabled || login == .requiresApproval},set:{on in
                     do{if on {try SMAppService.mainApp.register()} else {try SMAppService.mainApp.unregister()}}catch{library.error=error.localizedDescription}
                     login=SMAppService.mainApp.status
                 }))
@@ -716,7 +716,7 @@ private struct AboutView:View {
                     Image(nsImage:NSApp.applicationIconImage)
                         .resizable().interpolation(.high).frame(width:106,height:106)
                         .accessibilityHidden(true)
-                    Text("Misaka").font(.system(size:28,weight:.semibold))
+                    Text("汐见音羽").font(.system(size:28,weight:.semibold))
                     Text("版本 \(version)").foregroundStyle(.secondary)
                     Button("检查更新",action:update).padding(.top,4)
                 }

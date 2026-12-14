@@ -23,7 +23,7 @@ final class Reminders:NSObject,UNUserNotificationCenterDelegate {
     deinit {timer?.invalidate();for o in observers{NotificationCenter.default.removeObserver(o);NSWorkspace.shared.notificationCenter.removeObserver(o)}}
     func requestNotifications(_ reply:@escaping (String)->Void) {
         center.requestAuthorization(options:[.alert]) {allowed,error in DispatchQueue.main.async {
-            self.refreshPermission();reply(error?.localizedDescription ?? (allowed ? "系统通知已开启":"请在系统设置的「通知」中允许 Misaka 发送通知。"))
+            self.refreshPermission();reply(error?.localizedDescription ?? (allowed ? "系统通知已开启":"请在系统设置的「通知」中允许汐见音羽发送通知。"))
         }}
     }
     private func refreshPermission(){
@@ -38,7 +38,7 @@ final class Reminders:NSObject,UNUserNotificationCenterDelegate {
         if deleted || t.done || t.delivered {center.removeDeliveredNotifications(withIdentifiers:ids)}
         guard notificationsEnabled,!deleted,t.reminderPending,let due=t.due,due>Date() else{return}
         let content=UNMutableNotificationContent()
-        content.title=t.isAlarm ? "Misaka · 定时提醒" : "Misaka · 待办提醒"
+        content.title=t.isAlarm ? "汐见音羽 · 定时提醒" : "汐见音羽 · 待办提醒"
         content.body=t.title
         if let plan=t.reminder,plan.repeats {
             for day in plan.weekdays {

@@ -1,14 +1,14 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-QA=$(mktemp -d "${TMPDIR:-/tmp}/MisakaQA.XXXXXX")
-APP="$QA/MisakaValidation.app"
-BUILD="${MISAKA_BUILD_DIR:-$PWD/Build}"
-ditto "$BUILD/Misaka.app" "$APP"
-plutil -replace CFBundleIdentifier -string local.misaka.validation "$APP/Contents/Info.plist"
+QA=$(mktemp -d "${TMPDIR:-/tmp}/OtohaQA.XXXXXX")
+APP="$QA/OtohaValidation.app"
+BUILD="${OTOHA_BUILD_DIR:-$PWD/Build}"
+ditto "$BUILD/ShiomiOtoha.app" "$APP"
+plutil -replace CFBundleIdentifier -string local.shiomi-otoha.validation "$APP/Contents/Info.plist"
 # Compiled incrementally into its own object folder, at lower priority and with capped parallelism.
 renice -n 10 $$ >/dev/null 2>&1 || true
-JOBS="${MISAKA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
+JOBS="${OTOHA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
 (( JOBS >= 1 )) || JOBS=1
 OBJ="$BUILD/cache/obj/Validation"
 mkdir -p "$OBJ"
@@ -22,6 +22,6 @@ for f in Sources/{TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,Cli
     done
     printf '}\n'
 } > "$OBJ/output-file-map.json"
-swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-cache-path "$BUILD/swift-cache" -lsqlite3 "${sources[@]}" -o "$APP/Contents/MacOS/Misaka"
+swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-cache-path "$BUILD/swift-cache" -lsqlite3 "${sources[@]}" -o "$APP/Contents/MacOS/ShiomiOtoha"
 codesign --force --sign - "$APP"
-"$APP/Contents/MacOS/Misaka" "$@"
+"$APP/Contents/MacOS/ShiomiOtoha" "$@"

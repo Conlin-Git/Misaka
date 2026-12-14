@@ -40,7 +40,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var lastAction: PetAction?
     private var resizeAfterDrag = false
     private let defaults=UserDefaults.standard
-    private let log=Logger(subsystem:"local.misaka.desktop-pet",category:"playback")
+    private let log=Logger(subsystem:"local.shiomi-otoha",category:"playback")
     private var library:Library!, reminders:Reminders!, studio:Studio?
     private var settings:NSWindow?, bubble:PetPanel?, bubbleTimer:Timer?
     private var bubbleAnchor = BubbleAnchor()
@@ -86,20 +86,20 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         do {
             guard let resources=Bundle.main.resourceURL else {throw PetError("无法定位桌宠资源")}
             let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
-            library=try Library(directory:support.appendingPathComponent("Misaka"))
+            library=try Library(directory:Library.supportFolder(in:support))
             book = try DialogueBook(resources:resources)
             view=try PetView(character:Character(resources:resources))
             let panel=PetPanel(contentRect:NSRect(x:0,y:0,width:153,height:167),
                 styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
             self.panel=panel
-            panel.title="Misaka";panel.isFloatingPanel=true;panel.level = .floating
+            panel.title="汐见音羽";panel.isFloatingPanel=true;panel.level = .floating
             panel.isOpaque=false;panel.backgroundColor = .clear;panel.hasShadow=false
             panel.isReleasedWhenClosed=false;panel.hidesOnDeactivate=false
             panel.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
             panel.contentView=view;view.autoresizingMask=[.width,.height]
             do {try apply(activeProfile)} catch {
                 let problem=error.localizedDescription
-                try apply(library.profile("original"));library.error="上次的角色载入失败，已恢复御坂美琴。"+problem
+                try apply(library.profile("original"));library.error="上次的角色载入失败，已恢复汐见音羽。"+problem
             }
             view.onCamera={ [weak self] yaw in
                 self?.scheduleYawSave(yaw)
@@ -133,12 +133,12 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 NSMenu.popUpContextMenu(self.makePetMenu(),with:e,for:self.view)
             }
             item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-            guard let glyphURL=Bundle.main.url(forResource:"MisakaStatusTemplate",withExtension:"pdf"),
-                  let image=NSImage(contentsOf:glyphURL) else {throw PetError("缺少御坂美琴菜单栏图标")}
+            guard let glyphURL=Bundle.main.url(forResource:"StatusTemplate",withExtension:"pdf"),
+                  let image=NSImage(contentsOf:glyphURL) else {throw PetError("缺少汐见音羽菜单栏图标")}
             image.size=NSSize(width:18,height:18)
             image.isTemplate=true
-            image.accessibilityDescription="御坂美琴"
-            item.button?.image=image;item.button?.toolTip="Misaka";item.menu=makeStatusMenu()
+            image.accessibilityDescription="汐见音羽"
+            item.button?.image=image;item.button?.toolTip="汐见音羽";item.menu=makeStatusMenu()
             panel.orderFrontRegardless()
             autoSince=ProcessInfo.processInfo.systemUptime
             let clock=DisplayClock(display:petDisplay) { [weak self] in self?.displayFrame() }
@@ -200,7 +200,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     func application(_ application:NSApplication,open urls:[URL]) {
         urls.compactMap(PetCommand.parse).forEach(perform)
     }
-    /// `misakapet://` links and Shortcuts actions; commands that arrive during launch wait for the pet.
+    /// `otoha://` links and Shortcuts actions; commands that arrive during launch wait for the pet.
     func perform(_ command:PetCommand) {
         if view == nil {queuedCommands.append(command)} else {handle(command)}
     }
@@ -237,7 +237,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if bubbleSize != nil {placeBubble()}
         adaptFrameRate(now:now,petVisible:petVisible,previewing:previewing)
         if previous != view.player.action {
-            item.button?.toolTip=view.player.action.map { "Misaka · "+$0.title } ?? "Misaka"
+            item.button?.toolTip=view.player.action.map { "汐见音羽 · "+$0.title } ?? "汐见音羽"
         }
         if now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
             autoSince=now
@@ -275,7 +275,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         autoSince=now;lastAction=action
         view.play(action,at:now,repeating:repeating)
         log.notice("Playing \(action.rawValue, privacy: .public)")
-        item?.button?.toolTip="Misaka · "+action.title
+        item?.button?.toolTip="汐见音羽 · "+action.title
     }
     private func addMenuItem(_ title:String,action:Selector,to menu:NSMenu) {
         menu.addItem(withTitle:title,action:action,keyEquivalent:"").target=self
@@ -311,7 +311,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     private func makeStatusMenu()->NSMenu {
         let menu=NSMenu();menu.delegate=self
-        let title=menu.addItem(withTitle:"Misaka",action:nil,keyEquivalent:"");title.tag=77
+        let title=menu.addItem(withTitle:"汐见音羽",action:nil,keyEquivalent:"");title.tag=77
         let update=menu.addItem(withTitle:"",action:#selector(showWaitingUpdate),keyEquivalent:"")
         update.target=self;update.tag=83;update.isHidden=true
         menu.addItem(.separator())
@@ -326,7 +326,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         home.target=self;home.tag=82
         showShortcuts(in:menu)
         menu.addItem(.separator())
-        let quit=menu.addItem(withTitle:"退出 Misaka",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");quit.target=NSApp
+        let quit=menu.addItem(withTitle:"退出汐见音羽",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q");quit.target=NSApp
         return menu
     }
     func menuNeedsUpdate(_ menu:NSMenu) {
@@ -363,7 +363,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         savePin(nil)
         let now=ProcessInfo.processInfo.systemUptime
         view.player.returnToIdle(at:now);autoSince=now
-        item?.button?.toolTip="Misaka"
+        item?.button?.toolTip="汐见音羽"
     }
     @objc private func toggleDancing() {
         guard view.animated else {return}
@@ -375,7 +375,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         view.startDancing(at:ProcessInfo.processInfo.systemUptime)
         if view.player.isDancing, let action=view.player.action {
             if activeProfile.pinnedAction != nil {savePin(nil)}
-            item?.button?.toolTip="Misaka · "+action.title
+            item?.button?.toolTip="汐见音羽 · "+action.title
         }
     }
     func validateMenuItem(_ item:NSMenuItem)->Bool {
@@ -411,7 +411,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 self?.reminders.requestNotifications{[weak self] message in self?.library.error=message}
             },update:{[weak self] in self?.checkUpdates()})
             let w=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:540),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
-            w.title="Misaka";w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:content);w.center()
+            w.title="汐见音羽";w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:content);w.center()
             studio=editor;settings=w;w.delegate=self
         }
         studio?.tab=tab
@@ -452,14 +452,14 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate:Bool,forUpdate update:SUAppcastItem,state:SPUUserUpdateState) {
         guard !handleShowingUpdate else {return}
         waitingUpdate=update.displayVersionString
-        item?.button?.toolTip="Misaka · 有新版本 "+update.displayVersionString
+        item?.button?.toolTip="汐见音羽 · 有新版本 "+update.displayVersionString
     }
     func standardUserDriverDidReceiveUserAttention(forUpdate update:SUAppcastItem) {clearWaitingUpdate()}
     func standardUserDriverWillFinishUpdateSession() {clearWaitingUpdate()}
     private func clearWaitingUpdate() {
         guard waitingUpdate != nil else {return}
         waitingUpdate=nil
-        item?.button?.toolTip=view?.player.action.map { "Misaka · "+$0.title } ?? "Misaka"
+        item?.button?.toolTip=view?.player.action.map { "汐见音羽 · "+$0.title } ?? "汐见音羽"
     }
     private func sessionChanged(_ available: Bool, greetOnReturn: Bool) {
         companion.session(available,now:ProcessInfo.processInfo.systemUptime,greetOnReturn:greetOnReturn)
@@ -800,7 +800,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             if granted { self.calendarWatch.start() }
             else {
                 self.library.calendarAlerts = false
-                self.library.error = "需要在系统设置的「隐私与安全性 → 日历」中允许 Misaka 访问日历。"
+                self.library.error = "需要在系统设置的「隐私与安全性 → 日历」中允许汐见音羽访问日历。"
             }
         }
     }
@@ -830,7 +830,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
 
     /// The window list and the camera and microphone queries can block for a long time on some Macs,
     /// for example while virtual camera plug-ins load, so they run off the main thread and the next frame uses the answer.
-    private static let probes = DispatchQueue(label:"misaka.probes",qos:.utility)
+    private static let probes = DispatchQueue(label:"otoha.probes",qos:.utility)
     private var probing = false
     private func probeDevices() {
         guard !probing else { return }
@@ -1047,7 +1047,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
 
     // MARK: Messages from other sources
 
-    /// A one-off bubble: dropped to-dos, calendar events and `misakapet://say`. It uses the
+    /// A one-off bubble: dropped to-dos, calendar events and `otoha://say`. It uses the
     /// speech cloud of companion lines; pending to-dos keep the reminder card and add the text to it.
     private func announce(_ text: String, action: PetAction?, seconds: Double) {
         guard shownOnDesktop else { return }

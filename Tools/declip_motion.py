@@ -1,7 +1,7 @@
-"""Measure and fix hands and forearms that pass through Misaka's body.
+"""Measure and fix hands and forearms that pass through Otoha's body.
 
 The retargeted Mixamo dances come from a Y-Bot with a slimmer torso and no
-skirt, so the same arm angles push Misaka's hands into her chest, waist, skirt
+skirt, so the same arm angles push Otoha's hands into her chest, waist, skirt
 or thighs. This pass works on the baked clip format (frames x bones x 10 floats:
 position, quaternion xyzw, scale, local to the parent bone):
 
@@ -20,15 +20,15 @@ position, quaternion xyzw, scale, local to the parent bone):
 4. Smoothing. Per-frame corrections are spread over neighbouring frames so the
    arm eases out and back in, then the clip is checked again.
 
-Tools/figure.swift refits every clip to Misaka's figure during the build, so
+Tools/figure.swift refits every clip to Otoha's figure during the build, so
 this pass runs after it, on the clips inside the app (build.sh does this with a
-cache; set MISAKA_SKIP_DECLIP=1 to skip). It is pure numpy, so the same module
+cache; set OTOHA_SKIP_DECLIP=1 to skip). It is pure numpy, so the same module
 also runs inside Blender's Python next to the baking scripts:
 
     python3 Tools/declip_motion.py report RESOURCES CLIP_DIR
     python3 Tools/declip_motion.py fix RESOURCES CLIP_DIR [OUTPUT_DIR] [--cache DIR]
 
-RESOURCES is a built Misaka.app/Contents/Resources (pet.json, character.figure,
+RESOURCES is a built ShiomiOtoha.app/Contents/Resources (pet.json, character.figure,
 character.weight, character.bone).
 """
 import json
@@ -401,7 +401,7 @@ def main():
     np.seterr(all="ignore")  # Accelerate reports spurious matmul warnings on macOS.
     parser = argparse.ArgumentParser(description="Measure or fix arm/body penetration in baked clips.")
     parser.add_argument("mode", choices=("report", "fix"))
-    parser.add_argument("resources", type=Path, help="built Misaka.app/Contents/Resources")
+    parser.add_argument("resources", type=Path, help="built ShiomiOtoha.app/Contents/Resources")
     parser.add_argument("folder", type=Path, help="directory of .clip files")
     parser.add_argument("output", type=Path, nargs="?", help="where fixed clips go (default: in place)")
     parser.add_argument("--only", help="comma-separated clip names")

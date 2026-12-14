@@ -45,7 +45,7 @@ struct Registration: Decodable {
 // The existing clips keep their canonical joint axes and prop channels.
 let registration = try JSONDecoder().decode(Registration.self, from: Data(contentsOf: file("registration.json")))
 precondition(registration.positions.count == joints.count && registration.positions.allSatisfy { $0.count == 3 })
-guard let body = rig.meshes.firstIndex(where: { $0.name == "character" }) else { fatalError("缺少美琴网格") }
+guard let body = rig.meshes.firstIndex(where: { $0.name == "character" }) else { fatalError("缺少角色网格") }
 rig.meshes[body] = Mesh(name:"character", vertices:registration.vertices, triangles:registration.triangles)
 let fitted = registration.positions.map { vec($0, 0) }
 var raw=try floats("character.vertex")

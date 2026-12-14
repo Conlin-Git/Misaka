@@ -1,5 +1,5 @@
 """Bake the built-in wardrobe artwork from the fitted character's UV atlas.
-Usage: python3 Tools/bake_clothing.py Build/Misaka.app/Contents/Resources Resources/Clothing
+Usage: python3 Tools/bake_clothing.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing
 Requires Pillow and NumPy only when re-authoring the bundled textures.
 """
 import sys

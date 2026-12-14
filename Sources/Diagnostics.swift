@@ -12,7 +12,7 @@ enum Diagnostics {
         let format = DateFormatter()
         format.locale = Locale(identifier:"en_US_POSIX")
         format.dateFormat = "yyyyMMdd-HHmm"
-        return "Misaka-诊断信息-\(format.string(from:now)).zip"
+        return "汐见音羽-诊断信息-\(format.string(from:now)).zip"
     }
 
     /// Gathers on the main thread what needs it, reads the log and writes the zip in the background.
@@ -36,7 +36,7 @@ enum Diagnostics {
         let info = Bundle.main.infoDictionary ?? [:]
         let process = ProcessInfo.processInfo
         var lines = [
-            "Misaka \(info["CFBundleShortVersionString"] ?? "?")（build \(info["CFBundleVersion"] ?? "?")）",
+            "汐见音羽 \(info["CFBundleShortVersionString"] ?? "?")（build \(info["CFBundleVersion"] ?? "?")）",
             "包标识：\(Bundle.main.bundleIdentifier ?? "?")",
             "应用位置：\(Bundle.main.bundlePath)",
             "macOS：\(process.operatingSystemVersionString)",
@@ -112,7 +112,7 @@ enum Diagnostics {
         return ByteCountFormatter.string(fromByteCount:Int64(total),countStyle:.file)
     }
 
-    /// This process's log since `since`: everything from Misaka's own subsystems, and errors from the frameworks it uses.
+    /// This process's log since `since`: everything from the app's own subsystems, and errors from the frameworks it uses.
     static func logs(since: Date) -> String {
         do {
             let store = try OSLogStore(scope:.currentProcessIdentifier)
@@ -120,7 +120,7 @@ enum Diagnostics {
             let format = ISO8601DateFormatter()
             format.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
             for case let entry as OSLogEntryLog in try store.getEntries(at:store.position(date:since)) {
-                let ours = entry.subsystem.hasPrefix("local.misaka")
+                let ours = entry.subsystem.hasPrefix("local.shiomi-otoha")
                 guard ours || entry.level == .error || entry.level == .fault else { continue }
                 let level = [.debug:"debug",.info:"info",.notice:"notice",.error:"error",.fault:"fault"][entry.level] ?? "log"
                 lines.append("\(format.string(from:entry.date)) [\(level)] \(entry.subsystem) \(entry.category)：\(entry.composedMessage)")
@@ -144,7 +144,7 @@ enum Diagnostics {
 
     /// One folder of text files, zipped with ditto so Finder and Archive Utility open it as usual.
     static func writeZip(_ files: [String:String], to url: URL) throws {
-        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("misaka-diagnostics-\(UUID().uuidString)")
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("otoha-diagnostics-\(UUID().uuidString)")
         let folder = staging.appendingPathComponent(url.deletingPathExtension().lastPathComponent)
         defer { try? FileManager.default.removeItem(at:staging) }
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)

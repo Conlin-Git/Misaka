@@ -1,10 +1,10 @@
 import AppKit
 
-// Run from the repository root: swift Tools/icon.swift output.iconset Brand/MisakaStatusTemplate.pdf
+// Run from the repository root: swift Tools/icon.swift output.iconset Brand/StatusTemplate.pdf
 let output = URL(fileURLWithPath: CommandLine.arguments[1])
 let template = URL(fileURLWithPath: CommandLine.arguments[2])
-guard let portrait = NSImage(contentsOfFile: "Brand/MisakaPortrait.jpg") else {
-    fatalError("找不到美琴头像插画")
+guard let portrait = NSImage(contentsOfFile: "Brand/Portrait.jpg") else {
+    fatalError("找不到头像插画")
 }
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
 for base in [16, 32, 128, 256, 512] {

@@ -5,7 +5,7 @@ func checkReminderPlans(in directory:URL)throws {
     let legacy=try JSONDecoder().decode(PetTask.self,from:Data("{\"id\":\"legacy\",\"title\":\"喝水\",\"due\":0,\"done\":false,\"delivered\":false}".utf8))
     try check(!legacy.isAlarm && legacy.reminder==nil && legacy.reminderDuration==15 && legacy.reminderPending,"旧提醒无需迁移即可读取")
     try check(ReminderPlan.durations==[5,15,25,35,45,55,60],"提醒时长档位")
-    let prefs=UserDefaults(suiteName:"local.misaka.tests.reminders.\(UUID())")!
+    let prefs=UserDefaults(suiteName:"local.shiomi-otoha.tests.reminders.\(UUID())")!
     let location=directory.appendingPathComponent("reminders-\(UUID())")
     let library=try Library(directory:location,defaults:prefs)
     let reminder=Reminders(library)
@@ -361,13 +361,14 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     try check(focus.update(now:1500+300,restMinutes:5) == .restEnded && focus.phase == nil,"休息结束")
 
     func command(_ text: String) -> PetCommand? { URL(string:text).flatMap(PetCommand.parse) }
-    try check(command("misakapet://action/Run") == .action(.run) && command("misakapet://action/auto") == .auto,"原有动作指令")
-    try check(command("misakapet://say?text=%E6%9E%84%E5%BB%BA%E5%AE%8C%E6%88%90&action=Clap") == .say("构建完成",.clap),"说话指令带动作")
-    try check(command("misakapet://say/hello") == .say("hello",nil) && command("misakapet://say?text=%20") == nil,"说话指令的路径写法与空文本")
-    if case .say(let long,_)? = command("misakapet://say?text="+String(repeating:"a",count:500)) {
+    try check(command("otoha://action/Run") == .action(.run) && command("otoha://action/auto") == .auto,"动作指令")
+    try check(command("misakapet://action/Run") == .action(.run),"改名前的链接继续可用")
+    try check(command("otoha://say?text=%E6%9E%84%E5%BB%BA%E5%AE%8C%E6%88%90&action=Clap") == .say("构建完成",.clap),"说话指令带动作")
+    try check(command("otoha://say/hello") == .say("hello",nil) && command("otoha://say?text=%20") == nil,"说话指令的路径写法与空文本")
+    if case .say(let long,_)? = command("otoha://say?text="+String(repeating:"a",count:500)) {
         try check(long.count == PetCommand.sayLimit,"说话指令限制长度")
     } else { try check(false,"长文本说话指令") }
-    try check(command("https://example.com/say?text=x") == nil,"只接受 misakapet 指令")
+    try check(command("https://example.com/say?text=x") == nil,"只接受本应用的链接")
 
     let hop = PetTrip.hop(from:.zero,to:CGPoint(x:300,y:400),start:0,height:60)
     try check(hop.point(at:hop.duration/2).y > 200 && hop.point(at:hop.duration) == CGPoint(x:300,y:400),"跳跃弧线落到目标")
@@ -419,7 +420,7 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     let resumed = clock.usesDisplayLink
     clock.stop()
     try check(idle && resumed,"人物隐藏的 5 帧不再由显示器刷新驱动，恢复后重新跟随显示器")
-    let prefs = UserDefaults(suiteName:"local.misaka.tests.interaction.\(UUID())")!
+    let prefs = UserDefaults(suiteName:"local.shiomi-otoha.tests.interaction.\(UUID())")!
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("interaction-\(UUID())")
     let fresh = try Library(directory:folder,defaults:prefs)
     try check(fresh.touchReactions && fresh.perch && fresh.sedentary && fresh.sedentaryMinutes == 60 &&

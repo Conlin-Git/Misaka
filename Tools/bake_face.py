@@ -8,7 +8,7 @@ from PIL import Image, ImageDraw, ImageFilter
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "Brand" / "Face"
 OUT.mkdir(exist_ok=True)
-with zipfile.ZipFile(ROOT / "Assets/MisakaModel.zip") as model:
+with zipfile.ZipFile(ROOT / "Assets/OtohaModel.zip") as model:
     vertices = np.frombuffer(model.read("character.vertex"), "<f4").reshape(-1, 8)
     triangles = np.frombuffer(model.read("character.tri"), "<u4").reshape(-1, 3)
     texture = np.asarray(Image.open(io.BytesIO(model.read("uniform.jpg"))).convert("RGB"))

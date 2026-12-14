@@ -1,7 +1,7 @@
 #!/bin/bash
-# Release Misaka: bump the version, build for release, test, package, then publish on GitHub after confirmation.
+# Release Shiomi Otoha: bump the version, build for release, test, package, then publish on GitHub after confirmation.
 # Usage: release.sh <version> <release notes file>
-# Signs with MISAKA_SIGN_IDENTITY when it is set (see Tools/build.sh). Nothing is committed for you: the script stops and
+# Signs with OTOHA_SIGN_IDENTITY when it is set (see Tools/build.sh). Nothing is committed for you: the script stops and
 # prints the commit to make, and runs `gh release create` only after you type yes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,11 +28,11 @@ fi
 out="$PWD/Build/Release-$version"
 
 echo "==> 发布构建"
-MISAKA_RELEASE=1 ./Tools/build.sh
+OTOHA_RELEASE=1 ./Tools/build.sh
 echo "==> 测试"
 Tests/run.sh /private/tmp/deskmate-fbx-test /private/tmp/deskmate-alt /private/tmp/deskmate-static "$PWD/Build/release-$version-qa"
 echo "==> 打包"
-./Tools/package.sh "$PWD/Build/Misaka.app" "$out" "$notes"
+./Tools/package.sh "$PWD/Build/ShiomiOtoha.app" "$out" "$notes"
 assets=()
 while IFS= read -r line; do [[ -n "$line" ]] && assets+=("$line"); done < "$out/release-assets.txt"
 
@@ -46,12 +46,12 @@ while true; do
     (( ${#problems[@]} == 0 )) && break
     printf '  - %s\n' "${problems[@]}"
     echo "请自行提交并推送，例如："
-    echo "  git add Info.plist && git commit -m \"【Chore】发布 Misaka $version\" && git push"
+    echo "  git add Info.plist && git commit -m \"【Chore】发布汐见音羽 $version\" && git push"
     read -r -p "完成后按回车重新检查，输入 q 退出：" answer
     [[ "$answer" == q ]] && exit 1
 done
 
-cmd=(gh release create "v$version" "${assets[@]}" --repo "$repo" --target "$sha" --title "Misaka $version" --notes-file "$notes")
+cmd=(gh release create "v$version" "${assets[@]}" --repo "$repo" --target "$sha" --title "Shiomi Otoha $version" --notes-file "$notes")
 echo "==> 将要执行："
 printf ' %q' "${cmd[@]}"; echo
 read -r -p "输入 yes 发布，其他任意输入取消：" answer
@@ -59,7 +59,7 @@ if [[ "$answer" != yes ]]; then echo "已取消，未发布。"; exit 1; fi
 "${cmd[@]}"
 
 echo "==> 核对线上 appcast：$feed"
-remote=$(mktemp "${TMPDIR:-/tmp}/misaka-appcast.XXXXXX")
+remote=$(mktemp "${TMPDIR:-/tmp}/otoha-appcast.XXXXXX")
 trap 'rm -f "$remote"' EXIT
 for attempt in 1 2 3 4 5 6; do
     if curl -fsSL "$feed" -o "$remote" && python3 - "$remote" "$out/appcast.xml" <<'PY'

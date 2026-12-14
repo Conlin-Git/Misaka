@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 enum DialogueText {
-    static let reminderPrefix = "Misaka提醒您："
+    static let reminderPrefix = "音羽提醒您："
     static func body(_ text: String) -> String {
         text.hasPrefix(reminderPrefix) ? String(text.dropFirst(reminderPrefix.count)) : text
     }

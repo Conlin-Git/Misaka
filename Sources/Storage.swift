@@ -16,7 +16,7 @@ struct Profile: Codable, Identifiable {
     }
     var reminder=7, yaw:Float=0, zoom:Double=1, mapping:[String:Int]=[:]
     var outfit:Outfit?
-    static let original=Profile(id:"original",name:"御坂美琴")
+    static let original=Profile(id:"original",name:"汐见音羽")
 }
 enum DesktopSize {
     static let minimum = 0.10
@@ -109,6 +109,16 @@ final class TaskDatabase {
 }
 
 final class Library:ObservableObject {
+    /// The app's data folder. Data saved under the app's earlier name moves here on first launch;
+    /// stored paths are relative to the folder, so imported characters and outfits keep working.
+    static func supportFolder(in support: URL, files: FileManager = .default) -> URL {
+        let folder = support.appendingPathComponent("ShiomiOtoha")
+        let earlier = support.appendingPathComponent("Misaka")
+        if !files.fileExists(atPath:folder.path), files.fileExists(atPath:earlier.path) {
+            try? files.moveItem(at:earlier,to:folder)
+        }
+        return folder
+    }
     let directory:URL, database:TaskDatabase
     private let defaults:UserDefaults
     @Published private(set) var profiles:[Profile]

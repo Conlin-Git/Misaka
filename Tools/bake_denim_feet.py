@@ -208,7 +208,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('axes', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--rig', default='Build/Misaka.app/Contents/Resources/pet.json',type=Path)
+    parser.add_argument('--rig', default='Build/ShiomiOtoha.app/Contents/Resources/pet.json',type=Path)
     parser.add_argument('--only',nargs='*')
     args=parser.parse_args()
     bones=json.loads(args.rig.read_text())['bones']

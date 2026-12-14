@@ -2,7 +2,7 @@ import Foundation
 
 final class PetSpeech {
     enum Source: Equatable { case task(String), welcome, chat, click, hourly }
-    static let taskIntro = "叮，Misaka 提醒您！"
+    static let taskIntro = "叮，音羽提醒您！"
     private struct Line {
         let text: String, source: Source, key: String?
         let limit: Double?

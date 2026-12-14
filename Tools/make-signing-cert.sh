@@ -1,6 +1,7 @@
 #!/bin/bash
-# Creates a long-lived self-signed code signing certificate in the login keychain, for MISAKA_SIGN_IDENTITY.
+# Creates a long-lived self-signed code signing certificate in the login keychain, for OTOHA_SIGN_IDENTITY.
 # Usage: make-signing-cert.sh ["Misaka Self Signed"]
+# The default keeps the name of the certificate releases are already signed with: a new one would cost users their permissions.
 # A fixed certificate keeps the app's code identity the same across versions, so macOS privacy grants (Calendar) survive updates.
 # It does not replace Developer ID: Gatekeeper still treats the app as from an unidentified developer.
 # Back up the exported .p12 this prints: a new certificate is a new identity, and privacy grants would have to be given again.
@@ -13,7 +14,7 @@ if security find-certificate -c "$name" "$keychain" >/dev/null 2>&1; then
     security find-identity -p codesigning "$keychain" | grep -F "\"$name\"" || true
     exit 0
 fi
-work=$(mktemp -d "${TMPDIR:-/tmp}/misaka-cert.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/otoha-cert.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cat > "$work/cert.cnf" <<EOF
 [req]
@@ -38,7 +39,7 @@ security import "$work/cert.p12" -k "$keychain" -f pkcs12 -P "$pass" -T /usr/bin
 # Check that codesign can sign with it.
 cp /usr/bin/true "$work/probe"
 if codesign --force --sign "$name" "$work/probe" 2>"$work/sign.log"; then
-    echo "已创建代码签名证书「$name」。构建时使用：MISAKA_SIGN_IDENTITY=\"$name\" ./Tools/build.sh"
+    echo "已创建代码签名证书「$name」。构建时使用：OTOHA_SIGN_IDENTITY=\"$name\" ./Tools/build.sh"
     codesign -d -r- "$work/probe" 2>/dev/null | sed -n 's/^designated => /固定的代码身份：/p'
 else
     cat "$work/sign.log" >&2

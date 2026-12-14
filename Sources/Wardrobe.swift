@@ -173,6 +173,10 @@ struct Outfit: Codable, Equatable {
     var worn: [String:String] = [:]
     var accessories: [String] = []
 
+    /// Ids of built-in pieces from before the rename, kept only to read saved outfits.
+    static let retiredShoe = "misaka-black-loafers"
+    static let renamed = ["misaka-cotton-tee":BuiltinClothing.tee,"misaka-straight-jeans":BuiltinClothing.jeans,
+                          "misaka-patent-mary-janes":BuiltinClothing.maryJanes]
     init(worn: [String:String] = [:], accessories: [String] = []) {
         self.worn = worn
         self.accessories = accessories
@@ -184,7 +188,9 @@ struct Outfit: Codable, Equatable {
         accessories = try fields.decodeIfPresent([String].self, forKey: .accessories) ?? []
         // Only retire the bundled shoe. Preserve custom pairs and the other slots.
         let slot = WardrobeSlot.shoes.rawValue
-        if worn[slot] == "misaka-black-loafers" { worn[slot] = nil }
+        if worn[slot] == Self.retiredShoe { worn[slot] = nil }
+        // Built-in pieces saved under the app's earlier name.
+        for (key,value) in worn { if let renamed = Self.renamed[value] { worn[key] = renamed } }
     }
 
     func resolve(_ items: [WardrobeItem]) -> (layers: [WardrobeItem], garments: [WardrobeItem], accessories: [WardrobeItem]) {

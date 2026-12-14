@@ -65,7 +65,7 @@ final class PetView: NSView {
     private var outfitJob=0
     private var accessoryNodes:[SCNNode]=[]
     /// Painting runs one job at a time; a job that is no longer the latest is skipped.
-    private static let painter=DispatchQueue(label:"misaka.outfit",qos:.userInitiated)
+    private static let painter=DispatchQueue(label:"otoha.outfit",qos:.userInitiated)
     private let latestPaint=OSAllocatedUnfairLock(initialState:0)
     private func undress() {
         if !garmentNodes.isEmpty && imported == nil { player.character.dress(nil) }
@@ -370,7 +370,7 @@ final class PetView: NSView {
         resetView()
         registerForDraggedTypes([.string])
         setAccessibilityElement(true);setAccessibilityRole(.button)
-        setAccessibilityLabel("御坂美琴，点击随机播放动作")
+        setAccessibilityLabel("汐见音羽，点击随机播放动作")
     }
     required init?(coder:NSCoder) { fatalError() }
     func resetView(){ yaw=0;updateCamera();onCamera?(yaw) }
@@ -577,7 +577,7 @@ private final class SceneDrawer {
     let renderer: SCNRenderer
     private let device: MTLDevice?
     private let commands: MTLCommandQueue?
-    private let queue = DispatchQueue(label:"misaka.render",qos:.userInteractive)
+    private let queue = DispatchQueue(label:"otoha.render",qos:.userInteractive)
     private struct State { var busy = false, again = false, requests = 0, trailing = false }
     private let state = OSAllocatedUnfairLock(initialState:State())
     static let trailingDelay = 0.25

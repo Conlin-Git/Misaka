@@ -213,7 +213,7 @@ def prepare(args, stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('poses', type=Path)
-    parser.add_argument('--root', type=Path, default=Path('Build/Misaka.app/Contents/Resources'))
+    parser.add_argument('--root', type=Path, default=Path('Build/ShiomiOtoha.app/Contents/Resources'))
     parser.add_argument('--work', type=Path, default=Path('Build/denim-refine/contact-check/bake'))
     parser.add_argument('--jobs', type=int, default=3)
     parser.add_argument('--only', default='', help='Space-separated action names')

@@ -120,14 +120,21 @@ struct FocusTimer {
     }
 }
 
-/// `misakapet://` commands from Shortcuts, scripts and other apps.
+/// `otoha://` commands from Shortcuts, scripts and other apps.
 /// `visibility` comes from the Shortcuts actions only: true shows the pet, false hides her, nil toggles.
 enum PetCommand: Equatable {
     case action(PetAction), auto, say(String, PetAction?), visibility(Bool?)
     static let sayLimit = 120
+    static let scheme = "otoha"
+    /// Links written for the app's earlier name keep working.
+    static let legacySchemes: Set<String> = ["misakapet"]
+    static func accepts(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == Self.scheme || legacySchemes.contains(scheme)
+    }
 
     static func parse(_ url: URL) -> PetCommand? {
-        guard url.scheme?.lowercased() == "misakapet" else { return nil }
+        guard accepts(url) else { return nil }
         switch url.host?.lowercased() {
         case "action":
             if url.pathComponents.count == 2, url.lastPathComponent.lowercased() == "auto" { return .auto }

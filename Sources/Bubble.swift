@@ -185,7 +185,7 @@ struct BubbleContent: View {
                 GeometryReader { box in
                 VStack(alignment:.leading,spacing:6) {
                     HStack(alignment:.firstTextBaseline) {
-                        Text("Misaka 提醒您").font(.caption.bold())
+                        Text("音羽提醒您").font(.caption.bold())
                             .foregroundStyle(Color(red:0.42,green:0.31,blue:0.25))
                         Spacer()
                         Button(action:close){
@@ -205,7 +205,7 @@ struct BubbleContent: View {
                             }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                     }
-                    Text("点击 Misaka 收起").font(.caption2).foregroundStyle(.secondary)
+                    Text("点击音羽收起").font(.caption2).foregroundStyle(.secondary)
                 }.padding(.leading,box.size.width*0.15).padding(.trailing,box.size.width*0.13)
                     .padding(.top,box.size.height*0.22+3).padding(.bottom,box.size.height*0.14+6)
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)

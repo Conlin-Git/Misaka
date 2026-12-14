@@ -298,7 +298,7 @@ do {
     lib.save(p);lib.select(p.id)
     let again=try Library(directory:db,defaults:prefs)
     try check(again.profile(again.active).slots.count==15 && again.profile(again.active).yaw==p.yaw && again.profile(again.active).reminder==4 && again.profile(again.active).pinnedAction=="Run","角色设置持久化")
-    try check(PetAction.command(URL(string:"misakapet://action/HairBrush")!) == .hair,"旧版指令")
+    try check(PetAction.command(URL(string:"misakapet://action/HairBrush")!) == .hair,"改名前的旧版指令")
     lib.select("original")
     let native=Studio(library:lib,character:c,tab:1)
     try check(native.preview==nil,"待办不创建预览")
@@ -328,7 +328,7 @@ do {
     native.apply()
     try check(applied,"应用时传递预览中的模型和草稿")
     let removalDirectory=out.appendingPathComponent("role-removal-\(UUID())")
-    let removalPrefs=UserDefaults(suiteName:"local.misaka.tests.roles.\(UUID())")!
+    let removalPrefs=UserDefaults(suiteName:"local.shiomi-otoha.tests.roles.\(UUID())")!
     let modelLibrary=try Library(directory:removalDirectory,defaults:removalPrefs)
     var original=Profile.original
     original.yaw=0.42

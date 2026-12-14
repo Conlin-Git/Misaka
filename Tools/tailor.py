@@ -1,7 +1,7 @@
 """Build the skinned garments in the fitted character's bind space (millimetres).
 Prebake cotton.png with bake_jersey.swift and denim.jpg with project_denim.swift.
 Run with Blender 4.5 bpy:
-python3 Tools/tailor.py Build/Misaka.app/Contents/Resources Resources/Clothing Build/Misaka-clothes.blend
+python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-clothes.blend
 The binary plists store the mesh, material groups, bone names and original faces replaced.
 """
 from collections import defaultdict

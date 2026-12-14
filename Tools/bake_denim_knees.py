@@ -1,5 +1,5 @@
 """Bake smooth rotations where crossed knee/shin axes would collapse the denim.
-Usage: python3 Tools/bake_denim_knees.py Build/Misaka.app/Contents/Resources/pet.json Build/denim-refine/all-before/axes Resources/Clothing/knees.bin
+Usage: python3 Tools/bake_denim_knees.py Build/ShiomiOtoha.app/Contents/Resources/pet.json Build/denim-refine/all-before/axes Resources/Clothing/knees.bin
 Input matrices are root-relative skinning matrices at 30 Hz, before garment corrections.
 """
 from collections import defaultdict

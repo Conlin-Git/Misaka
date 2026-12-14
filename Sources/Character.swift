@@ -73,7 +73,7 @@ struct PetAction: RawRepresentable, Hashable {
     }()
     var title: String { Self.titles[rawValue] ?? rawValue }
     static func command(_ url: URL) -> Self? {
-        guard url.scheme?.lowercased() == "misakapet", url.host?.lowercased() == "action",
+        guard PetCommand.accepts(url), url.host?.lowercased() == "action",
               url.pathComponents.count == 2 else { return nil }
         let value = url.lastPathComponent
         if value == "坐地侧坐" { return .sit }

@@ -44,7 +44,7 @@ def bake(output, project=None):
     scene.render.fps = 30
     scene.frame_start, scene.frame_end = 0, FRAME_COUNT-1
     scene.timeline_markers.new("Release", frame=RELEASE)
-    rig = bpy.data.armatures.new("Misaka - hair and pleat controls")
+    rig = bpy.data.armatures.new("Otoha - hair and pleat controls")
     control = bpy.data.objects.new(rig.name, rig)
     scene.collection.objects.link(control)
     bpy.context.view_layer.objects.active = control

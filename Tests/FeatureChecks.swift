@@ -17,7 +17,7 @@ func checkFeatures(_ c: Character, scratch: URL) throws {
 }
 
 private func checkShortcuts(scratch: URL) throws {
-    let suite = "local.misaka.tests.hotkeys.\(UUID())"
+    let suite = "local.shiomi-otoha.tests.hotkeys.\(UUID())"
     let prefs = UserDefaults(suiteName:suite)!
     let folder = scratch.appendingPathComponent("hotkeys-\(UUID())")
     var library = try Library(directory:folder,defaults:prefs)
@@ -65,7 +65,7 @@ private func checkShortcuts(scratch: URL) throws {
 }
 
 private func checkActionLists(scratch: URL) throws {
-    let suite = "local.misaka.tests.lists.\(UUID())"
+    let suite = "local.shiomi-otoha.tests.lists.\(UUID())"
     let prefs = UserDefaults(suiteName:suite)!
     let folder = scratch.appendingPathComponent("lists-\(UUID())")
     var library = try Library(directory:folder,defaults:prefs)
@@ -89,7 +89,7 @@ private func checkActionLists(scratch: URL) throws {
 }
 
 private func checkThumbnails(_ c: Character, scratch: URL) throws {
-    let prefs = UserDefaults(suiteName:"local.misaka.tests.thumbs.\(UUID())")!
+    let prefs = UserDefaults(suiteName:"local.shiomi-otoha.tests.thumbs.\(UUID())")!
     let folder = scratch.appendingPathComponent("thumbs-\(UUID())")
     let library = try Library(directory:folder,defaults:prefs)
     let subject = ActionThumbnails.Subject(.original,library:library)
@@ -142,8 +142,8 @@ private func checkThumbnails(_ c: Character, scratch: URL) throws {
 }
 
 private func checkDiagnostics(scratch: URL) throws {
-    Logger(subsystem:"local.misaka.validation",category:"diagnostics").notice("diagnostics marker 7341")
-    let prefs = UserDefaults(suiteName:"local.misaka.tests.diagnostics.\(UUID())")!
+    Logger(subsystem:"local.shiomi-otoha.validation",category:"diagnostics").notice("diagnostics marker 7341")
+    let prefs = UserDefaults(suiteName:"local.shiomi-otoha.tests.diagnostics.\(UUID())")!
     let folder = scratch.appendingPathComponent("diagnostics-\(UUID())")
     let library = try Library(directory:folder,defaults:prefs)
     var imported = Profile(id:UUID().uuidString,name:"导入的测试角色")
@@ -173,7 +173,7 @@ private func checkDiagnostics(scratch: URL) throws {
     try check(names == ["系统信息.txt","日志.txt","偏好设置.txt","角色与服装.txt"],"诊断包包含四个文件")
     let system = try text("系统信息.txt")
     let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?"
-    try check(system.contains("Misaka \(version)（build ") && system.contains("macOS：") && system.contains("机型：Mac")
+    try check(system.contains("汐见音羽 \(version)（build ") && system.contains("macOS：") && system.contains("机型：Mac")
               && system.contains("屏幕：") && system.contains("最高 "),"系统信息含版本、系统、机型和屏幕刷新率")
     let settings = try text("偏好设置.txt")
     try check(settings.contains("dialogueHistory = <二进制数据，5000 字节>") && settings.contains("greetings = true")
@@ -182,7 +182,7 @@ private func checkDiagnostics(scratch: URL) throws {
               "偏好设置列出键和值，二进制只记大小")
     let imports = try text("角色与服装.txt")
     try check(imports.contains("导入的测试角色（导入角色，") && imports.contains("服装：测试外套（top，")
-              && imports.contains("御坂美琴（内置角色）"),"角色与服装只列名字和大小")
+              && imports.contains("汐见音羽（内置角色）"),"角色与服装只列名字和大小")
     let logs = try text("日志.txt")
     try check(logs.contains("diagnostics marker 7341") && logs.hasPrefix("本进程"),"日志来自本进程")
     try check(Diagnostics.defaultFileName().hasSuffix(".zip") && Diagnostics.sysctl("hw.model")?.isEmpty == false,"默认文件名和机型")
