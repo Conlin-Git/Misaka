@@ -5,7 +5,7 @@ struct Profile: Codable, Identifiable {
     let id:String
     var name:String
     var pinnedAction:String?
-    static let slotCount = 15
+    static let slotCount = 30
     static func paddedSlots(_ configured: [String]) -> [String] {
         Array(configured.prefix(slotCount)) + Array(repeating:"", count:max(0,slotCount-configured.count))
     }
@@ -134,15 +134,23 @@ final class Library:ObservableObject {
     @Published var greetings: Bool { didSet { defaults.set(greetings,forKey:"greetings"); onCompanionChange?() } }
     @Published var chatter: Bool { didSet { defaults.set(chatter,forKey:"chatter"); onCompanionChange?() } }
     @Published var clickReplies: Bool { didSet { defaults.set(clickReplies,forKey:"clickReplies"); onCompanionChange?() } }
-    // Interaction, health, focus and quiet-time preferences.
+    // Interaction, health and quiet-time preferences.
     @Published var touchReactions: Bool { didSet { defaults.set(touchReactions,forKey:"touchReactions") } }
     @Published var perch: Bool { didSet { defaults.set(perch,forKey:"perch") } }
     @Published var sedentary: Bool { didSet { defaults.set(sedentary,forKey:"sedentary"); onActivityChange?() } }
     @Published var sedentaryMinutes: Int { didSet { defaults.set(sedentaryMinutes,forKey:"sedentaryMinutes"); onActivityChange?() } }
-    @Published var focusMinutes: Int { didSet { defaults.set(focusMinutes,forKey:"focusMinutes") } }
-    @Published var restMinutes: Int { didSet { defaults.set(restMinutes,forKey:"restMinutes") } }
-    @Published var hideInFullScreen: Bool { didSet { defaults.set(hideInFullScreen,forKey:"hideInFullScreen") } }
-    @Published var quietInCalls: Bool { didSet { defaults.set(quietInCalls,forKey:"quietInCalls") } }
+    @Published var hideInFullScreen: Bool { didSet { defaults.set(hideInFullScreen,forKey:"hideInFullScreen"); onDistractionChange?() } }
+    @Published var quietInCalls: Bool { didSet { defaults.set(quietInCalls,forKey:"quietInCalls"); onDistractionChange?() } }
+    /// When the pet is on an external monitor, auto-hide rules (full-screen, meetings, app rules) keep her visible.
+    @Published var keepVisibleOnExternalDisplay: Bool { didSet { defaults.set(keepVisibleOnExternalDisplay,forKey:"keepVisibleOnExternalDisplay"); onDistractionChange?() } }
+    /// Per-application auto-hide or quiet rules keyed by bundle identifier.
+    @Published private(set) var appRules: [AppRule]
+    /// Automatically dance when NetEase Cloud Music is playing.
+    @Published var musicDance: Bool { didSet { defaults.set(musicDance,forKey:"musicDance"); onMusicDanceChange?() } }
+    /// Follow the live tempo and beat of NetEase Cloud Music via local CoreAudio analysis.
+    @Published var musicBeatSync: Bool { didSet { defaults.set(musicBeatSync,forKey:"musicBeatSync"); onMusicDanceChange?() } }
+    /// Live status string shown in Settings for NetEase Cloud Music dance linkage.
+    @Published var musicStatusText: String = ""
     @Published var calendarAlerts: Bool { didSet { defaults.set(calendarAlerts,forKey:"calendarAlerts"); onCalendarChange?() } }
     @Published var calendarLead: Int { didSet { defaults.set(calendarLead,forKey:"calendarLead"); onCalendarChange?() } }
     /// Seconds between automatic actions from the desktop rotation.
@@ -168,6 +176,8 @@ final class Library:ObservableObject {
     var onActivityChange: (() -> Void)?
     var onCalendarChange: (() -> Void)?
     var onHotKeysChange: (() -> Void)?
+    var onDistractionChange: (() -> Void)?
+    var onMusicDanceChange: (() -> Void)?
     @Published private(set) var desktopSize: Double
     var onDesktopSizeChange: (() -> Void)?
     var onCompanionChange: (() -> Void)?
@@ -202,17 +212,16 @@ final class Library:ObservableObject {
         chatter = defaults.object(forKey:"chatter") as? Bool ?? true
         clickReplies = defaults.object(forKey:"clickReplies") as? Bool ?? true
         func flag(_ key: String, _ fallback: Bool) -> Bool { defaults.object(forKey:key) as? Bool ?? fallback }
-        func number(_ key: String, _ fallback: Int, in range: ClosedRange<Int>) -> Int {
-            min(range.upperBound,max(range.lowerBound,defaults.object(forKey:key) as? Int ?? fallback))
-        }
         touchReactions = flag("touchReactions",true)
         perch = flag("perch",true)
         sedentary = flag("sedentary",true)
         sedentaryMinutes = Self.sedentaryChoices.contains(defaults.integer(forKey:"sedentaryMinutes")) ? defaults.integer(forKey:"sedentaryMinutes") : 60
-        focusMinutes = number("focusMinutes",25,in:10...90)
-        restMinutes = number("restMinutes",5,in:1...30)
         hideInFullScreen = flag("hideInFullScreen",true)
         quietInCalls = flag("quietInCalls",true)
+        keepVisibleOnExternalDisplay = flag("keepVisibleOnExternalDisplay",true)
+        appRules = defaults.data(forKey:"appRules").flatMap { try? JSONDecoder().decode([AppRule].self,from:$0) } ?? []
+        musicDance = flag("musicDance",false)
+        musicBeatSync = flag("musicBeatSync",true)
         calendarAlerts = flag("calendarAlerts",false)
         calendarLead = Self.calendarLeadChoices.contains(defaults.integer(forKey:"calendarLead")) ? defaults.integer(forKey:"calendarLead") : 10
         autoPlaySeconds = Self.autoPlayChoices.contains(defaults.integer(forKey:"autoPlaySeconds")) ? defaults.integer(forKey:"autoPlaySeconds") : 15
@@ -245,6 +254,27 @@ final class Library:ObservableObject {
     }
     /// Back to the shortcut the app shipped with, unless the other action now uses it.
     @discardableResult func resetShortcut(_ action: HotKeyAction) -> String? { setShortcut(action.defaultShortcut,for:action) }
+    func appRule(for bundleID: String?) -> AppRuleMode? {
+        guard let bundleID, !bundleID.isEmpty else { return nil }
+        return appRules.first { $0.bundleID == bundleID }?.mode
+    }
+    func setAppRule(_ rule: AppRule) {
+        if let i = appRules.firstIndex(where: { $0.bundleID == rule.bundleID }) {
+            appRules[i] = rule
+        } else {
+            appRules.append(rule)
+            appRules.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+        saveAppRules()
+    }
+    func removeAppRule(bundleID: String) {
+        appRules.removeAll { $0.bundleID == bundleID }
+        saveAppRules()
+    }
+    private func saveAppRules() {
+        defaults.set(try? JSONEncoder().encode(appRules), forKey: "appRules")
+        onDistractionChange?()
+    }
     func isFavorite(_ action: String, profile: String) -> Bool { favorites[profile]?.contains(action) ?? false }
     func setFavorite(_ action: String, profile: String, on: Bool) {
         var list = favorites[profile] ?? []

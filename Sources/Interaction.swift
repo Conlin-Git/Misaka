@@ -96,34 +96,9 @@ struct ActivityMonitor {
     }
 }
 
-/// A focus session followed by a short break. Times are wall-clock seconds, so sleep counts.
-struct FocusTimer {
-    enum Phase: Equatable { case focus, rest }
-    enum Event: Equatable { case focusEnded, restEnded }
-    private(set) var phase: Phase?
-    private(set) var ends = 0.0
-
-    mutating func start(now: Double, minutes: Int) { phase = .focus; ends = now+Double(minutes)*60 }
-    mutating func stop() { phase = nil }
-    func remaining(now: Double) -> Double { max(0,ends-now) }
-    mutating func update(now: Double, restMinutes: Int) -> Event? {
-        guard let phase, now >= ends else { return nil }
-        switch phase {
-        case .focus:
-            self.phase = .rest
-            ends = now+Double(restMinutes)*60
-            return .focusEnded
-        case .rest:
-            self.phase = nil
-            return .restEnded
-        }
-    }
-}
-
-/// `otoha://` commands from Shortcuts, scripts and other apps.
-/// `visibility` comes from the Shortcuts actions only: true shows the pet, false hides her, nil toggles.
+/// `otoha://` commands from scripts and other apps.
 enum PetCommand: Equatable {
-    case action(PetAction), auto, say(String, PetAction?), visibility(Bool?)
+    case action(PetAction), auto, say(String, PetAction?)
     static let sayLimit = 120
     static let scheme = "otoha"
     /// Links written for the app's earlier name keep working.
@@ -212,5 +187,87 @@ struct CallQuietState {
             quietSince = now
         }
         return active
+    }
+}
+
+/// How the pet reacts when a chosen application is in the foreground.
+enum AppRuleMode: String, Codable, CaseIterable, Equatable {
+    case hide
+    case quiet
+
+    var title: String {
+        switch self {
+        case .hide: return "隐藏"
+        case .quiet: return "安静"
+        }
+    }
+}
+
+/// A per-application distraction rule keyed by bundle identifier.
+struct AppRule: Codable, Equatable, Identifiable {
+    var id: String { bundleID }
+    let bundleID: String
+    var name: String
+    var mode: AppRuleMode
+}
+
+/// Resolves whether the pet should be hidden or quiet based on display type, full-screen state,
+/// active calls/meetings, and per-application rules.
+struct DistractionPolicy: Equatable {
+    struct Input: Equatable {
+        var userHidden = false
+        var isExternalDisplay = false
+        var keepVisibleOnExternalDisplay = true
+        var hideInFullScreen = true
+        var fullScreenDetected = false
+        var quietInCalls = true
+        var inCall = false
+        var frontAppRule: AppRuleMode? = nil
+    }
+
+    struct Result: Equatable {
+        var hidden: Bool
+        var quiet: Bool
+        var hiddenByAutoRule: Bool
+    }
+
+    static func evaluate(_ input: Input) -> Result {
+        let canAutoHide = !(input.isExternalDisplay && input.keepVisibleOnExternalDisplay)
+        let hideForFullScreen = canAutoHide && input.hideInFullScreen && input.fullScreenDetected
+        let hideForCall = canAutoHide && input.quietInCalls && input.inCall
+        let hideForApp = canAutoHide && input.frontAppRule == .hide
+        let autoHidden = hideForFullScreen || hideForCall || hideForApp
+        let quiet = (input.quietInCalls && input.inCall) || input.frontAppRule == .quiet
+        return Result(hidden: input.userHidden || autoHidden, quiet: quiet, hiddenByAutoRule: autoHidden)
+    }
+}
+
+/// Shuffled non-repeating cycle over a pool of actions. Once every action in the pool
+/// has been played, the bag refills and reshuffles without immediately repeating the last action.
+struct ActionShuffleBag {
+    private(set) var remaining: [PetAction] = []
+    private(set) var last: PetAction?
+
+    mutating func next(from pool: [PetAction]) -> PetAction? {
+        guard !pool.isEmpty else {
+            remaining.removeAll()
+            return nil
+        }
+        let valid = Set(pool)
+        remaining.removeAll { !valid.contains($0) }
+        if remaining.isEmpty {
+            remaining = pool.shuffled()
+            if remaining.count > 1, remaining.last == last {
+                remaining.swapAt(0, remaining.count - 1)
+            }
+        }
+        guard let picked = remaining.popLast() else { return nil }
+        last = picked
+        return picked
+    }
+
+    mutating func reset() {
+        remaining.removeAll()
+        last = nil
     }
 }

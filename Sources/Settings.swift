@@ -367,21 +367,33 @@ struct SettingsView:View {
                 Toggle("偶尔跳到当前窗口上坐一会儿", isOn:$library.perch)
                 Text("把文字拖到人物身上，每行会记成一条待办。").font(.caption).foregroundStyle(.secondary)
             }
-            Section("专注与健康") {
-                Stepper("专注时长 \(library.focusMinutes) 分钟", value:$library.focusMinutes, in:10...90, step:5)
-                Stepper("休息时长 \(library.restMinutes) 分钟", value:$library.restMinutes, in:1...30)
+            Section("健康") {
                 Toggle("久坐提醒", isOn:$library.sedentary)
                 if library.sedentary {
                     Picker("连续使用", selection:$library.sedentaryMinutes) {
                         ForEach(Library.sedentaryChoices, id:\.self) { Text("\($0) 分钟").tag($0) }
                     }
                 }
-                Text("从菜单栏或右键菜单开始专注。专注期间不闲聊、不走动。").font(.caption).foregroundStyle(.secondary)
             }
             Section("勿扰") {
                 Toggle("全屏应用时隐藏", isOn:$library.hideInFullScreen)
-                Toggle("通话或开会时不发消息、不播放动作", isOn:$library.quietInCalls)
-                Text("检测到摄像头或麦克风正在使用时，保持站立待机状态。").font(.caption).foregroundStyle(.secondary)
+                Toggle("通话或开会时隐藏并保持安静", isOn:$library.quietInCalls)
+                Toggle("外接显示器时不自动隐藏", isOn:$library.keepVisibleOnExternalDisplay)
+                Text("任何应用全屏、检测到摄像头或麦克风正在使用时会自动隐藏；人物位于外接显示器时不隐藏，通话期间保持站立待机。")
+                    .font(.caption).foregroundStyle(.secondary)
+                AppRulesEditor(library:library)
+            }
+            Section("音乐伴舞") {
+                Toggle("网易云音乐播放时自动伴舞", isOn:$library.musicDance)
+                if library.musicDance {
+                    Toggle("跟随音乐节奏调整舞速", isOn:$library.musicBeatSync)
+                    if !library.musicStatusText.isEmpty {
+                        Label(library.musicStatusText, systemImage:"music.note")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("节奏同步只在本机实时分析网易云音乐的音频节拍，不录音、不保存；未授予音频分析权限时仍会随播放自动伴舞。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             Section("日历") {
                 Toggle("日程开始前提醒", isOn:$library.calendarAlerts)
@@ -463,7 +475,7 @@ private struct ActionStudio:View {
                         Text(seconds < 60 ? "\(seconds) 秒" : "\(seconds/60) 分钟").tag(seconds)
                     }
                 }.labelsHidden().fixedSize().controlSize(.small)
-                Text("从这里随机挑一个").font(.caption).foregroundStyle(.secondary)
+                Text("从全部动作随机不重复播放").font(.caption).foregroundStyle(.secondary)
             }
             if rotation.isEmpty {
                 Text("在上方动作库点 ＋ 加入").font(.callout).foregroundStyle(.secondary)
@@ -476,7 +488,7 @@ private struct ActionStudio:View {
                                          play:{studio.play(slot.element)},remove:{studio.removeFromRotation(at:slot.offset)})
                         }
                     }
-                }.frame(maxHeight:84)
+                }.frame(maxHeight:112)
             }
             HStack {
                 Spacer()
@@ -1093,5 +1105,118 @@ private struct TaskEditor:View {
             TextField("待办内容",text:$task.title).textFieldStyle(.roundedBorder)
             HStack{Spacer();Button("取消"){dismiss()};Button("保存"){task.title=task.title.trimmingCharacters(in:.whitespacesAndNewlines);if library.saveEdit(task,original:original){dismiss()}}.disabled(task.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).keyboardShortcut(.defaultAction)}
         }.padding(20).frame(width:390)
+    }
+}
+
+private struct AppRulesEditor: View {
+    @ObservedObject var library: Library
+    @State private var installed: [(bundleID: String, name: String)] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("按应用自动避让 / 安静")
+                Spacer()
+                Menu("添加应用…") {
+                    let existing = Set(library.appRules.map(\.bundleID))
+                    let selfID = Bundle.main.bundleIdentifier ?? ""
+                    let candidates = installed.filter { !existing.contains($0.bundleID) && $0.bundleID != selfID }
+                    if !candidates.isEmpty {
+                        ForEach(candidates, id: \.bundleID) { app in
+                            Button(app.name) {
+                                library.setAppRule(AppRule(bundleID: app.bundleID, name: app.name, mode: .hide))
+                            }
+                        }
+                        Divider()
+                    }
+                    Button("浏览其他应用…") { pickApplication() }
+                }
+                .menuStyle(.borderedButton)
+                .fixedSize()
+                .controlSize(.small)
+            }
+            if library.appRules.isEmpty {
+                Text("暂未添加应用规则。添加后，当对应应用位于前台时自动隐藏（外接显示器除外）或保持安静。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(library.appRules) { rule in
+                    HStack(spacing: 8) {
+                        if let icon = appIcon(for: rule.bundleID) {
+                            Image(nsImage: icon).resizable().frame(width: 18, height: 18)
+                        } else {
+                            Image(systemName: "app").frame(width: 18, height: 18).foregroundStyle(.secondary)
+                        }
+                        Text(rule.name).lineLimit(1)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { rule.mode },
+                            set: { mode in library.setAppRule(AppRule(bundleID: rule.bundleID, name: rule.name, mode: mode)) }
+                        )) {
+                            ForEach(AppRuleMode.allCases, id: \.self) { mode in
+                                Text(mode.title).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 112)
+                        .controlSize(.small)
+                        Button {
+                            library.removeAppRule(bundleID: rule.bundleID)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("移除规则")
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if installed.isEmpty { installed = Self.scanApplications() }
+        }
+    }
+
+    private func appIcon(for bundleID: String) -> NSImage? {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+        return NSWorkspace.shared.icon(forFile: url.path)
+    }
+
+    private func pickApplication() {
+        let panel = NSOpenPanel()
+        panel.title = "选择应用"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK, let url = panel.url,
+              let bundle = Bundle(url: url), let id = bundle.bundleIdentifier,
+              id != Bundle.main.bundleIdentifier else { return }
+        let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? url.deletingPathExtension().lastPathComponent
+        library.setAppRule(AppRule(bundleID: id, name: name, mode: .hide))
+    }
+
+    private static func scanApplications() -> [(bundleID: String, name: String)] {
+        var found = [String: String]()
+        let fm = FileManager.default
+        let roots = [
+            URL(fileURLWithPath: "/Applications"),
+            fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications")
+        ]
+        for root in roots {
+            guard let urls = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { continue }
+            for url in urls where url.pathExtension == "app" {
+                guard let bundle = Bundle(url: url), let id = bundle.bundleIdentifier else { continue }
+                let name = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+                    ?? (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)
+                    ?? url.deletingPathExtension().lastPathComponent
+                found[id] = name
+            }
+        }
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            guard let id = app.bundleIdentifier, let name = app.localizedName else { continue }
+            if found[id] == nil { found[id] = name }
+        }
+        return found.map { ($0.key, $0.value) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 }

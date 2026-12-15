@@ -675,34 +675,5 @@
       "站起来走两步，我等你。",
       "肩膀酸了吧？活动一下！"
     ]
-  },
-  {
-    "id": "focus.start",
-    "scene": "focusStart",
-    "mood": "smile",
-    "lines": [
-      "专注开始，我不吵你。",
-      "开工！我在旁边安静坐着。",
-      "这一轮加油，结束叫你。"
-    ]
-  },
-  {
-    "id": "focus.end",
-    "scene": "focusEnd",
-    "mood": "smile",
-    "lines": [
-      "时间到！休息一下吧。",
-      "这一轮辛苦啦！",
-      "专注完成，喝口水吧。"
-    ]
-  },
-  {
-    "id": "focus.rest",
-    "scene": "restEnd",
-    "mood": "smile",
-    "lines": [
-      "休息结束，再来一轮？",
-      "歇好了吗？继续吧。"
-    ]
   }
 ]

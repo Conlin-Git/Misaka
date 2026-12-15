@@ -43,20 +43,31 @@ enum WindowProbe {
               let info = list.first, info[kCGWindowIsOnscreen as String] as? Bool == true else { return nil }
         return frame(info)
     }
-    /// True when the active application covers the whole of `screen`, menu bar included.
+    /// True when any application covers the whole of `screen`, menu bar included.
     static func fullScreen(on screen: NSScreen) -> Bool {
         fullScreen(covering:screen.frame,primaryTop:NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY)
     }
     /// Safe to call off the main thread: takes the screen's frame and the primary screen's top edge rather than screens.
+    /// Checks all on-screen normal windows (excluding our own process and system shell chrome) so any full-screen app triggers hiding.
     static func fullScreen(covering screen: CGRect, primaryTop: CGFloat) -> Bool {
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return false }
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        let ignoredOwners: Set<String> = ["Dock", "Window Server", "SystemUIServer", "Control Center", "Wallpaper"]
         return windows().contains { info in
-            (info[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier
-                && (info[kCGWindowLayer as String] as? Int) == 0
-                && frame(info,primaryTop:primaryTop).map { abs($0.width-screen.width) < 1 && abs($0.height-screen.height) < 1
-                    && $0.intersects(screen) } == true
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != selfPID,
+                  (info[kCGWindowLayer as String] as? Int) == 0,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.1 else { return false }
+            if let owner = info[kCGWindowOwnerName as String] as? String, ignoredOwners.contains(owner) { return false }
+            return frame(info,primaryTop:primaryTop).map { abs($0.width-screen.width) < 1 && abs($0.height-screen.height) < 1
+                && $0.intersects(screen) } == true
         }
+    }
+}
+
+/// Identifies whether a display is an external monitor rather than the Mac's built-in screen.
+enum DisplayProbe {
+    static func isExternal(_ displayID: CGDirectDisplayID?) -> Bool {
+        guard let displayID else { return false }
+        return CGDisplayIsBuiltin(displayID) == 0
     }
 }
 

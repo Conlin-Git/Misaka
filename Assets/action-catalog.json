@@ -66,6 +66,10 @@
    "title": "摆臂舞",
    "category": "hiphop"
   },
+  "Backflip": {
+   "title": "后空翻",
+   "category": "sport"
+  },
   "Bashful": {
    "title": "害羞",
    "category": "mood"
@@ -101,6 +105,10 @@
   "Bellydancing": {
    "title": "肚皮舞 2",
    "category": "latin"
+  },
+  "Blow_A_Kiss": {
+   "title": "飞吻",
+   "category": "mood"
   },
   "Booty_Hip_Hop_Dance": {
    "title": "扭臀街舞",
@@ -230,8 +238,20 @@
    "title": "布鲁克林摇摆",
    "category": "breaking"
   },
+  "Cartwheel": {
+   "title": "侧手翻",
+   "category": "sport"
+  },
+  "Casting_Spell": {
+   "title": "蓄力施法",
+   "category": "signature"
+  },
   "Catwalk_Idle": {
    "title": "模特站姿",
+   "category": "daily"
+  },
+  "Catwalk_Idle_01": {
+   "title": "优雅模特站姿",
    "category": "daily"
   },
   "Catwalk_Walk": {
@@ -310,6 +330,14 @@
    "title": "电臀舞",
    "category": "fun"
   },
+  "Dismissing_Gesture": {
+   "title": "摆手拒绝",
+   "category": "mood"
+  },
+  "Excited": {
+   "title": "兴奋蹦跳",
+   "category": "mood"
+  },
   "Female_Dance_Pose": {
    "title": "女舞姿 · 踮脚抬腿",
    "category": "pose"
@@ -350,9 +378,29 @@
    "title": "骑马舞",
    "category": "fun"
   },
+  "Guitar_Playing": {
+   "title": "空气吉他",
+   "category": "fun"
+  },
   "HairBrush": {
    "title": "撩头发",
    "category": "signature"
+  },
+  "Hand_Raising": {
+   "title": "举手示意",
+   "category": "daily"
+  },
+  "Happy": {
+   "title": "开心雀跃",
+   "category": "mood"
+  },
+  "Happy_Hand_Gesture": {
+   "title": "开心比划",
+   "category": "mood"
+  },
+  "Happy_Idle": {
+   "title": "轻快待机",
+   "category": "daily"
   },
   "Head_Spinning": {
    "title": "头旋",
@@ -466,6 +514,14 @@
    "title": "开心跳",
    "category": "mood"
   },
+  "Jumping_Jacks": {
+   "title": "开合跳",
+   "category": "sport"
+  },
+  "Laughing": {
+   "title": "开心大笑",
+   "category": "mood"
+  },
   "Locking_Hip_Hop_Dance": {
    "title": "锁舞",
    "category": "hiphop"
@@ -494,6 +550,10 @@
    "title": "太空步",
    "category": "hiphop"
   },
+  "Neck_Stretching": {
+   "title": "伸展脖子",
+   "category": "sport"
+  },
   "Northern_Soul_Dance": {
    "title": "北方灵魂舞",
    "category": "jazz"
@@ -514,6 +574,10 @@
    "title": "北方灵魂 · 旋转连招",
    "category": "jazz"
   },
+  "Playing_Drums": {
+   "title": "打空气鼓",
+   "category": "fun"
+  },
   "Pointing_Forward": {
    "title": "向前示意",
    "category": "daily"
@@ -522,9 +586,21 @@
    "title": "撅嘴",
    "category": "mood"
   },
+  "Quick_Formal_Bow": {
+   "title": "优雅鞠躬",
+   "category": "daily"
+  },
+  "Rapping": {
+   "title": "说唱表演",
+   "category": "fun"
+  },
   "Robot_Hip_Hop_Dance": {
    "title": "机械舞",
    "category": "hiphop"
+  },
+  "Roundhouse_Kick": {
+   "title": "回旋踢",
+   "category": "sport"
   },
   "Rumba_Dancing": {
    "title": "伦巴",
@@ -574,6 +650,10 @@
    "title": "萨尔萨 · 变奏八",
    "category": "latin"
   },
+  "Salute": {
+   "title": "敬礼",
+   "category": "daily"
+  },
   "Samba_Dancing": {
    "title": "桑巴 · 雷鬼",
    "category": "latin"
@@ -610,6 +690,10 @@
    "title": "购物车舞",
    "category": "fun"
   },
+  "Shrugging": {
+   "title": "耸肩摊手",
+   "category": "mood"
+  },
   "Shuffling": {
    "title": "鬼步舞",
    "category": "hiphop"
@@ -624,6 +708,10 @@
   },
   "Silly_Dancing_2": {
    "title": "搞怪 · 扭扭舞",
+   "category": "fun"
+  },
+  "Singing": {
+   "title": "拿麦唱歌",
    "category": "fun"
   },
   "Slide_Hip_Hop_Dance": {
@@ -670,6 +758,18 @@
    "title": "摇摆舞 · 查尔斯顿 2",
    "category": "jazz"
   },
+  "Texting": {
+   "title": "低头玩手机",
+   "category": "daily"
+  },
+  "Thankful": {
+   "title": "双手感谢",
+   "category": "mood"
+  },
+  "Thinking": {
+   "title": "托腮思考",
+   "category": "mood"
+  },
   "Thriller_Idle": {
    "title": "僵尸舞 · 待机",
    "category": "fun"
@@ -710,6 +810,18 @@
    "title": "短踢",
    "category": "signature"
   },
+  "Victory": {
+   "title": "胜利欢呼",
+   "category": "mood"
+  },
+  "Victory_Idle": {
+   "title": "胜利姿态",
+   "category": "mood"
+  },
+  "Warming_Up": {
+   "title": "热身运动",
+   "category": "sport"
+  },
   "Wave_Hip_Hop_Dance": {
    "title": "波浪街舞 · 挥臂",
    "category": "hiphop"
@@ -724,6 +836,18 @@
   },
   "Waving": {
    "title": "挥手招呼",
+   "category": "daily"
+  },
+  "Waving_2": {
+   "title": "双手挥手",
+   "category": "daily"
+  },
+  "Weight_Shift": {
+   "title": "换重心站姿",
+   "category": "daily"
+  },
+  "Yawn": {
+   "title": "打哈欠",
    "category": "daily"
   },
   "Ymca_Dance": {

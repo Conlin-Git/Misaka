@@ -412,7 +412,7 @@ do {
     try checkMotionCodec(c,resources:Bundle.main.resourceURL!)
     print("第六阶段通过：动作压缩往返、附加动作的平滑插值、预读与坐面高度。")
     try checkInteraction(c,resources:Bundle.main.resourceURL!,defaults:prefs)
-    print("第七阶段通过：部位判断、甩动、久坐与离开、专注计时、URL 指令、走动轨迹、窗口落座与新设置。")
+    print("第七阶段通过：部位判断、甩动、久坐与离开、URL 指令、走动轨迹、窗口落座与新设置。")
     try checkArmPoses(c)
     try checkWardrobe(view,library:lib,scratch:out)
     print("第八阶段通过：服饰导入与校验、贴图层、遮罩改色、面料法线、饰品挂骨、UV 模板与脱下还原。")

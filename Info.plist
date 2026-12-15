@@ -15,7 +15,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.29</string>
+	<string>2.0.30</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -31,11 +31,13 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>49</string>
+	<string>50</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>实时分析网易云音乐的音频节拍，让汐见音羽跟随音乐节奏伴舞。音频只在本机即时分析，不录音、不保存。</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>在日程开始前用气泡提醒你。日程只在本机读取。</string>
 	<key>NSCalendarsUsageDescription</key>

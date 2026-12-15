@@ -162,8 +162,17 @@ private struct ActionGaze {
         let bind=chain.reduce(simd_quatf(real:1,imag:.zero)) {$0 * Transform(bones[$1].rest).rotation}
         localForward=bind.inverse.act(SIMD3(0,0,1))
     }
+    /// Non-dance actions bundled in `Dances/` that still need Y-Bot head-pitch calibration.
+    private static let calibratedExtras: Set<String> = [
+        "Quick_Formal_Bow", "Blow_A_Kiss", "Salute", "Happy_Idle", "Weight_Shift",
+        "Catwalk_Idle_01", "Waving_2", "Hand_Raising", "Victory", "Victory_Idle",
+        "Excited", "Happy", "Happy_Hand_Gesture", "Shrugging", "Thinking",
+        "Thankful", "Laughing", "Yawn", "Dismissing_Gesture", "Guitar_Playing",
+        "Singing", "Rapping", "Playing_Drums", "Casting_Spell", "Texting",
+        "Neck_Stretching", "Warming_Up", "Jumping_Jacks", "Roundhouse_Kick"
+    ]
     func fit(_ action:PetAction, pose:inout [Transform], lift:Float) {
-        if PetAction.danceTitles[action.rawValue] != nil { return }
+        if PetAction.danceTitles[action.rawValue] != nil && !Self.calibratedExtras.contains(action.rawValue) { return }
         guard chain.count>=3 else{return}
         let head=chain[chain.count-1], neck=chain[chain.count-2], hips=chain[0]
         let parent=chain.dropLast(2).reduce(simd_quatf(real:1,imag:.zero)) {$0 * pose[$1].rotation}
@@ -187,8 +196,9 @@ private struct ActionGaze {
             }
         case "Annoyed":
             aimPitch=0.8+0.8*tanh((pitch+20)/8)
-        case "Agreeing","Bashful","Throwing_Dice","Crouch_Idle_02_Looking_Around","Cocky_Head_Turn","Cheering","VendingKick":
-            // Keep the nod, glance or dip and lift its retargeted baseline.
+        case "Agreeing","Bashful","Throwing_Dice","Crouch_Idle_02_Looking_Around","Cocky_Head_Turn","Cheering","VendingKick",
+             "Quick_Formal_Bow","Texting","Neck_Stretching","Thinking","Yawn","Laughing","Blow_A_Kiss","Guitar_Playing","Playing_Drums":
+            // Keep the nod, bow, glance or look-down while lifting the retargeted Y-Bot baseline.
             aimPitch=pitch+min(18,max(0,-pitch*0.75))
         case "CoinToss","CoinFlick","CrossPeace","HairBrush","SideSit":
             return // These hand-authored poses already use the level bind gaze.
@@ -788,7 +798,15 @@ final class Player {
     private(set) var action: PetAction?
     private(set) var repeating=false
     private(set) var isDancing = false
+    private var loopDance = false
     private var nextDanceIndex = 0
+    /// Live tempo multiplier while dancing (e.g. from NetEase Cloud Music beat sync).
+    var danceTempoScale: Double = 1.0
+    /// Decaying 0...1 pulse triggered on strong beats while dancing.
+    var danceBeatPulse: Double = 0.0
+    private var smoothTempoScale: Double = 1.0
+    private var danceElapsed: Double = 0.0
+    private var lastTickTime: Double?
     private var from: [Transform]
     private var first: [Transform], last: [Transform], breathPose: [Transform]
     private let standing: [Transform]
@@ -889,11 +907,20 @@ final class Player {
         clipTime=nil
         repeating=false
         isDancing=false
+        loopDance=false
+        danceElapsed=0
+        lastTickTime=time
+        smoothTempoScale=1.0
+        danceTempoScale=1.0
+        danceBeatPulse=0
         pose=idle(time)
         applyPose()
     }
     func returnToIdle(at time:Double) {
         isDancing=false
+        loopDance=false
+        danceTempoScale=1.0
+        danceBeatPulse=0
         tick(time)
         repeating=false
         guard action != nil else{return}
@@ -903,28 +930,42 @@ final class Player {
     }
     func play(_ next: PetAction, at time:Double, repeating:Bool=false) {
         isDancing=false
+        loopDance=false
+        danceTempoScale=1.0
+        danceBeatPulse=0
         tick(time)
         _ = begin(next,at:time,repeating:repeating)
     }
-    func startDancing(at time:Double) {
-        guard !isDancing else {return}
+    func startDancing(at time:Double, loop:Bool=false) {
+        if isDancing {
+            if loop { loopDance = true }
+            return
+        }
         tick(time)
+        loopDance = loop
         nextDanceIndex=0
         advanceDance(at:time)
     }
     private func advanceDance(at time:Double) {
-        while nextDanceIndex < PetAction.danceShow.count {
-            let next = PetAction.danceShow[nextDanceIndex]
+        let show = PetAction.danceShow
+        guard !show.isEmpty else { isDancing = false; loopDance = false; return }
+        if nextDanceIndex >= show.count, loopDance {
+            nextDanceIndex = 0
+        }
+        while nextDanceIndex < show.count {
+            let next = show[nextDanceIndex]
             nextDanceIndex+=1
             if begin(next,at:time,repeating:false,dance:true) {
                 isDancing=true
-                if nextDanceIndex < PetAction.danceShow.count {
-                    character.prefetch(PetAction.danceShow[nextDanceIndex])
+                let prefetchIndex = nextDanceIndex < show.count ? nextDanceIndex : (loopDance ? 0 : -1)
+                if prefetchIndex >= 0 {
+                    character.prefetch(show[prefetchIndex])
                 }
                 return
             }
         }
         isDancing=false
+        loopDance=false
     }
     // Fit the sampled endpoints too, so interrupted clips and loops blend
     // out of the same leg positions that were shown on screen.
@@ -942,7 +983,7 @@ final class Player {
         let riseFirst = action == .sit && next != .sit && time-start < enter+length+leave*0.6
         let reseat=action == .sit && next == .sit
         releasingWaist = (action == .coinToss || action == .peace) && next.rawValue == "Waving"
-        action=next; start=time
+        action=next; start=time; danceElapsed=0; lastTickTime=time
         enter = next == .sit && !reseat ? 1.12 : (riseFirst ? 1.08 : (next == .peace ? 0.65 : 0.34))
         length=character.duration(next)
         if dance {
@@ -961,11 +1002,23 @@ final class Player {
         return true
     }
     func tick(_ time:Double) {
+        let dt = lastTickTime.map { max(0, min(0.1, time - $0)) } ?? 0
+        lastTickTime = time
         clipTime=nil
         guard let a=action else { idleClearance=1; breathe(time,into:&pose); applyPose(); return }
         idleClearance=0
         breathe(time,into:&breathPose)
-        let t=max(0,time-start)
+        let t: Double
+        if isDancing {
+            let targetScale = min(MusicBeatTracker.maxScale, max(MusicBeatTracker.minScale, danceTempoScale))
+            smoothTempoScale += (targetScale - smoothTempoScale) * min(1, dt * 6.0)
+            let rate = danceElapsed >= enter ? smoothTempoScale : 1.0
+            danceElapsed += dt * rate
+            t = danceElapsed
+        } else {
+            smoothTempoScale = 1.0
+            t = max(0,time-start)
+        }
         if t < enter {
             let k=t/enter
             idleClearance=initialClearance*(1-simd_smoothstep(Float(0),1,Float(k)))
@@ -988,6 +1041,12 @@ final class Player {
             let local=a == .run ? motion.truncatingRemainder(dividingBy:character.duration(a)) : motion
             clipTime=local
             sample(a,local,into:&pose)
+            if isDancing, danceBeatPulse > 0.01 {
+                // Subtle rhythmic chest/spine accent locked to strong bass beats.
+                let pulse = Float(min(1, max(0, danceBeatPulse)))
+                let i = character.spineIndex
+                pose[i].rotation = pose[i].rotation * simd_quatf(angle: pulse * 0.032, axis: SIMD3(1, 0, 0))
+            }
         } else if isDancing {
             // Start the next clip from the final dance pose without an idle transition.
             pose=last

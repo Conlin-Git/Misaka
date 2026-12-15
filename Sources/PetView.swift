@@ -445,8 +445,8 @@ final class PetView: NSView {
     func play(_ action:PetAction,at time:Double,repeating:Bool=false) {
         player.play(action,at:time,repeating:repeating)
     }
-    func startDancing(at time:Double) {
-        player.startDancing(at:time)
+    func startDancing(at time:Double, loop:Bool=false) {
+        player.startDancing(at:time,loop:loop)
     }
     func followMouse(at screenPoint: NSPoint = NSEvent.mouseLocation, time: Double = ProcessInfo.processInfo.systemUptime) {
         let character = player.character

@@ -46,7 +46,7 @@ final class DialogueBook {
         }
         return choose(scene,pool,avoidTopic:occasion == .chat)
     }
-    /// Lines of a reaction scene such as "touch", "carry" or "focusEnd", optionally for one body part.
+    /// Lines of a reaction scene such as "touch", "carry" or "sedentary", optionally for one body part.
     func pick(scene: String, part: String? = nil) -> DialogueLine? {
         choose(scene,lines.filter { $0.group.scene == scene && (part == nil || $0.group.part == part) },avoidTopic:false)
     }

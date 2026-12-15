@@ -356,12 +356,6 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     try check(activity.update(now:4500+3500,idle:1,interval:3600) == nil && activity.update(now:4500+3600,idle:1,interval:nil) == nil,
               "关闭久坐提醒后不再提醒")
 
-    var focus = FocusTimer()
-    focus.start(now:0,minutes:25)
-    try check(focus.phase == .focus && focus.update(now:1499,restMinutes:5) == nil && focus.remaining(now:1200) == 300,"专注计时")
-    try check(focus.update(now:1500,restMinutes:5) == .focusEnded && focus.phase == .rest,"专注结束进入休息")
-    try check(focus.update(now:1500+300,restMinutes:5) == .restEnded && focus.phase == nil,"休息结束")
-
     var callQuiet = CallQuietState()
     try check(!callQuiet.active && !callQuiet.update(detected:false,enabled:true,now:0),"无通话时不进入勿扰")
     try check(callQuiet.update(detected:true,enabled:true,now:1) && callQuiet.active,"检测到会议或语音立即进入勿扰")
@@ -394,7 +388,7 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     for name in ["head","hand","feet"] {
         try check(book.pick(scene:"touch",part:name)?.group.part == name,name+" 的触摸台词")
     }
-    for scene in ["carry","dizzy","perch","sedentary","focusStart","focusEnd","restEnd"] {
+    for scene in ["carry","dizzy","perch","sedentary"] {
         try check(book.pick(scene:scene) != nil,scene+" 台词")
     }
     for action in ["Bashful","Waving","Pouting","Cheering","Arm_Stretching","Agreeing"] {
@@ -435,12 +429,12 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("interaction-\(UUID())")
     let fresh = try Library(directory:folder,defaults:prefs)
     try check(fresh.touchReactions && fresh.perch && fresh.sedentary && fresh.sedentaryMinutes == 60 &&
-              fresh.focusMinutes == 25 && fresh.restMinutes == 5 && fresh.hideInFullScreen && fresh.quietInCalls &&
+              fresh.hideInFullScreen && fresh.quietInCalls &&
               !fresh.calendarAlerts && fresh.calendarLead == 10 && fresh.hotKeys && fresh.frameRate == FrameRatePolicy(),"新设置的默认值")
-    fresh.perch = false; fresh.sedentaryMinutes = 45; fresh.focusMinutes = 50; fresh.calendarLead = 15
+    fresh.perch = false; fresh.sedentaryMinutes = 45; fresh.calendarLead = 15
     fresh.frameRate = FrameRatePolicy(fixed:true,top:60)
     let reopened = try Library(directory:folder,defaults:prefs)
-    try check(!reopened.perch && reopened.sedentaryMinutes == 45 && reopened.focusMinutes == 50 && reopened.calendarLead == 15 &&
+    try check(!reopened.perch && reopened.sedentaryMinutes == 45 && reopened.calendarLead == 15 &&
               reopened.frameRate == FrameRatePolicy(fixed:true,top:60),"新设置可持久保存")
     try? FileManager.default.removeItem(at:folder)
 }

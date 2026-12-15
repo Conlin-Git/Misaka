@@ -405,11 +405,15 @@ def main():
     parser.add_argument("folder", type=Path, help="directory of .clip files")
     parser.add_argument("output", type=Path, nargs="?", help="where fixed clips go (default: in place)")
     parser.add_argument("--only", help="comma-separated clip names")
+    parser.add_argument("--only-manifest", type=Path, help="JSON list of {key:...} entries to process")
     parser.add_argument("--cache", type=Path, help="reuse results for unchanged clips")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     args = parser.parse_args()
     output = args.output or args.folder
     only = set(args.only.split(",")) if args.only else None
+    if args.only_manifest:
+        mkeys = {item["key"] for item in json.loads(args.only_manifest.read_text())}
+        only = mkeys if only is None else (only & mkeys)
     paths = [p for p in sorted(args.folder.glob("*.clip")) if not only or p.stem in only]
     # The result depends on this tool, the rig and the figure mesh as well as the clip.
     salt = hashlib.sha256(Path(__file__).read_bytes())

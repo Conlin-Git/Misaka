@@ -12,6 +12,8 @@ private func wait(_ seconds: Double, until done: () -> Bool) {
 func checkFeatures(_ c: Character, scratch: URL) throws {
     try checkShortcuts(scratch:scratch)
     try checkActionLists(scratch:scratch)
+    try checkDistractionAndShuffle(scratch:scratch)
+    try checkMusicBeatTracker()
     try checkThumbnails(c,scratch:scratch)
     try checkDiagnostics(scratch:scratch)
 }
@@ -155,7 +157,7 @@ private func checkDiagnostics(scratch: URL) throws {
     try FileManager.default.createDirectory(at:item,withIntermediateDirectories:true)
     try Data(#"{"name":"测试外套","slot":"top","overlay":"overlay.png"}"#.utf8).write(to:item.appendingPathComponent("item.json"))
     try Data(repeating:1,count:2048).write(to:item.appendingPathComponent("overlay.png"))
-    let preferences: [String:Any] = ["dialogueHistory":Data(repeating:0,count:5000),"greetings":true,"focusMinutes":25,
+    let preferences: [String:Any] = ["dialogueHistory":Data(repeating:0,count:5000),"greetings":true,"sedentaryMinutes":60,
                                      "hourlyText":"起来走走","recentActions":["Clap","Jump"]]
     let zip = scratch.appendingPathComponent("诊断-\(UUID()).zip")
     var finished = false, failure: Error?
@@ -177,7 +179,7 @@ private func checkDiagnostics(scratch: URL) throws {
               && system.contains("屏幕：") && system.contains("最高 "),"系统信息含版本、系统、机型和屏幕刷新率")
     let settings = try text("偏好设置.txt")
     try check(settings.contains("dialogueHistory = <二进制数据，5000 字节>") && settings.contains("greetings = true")
-              && settings.contains("focusMinutes = 25") && settings.contains("hourlyText = \"起来走走\"")
+              && settings.contains("sedentaryMinutes = 60") && settings.contains("hourlyText = \"起来走走\"")
               && settings.contains("recentActions = [\"Clap\", \"Jump\"]") && !settings.contains("AAAA"),
               "偏好设置列出键和值，二进制只记大小")
     let imports = try text("角色与服装.txt")
@@ -186,4 +188,94 @@ private func checkDiagnostics(scratch: URL) throws {
     let logs = try text("日志.txt")
     try check(logs.contains("diagnostics marker 7341") && logs.hasPrefix("本进程"),"日志来自本进程")
     try check(Diagnostics.defaultFileName().hasSuffix(".zip") && Diagnostics.sysctl("hw.model")?.isEmpty == false,"默认文件名和机型")
+}
+
+private func checkDistractionAndShuffle(scratch: URL) throws {
+    // 1. DistractionPolicy: built-in display hides for full-screen, call, or hide-ruled app.
+    let builtInFull = DistractionPolicy.evaluate(.init(fullScreenDetected:true))
+    try check(builtInFull.hidden && builtInFull.hiddenByAutoRule && !builtInFull.quiet,"内置屏全屏应用时自动隐藏")
+
+    let builtInCall = DistractionPolicy.evaluate(.init(inCall:true))
+    try check(builtInCall.hidden && builtInCall.quiet,"内置屏会议/通话时自动隐藏并保持安静")
+
+    let builtInAppHide = DistractionPolicy.evaluate(.init(frontAppRule:.hide))
+    try check(builtInAppHide.hidden && !builtInAppHide.quiet,"内置屏命中隐藏规则的应用时自动隐藏")
+
+    let builtInAppQuiet = DistractionPolicy.evaluate(.init(frontAppRule:.quiet))
+    try check(!builtInAppQuiet.hidden && builtInAppQuiet.quiet,"命中安静规则的应用时不隐藏但保持安静")
+
+    // 2. External display: never auto-hidden when keepVisibleOnExternalDisplay is enabled.
+    let extFull = DistractionPolicy.evaluate(.init(isExternalDisplay:true, fullScreenDetected:true))
+    try check(!extFull.hidden && !extFull.hiddenByAutoRule,"外接显示器上全屏不自动隐藏")
+
+    let extCall = DistractionPolicy.evaluate(.init(isExternalDisplay:true, inCall:true))
+    try check(!extCall.hidden && extCall.quiet,"外接显示器上开会不隐藏但保持安静")
+
+    let extAppHide = DistractionPolicy.evaluate(.init(isExternalDisplay:true, frontAppRule:.hide))
+    try check(!extAppHide.hidden,"外接显示器上指定避让应用不隐藏")
+
+    let extUserHidden = DistractionPolicy.evaluate(.init(userHidden:true, isExternalDisplay:true))
+    try check(extUserHidden.hidden && !extUserHidden.hiddenByAutoRule,"手动隐藏在外接显示器上依然生效")
+
+    // 3. ActionShuffleBag: plays all 170+ actions without repeat, then starts a fresh non-repeating cycle.
+    let pool = PetAction.allCases.filter { $0.rawValue != "Breathing_Idle" }
+    try check(pool.count >= 170,"动作库包含 170 个以上可自动轮播的动作")
+    var bag = ActionShuffleBag()
+    var firstCycle = [PetAction]()
+    for _ in 0..<pool.count {
+        guard let next = bag.next(from:pool) else { throw PetError("随机袋提前为空") }
+        firstCycle.append(next)
+    }
+    try check(Set(firstCycle).count == pool.count,"第一轮随机播放覆盖全部动作且无重复")
+    guard let secondStart = bag.next(from:pool) else { throw PetError("第二轮未能开始") }
+    try check(secondStart != firstCycle.last,"新一轮首位不与上一轮末尾连续重复")
+    var secondCycle = [secondStart]
+    for _ in 1..<pool.count {
+        guard let next = bag.next(from:pool) else { throw PetError("第二轮随机袋提前为空") }
+        secondCycle.append(next)
+    }
+    try check(Set(secondCycle).count == pool.count,"第二轮随机播放同样覆盖全部动作且无重复")
+
+    // 4. Library persistence for new settings.
+    let suite = "local.shiomi-otoha.tests.distraction.\(UUID())"
+    let prefs = UserDefaults(suiteName:suite)!
+    let folder = scratch.appendingPathComponent("distraction-\(UUID())")
+    var library = try Library(directory:folder, defaults:prefs)
+    try check(library.keepVisibleOnExternalDisplay && !library.musicDance && library.musicBeatSync,"新开关默认值正确")
+    library.keepVisibleOnExternalDisplay = false
+    library.musicDance = true
+    library.musicBeatSync = false
+    library.setAppRule(AppRule(bundleID:"com.cclian.Evoto", name:"Evoto", mode:.hide))
+    library.setAppRule(AppRule(bundleID:"com.youku.mac", name:"优酷", mode:.quiet))
+    library = try Library(directory:folder, defaults:prefs)
+    try check(!library.keepVisibleOnExternalDisplay && library.musicDance && !library.musicBeatSync,"新开关重启后保留")
+    try check(library.appRule(for:"com.cclian.Evoto") == .hide && library.appRule(for:"com.youku.mac") == .quiet,"应用规则重启后保留")
+    library.removeAppRule(bundleID:"com.cclian.Evoto")
+    try check(library.appRule(for:"com.cclian.Evoto") == nil && library.appRules.count == 1,"可以移除应用规则")
+    prefs.removePersistentDomain(forName:suite)
+}
+
+private func checkMusicBeatTracker() throws {
+    // Feed synthetic 120 BPM impulses (every 0.50 s) at 50 Hz energy windows.
+    var tracker = MusicBeatTracker()
+    for step in 0..<400 {
+        let t = Double(step) * 0.02
+        let isBeat = (step % 25 == 0)
+        tracker.feedEnergy(bass: isBeat ? 0.25 : 0.02, full: isBeat ? 0.30 : 0.05, at: t)
+    }
+    try check(abs(tracker.bpm - 120.0) < 6.0,"120 BPM 合成节拍识别准确（实测 \(tracker.bpm)）")
+    try check(tracker.tempoScale > 1.0 && tracker.tempoScale <= MusicBeatTracker.maxScale,"120 BPM 对应舞速略快于基准")
+
+    // Feed synthetic 90 BPM impulses (every 0.667 s).
+    tracker.reset()
+    var t = 0.0
+    var nextBeat = 0.0
+    for _ in 0..<450 {
+        let hit = t >= nextBeat - 0.005
+        if hit { nextBeat += 60.0 / 90.0 }
+        tracker.feedEnergy(bass: hit ? 0.25 : 0.02, full: hit ? 0.30 : 0.05, at: t)
+        t += 0.02
+    }
+    try check(abs(tracker.bpm - 90.0) < 6.0,"90 BPM 合成节拍识别准确（实测 \(tracker.bpm)）")
+    try check(tracker.tempoScale < 0.92 && tracker.tempoScale >= MusicBeatTracker.minScale,"90 BPM 对应舞速放慢")
 }

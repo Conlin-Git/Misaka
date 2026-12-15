@@ -51,17 +51,11 @@ mkdir -p "$OBJ"
     printf '{"":{"swift-dependencies":"%s/module.swiftdeps"}' "$OBJ"
     for f in "$PWD"/Sources/*.swift; do
         n=$(basename "$f" .swift)
-        printf ',"%s":{"object":"%s/%s.o","swift-dependencies":"%s/%s.swiftdeps","const-values":"%s/%s.swiftconstvalues"}' \
-            "$f" "$OBJ" "$n" "$OBJ" "$n" "$OBJ" "$n"
+        printf ',"%s":{"object":"%s/%s.o","swift-dependencies":"%s/%s.swiftdeps"}' \
+            "$f" "$OBJ" "$n" "$OBJ" "$n"
     done
     printf '}\n'
 } > "$OBJ/output-file-map.json"
-# Shortcuts actions (App Intents): the compiler writes the constant values of the intent types, and Xcode's
-# appintentsmetadataprocessor turns them into Contents/Resources/Metadata.appintents, which Shortcuts reads.
-# The processor checks the linker's dependency record for AppIntents.framework.
-printf '%s' '["AnyResolverProviding","AppEntity","AppEnum","AppExtension","AppIntent","AppIntentsPackage","AppShortcutProviding","AppShortcutsProvider","AppUnionValue","AppUnionValueCasesProviding","DynamicOptionsProvider","EntityQuery","ExtensionPointDefining","IntentValueQuery","Resolver","TransientEntity","_AssistantIntentsProvider","_GenerativeFunctionExtractable","_IntentValueRepresentable"]' \
-    > "$CACHE/obj/intent-protocols.json"
-INTENT_FLAGS=(-emit-const-values -const-gather-protocols-list "$CACHE/obj/intent-protocols.json")
 if [[ -n "${OTOHA_RELEASE:-}" ]]; then
     # Release: one whole-module compile with debug info; the dSYM goes next to the release archive, not into the app.
     version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
@@ -70,10 +64,7 @@ if [[ -n "${OTOHA_RELEASE:-}" ]]; then
     # Run inside $REL: a whole-module compile with -g leaves module files in the current folder.
     (cd "$REL" && swiftc -O -wmo -num-threads "$JOBS" -g -target arm64-apple-macos13.0 -module-name ShiomiOtoha \
         -module-cache-path "$BUILD/swift-cache" -F "$OLDPWD/Vendor/Sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-        "${INTENT_FLAGS[@]}" -emit-const-values-path "$REL/ShiomiOtoha.swiftconstvalues" -Xlinker -dependency_info -Xlinker "$REL/link-deps.dat" \
         -lsqlite3 "$OLDPWD"/Sources/*.swift -o "$REL/ShiomiOtoha")
-    CONST_VALUES=("$REL/ShiomiOtoha.swiftconstvalues")
-    LINK_DEPS="$REL/link-deps.dat"
     [[ -d "$REL/ShiomiOtoha.dSYM" ]] || dsymutil "$REL/ShiomiOtoha" -o "$REL/ShiomiOtoha.dSYM"
     rm -rf "$BUILD/Release-$version/ShiomiOtoha.app.dSYM"
     mv "$REL/ShiomiOtoha.dSYM" "$BUILD/Release-$version/ShiomiOtoha.app.dSYM"
@@ -84,11 +75,7 @@ if [[ -n "${OTOHA_RELEASE:-}" ]]; then
 else
     swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-name ShiomiOtoha \
         -module-cache-path "$BUILD/swift-cache" -F Vendor/Sparkle -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-        "${INTENT_FLAGS[@]}" -Xlinker -dependency_info -Xlinker "$OBJ/link-deps.dat" \
         -lsqlite3 "$PWD"/Sources/*.swift -o "$CONTENTS/MacOS/ShiomiOtoha"
-    CONST_VALUES=()
-    for f in "$PWD"/Sources/*.swift; do CONST_VALUES+=("$OBJ/$(basename "$f" .swift).swiftconstvalues"); done
-    LINK_DEPS="$OBJ/link-deps.dat"
 fi
 
 # Resources: reuse the cached result when none of the inputs changed.
@@ -148,7 +135,7 @@ else
     "$CACHE/tools/figure" "$STAGE" "$PWD/Assets/flick-secondary.json"
     if [[ -d "$STAGE/Dances" && -z "${OTOHA_SKIP_DECLIP:-}" ]]; then
         # Push hands and forearms out of the body in the refitted dances; unchanged clips come from the cache.
-        python3 -W ignore Tools/declip_motion.py fix "$STAGE" "$STAGE/Dances" --cache "$BUILD/declip-cache" --jobs "$JOBS" > "$BUILD/declip-report.log"
+        python3 -W ignore Tools/declip_motion.py fix "$STAGE" "$STAGE/Dances" --only-manifest Assets/mixamo-dances.json --cache "$BUILD/declip-cache" --jobs "$JOBS" > "$BUILD/declip-report.log"
     fi
     # Pack the per-action clips last, after the figure fit and the arm declipping have rewritten them.
     if stale "$CACHE/tools/pack-clips" Sources/ClipCodec.swift Tools/pack_clips.swift; then
@@ -177,24 +164,6 @@ cp Info.plist "$CONTENTS/"
 cp Brand/StatusTemplate.pdf PetIcon.icns 使用说明.txt "$CONTENTS/Resources/"
 cp Vendor/ufbx/LICENSE "$CONTENTS/Resources/ufbx-LICENSE.txt"
 cp Vendor/Sparkle/LICENSE "$CONTENTS/Resources/Sparkle-LICENSE.txt"
-# Shortcuts actions: needs Xcode (not only the Command Line Tools). Without it the app works, but Shortcuts lists no actions.
-if processor=$(xcrun --find appintentsmetadataprocessor 2>/dev/null); then
-    printf '%s\n' "$PWD"/Sources/*.swift > "$CACHE/obj/intent-sources.txt"
-    printf '%s\n' "${CONST_VALUES[@]}" > "$CACHE/obj/intent-const-values.txt"
-    "$processor" --toolchain-dir "$(dirname "$(dirname "$(dirname "$(xcrun --find swiftc)")")")" --module-name ShiomiOtoha \
-        --sdk-root "$(xcrun --show-sdk-path)" --xcode-version "$(xcodebuild -version | awk '/Build version/ {print $3}')" \
-        --platform-family macOS --deployment-target 13.0 --target-triple arm64-apple-macos13.0 \
-        --bundle-identifier "$(plutil -extract CFBundleIdentifier raw Info.plist)" --output "$CONTENTS/Resources" \
-        --binary-file "$CONTENTS/MacOS/ShiomiOtoha" --dependency-file "$LINK_DEPS" \
-        --stringsdata-file "$CACHE/obj/intent-shortcuts.stringsdata" --source-file-list "$CACHE/obj/intent-sources.txt" \
-        --swift-const-vals-list "$CACHE/obj/intent-const-values.txt" --compile-time-extraction --deployment-aware-processing \
-        --no-app-shortcuts-localization --force > "$CACHE/obj/intent-metadata.log" 2>&1 \
-        || { cat "$CACHE/obj/intent-metadata.log" >&2; exit 1; }
-    [[ -f "$CONTENTS/Resources/Metadata.appintents/extract.actionsdata" ]] \
-        || { cat "$CACHE/obj/intent-metadata.log" >&2; echo "没有生成快捷指令元数据" >&2; exit 1; }
-else
-    echo "警告：找不到 appintentsmetadataprocessor（需要安装 Xcode），「快捷指令」里不会出现汐见音羽的动作。" >&2
-fi
 if [[ "$SIGN_IDENTITY" != - ]]; then
     echo "签名证书：$SIGN_IDENTITY"
     # One identity for everything: Sparkle's helpers are re-signed inside out, keeping their own identifiers, entitlements and flags.
