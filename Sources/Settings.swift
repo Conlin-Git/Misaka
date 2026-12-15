@@ -380,8 +380,8 @@ struct SettingsView:View {
             }
             Section("勿扰") {
                 Toggle("全屏应用时隐藏", isOn:$library.hideInFullScreen)
-                Toggle("通话或开会时不说话、不走动", isOn:$library.quietInCalls)
-                Text("摄像头或麦克风正在使用时视为通话中。").font(.caption).foregroundStyle(.secondary)
+                Toggle("通话或开会时不发消息、不播放动作", isOn:$library.quietInCalls)
+                Text("检测到摄像头或麦克风正在使用时，保持站立待机状态。").font(.caption).foregroundStyle(.secondary)
             }
             Section("日历") {
                 Toggle("日程开始前提醒", isOn:$library.calendarAlerts)

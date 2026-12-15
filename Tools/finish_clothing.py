@@ -184,8 +184,9 @@ def sew_jersey(obj):
 
 
 def sculpt(obj):
-    # Sculpt in the normal direction using a shape key. Diagonal, tapered
-    # ridges come from sleeve tension. Longer soft folds fall into the hem.
+    # Sculpt in the normal direction using a shape key. Soft, natural cotton
+    # jersey drape folds matching the 4-view reference: gentle vertical waves
+    # falling into the boxy hem and subtle tension folds near the underarm.
     obj.shape_key_add(name='Cut')
     drape = obj.shape_key_add(name='Cotton drape')
     drape.value = 1
@@ -196,19 +197,21 @@ def sculpt(obj):
         front = -z
         side = 1 if x>0 else -1
         delta = 0
-        if a<76 and 792<=y<924:
-            tension = exp(-((a-54)/18)**2)
-            distance = y-(860+.55*(a-48)+side*1.5)
-            delta += tension*(2.95*exp(-((distance-8)/6)**2)-3.35*exp(-(distance/5.8)**2))
-            delta += tension*1.4*sin((distance+side)*.24)*exp(-((distance-1)/31)**2)
-            diagonal = y-866-.73*(a-59)-side*1.6
-            delta += tension*(3.1*exp(-((diagonal+9)/6)**2)-2.0*exp(-((diagonal+16)/6)**2))
-            vertical = a-(44+.22*(y-792)+side*2.8)
-            delta += (2.1*exp(-((vertical-6)/5.8)**2)-1.8*exp(-(vertical/4.8)**2))*exp(-((y-816)/39)**2)
-            delta += .73*sin(x*.24+side*.027*y)*exp(-((y-810)/32)**2)
-            delta *= (.62 if front<0 else 1)*min(1,max(0,(y-790)/12))
-        if a>86 and 855<y<950:
-            delta += 1.45*sin(a*.32+y*.18+side)*exp(-((a-103)/15)**2-((y-905)/27)**2)
+        if a<84 and 790<=y<926:
+            # Gentle diagonal release fold from the underarm crease.
+            tension = exp(-((a-58)/20)**2)
+            distance = y-(862+.52*(a-50)+side*1.4)
+            delta += tension*(1.55*exp(-((distance-8)/7)**2)-1.75*exp(-(distance/6.5)**2))
+            delta += tension*.75*sin((distance+side)*.20)*exp(-((distance-1)/32)**2)
+            # Soft vertical drape folds falling naturally into the relaxed boxy hem.
+            vertical = a-(46+.18*(y-790)+side*3.2)
+            delta += (1.95*exp(-((vertical-7)/7.5)**2)-1.55*exp(-(vertical/6.2)**2))*exp(-((y-816)/42)**2)
+            # Subtle secondary hem wave across front and back.
+            delta += .75*sin(x*.19+side*.022*y+.4)*exp(-((y-808)/34)**2)
+            delta *= (.72 if front<0 else 1)*min(1,max(0,(y-790)/10))
+        if a>84 and 845<y<950:
+            # Soft natural drape on the relaxed short sleeve.
+            delta += .95*sin(a*.26+y*.15+side)*exp(-((a-106)/18)**2-((y-900)/28)**2)
         drape.data[v.index].co += v.normal*(.001*delta)
 
 
@@ -293,6 +296,43 @@ def tailor_band(src, band):
         export(obj,src)
 
 
+def refine_jeans(src):
+    # Blender bmesh smoothing pass in-place on the denim panel (preserving exact
+    # vertex count & order so jeans-seat.bin stays byte-for-byte compatible).
+    # Softens the crotch-to-thigh transition and under-glute contour for clean
+    # squats, kicks and hip motion without disturbing waistband or belt loops.
+    tris = src.parts.get('denim')
+    if not tris:
+        return
+    denim_verts = sorted({v for tri in tris for v in tri})
+    local = {v: i for i, v in enumerate(denim_verts)}
+    mesh = bpy.data.meshes.new('DenimRefine')
+    coords = [(src.points[v][0]*.001, -src.points[v][2]*.001, src.points[v][1]*.001) for v in denim_verts]
+    faces = [(local[a], local[b], local[c]) for a, b, c in tris]
+    mesh.from_pydata(coords, [], faces)
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.verts.ensure_lookup_table()
+    # Never move the unwelded UV-seam boundary vertices (especially the x=0 front/back
+    # centre seam where left and right panels meet), so the centre seam stays 100% closed.
+    smooth_verts = [v for v in bm.verts
+                    if not v.is_boundary and abs(v.co.x) > .003 and (
+                        (.585 < v.co.z < .638 and abs(v.co.x) < .052)
+                        or (.590 < v.co.z < .658 and v.co.y > .020 and abs(v.co.x) < .090)
+                    )]
+    if smooth_verts:
+        for _ in range(2):
+            bmesh.ops.smooth_vert(bm, verts=smooth_verts, factor=.24,
+                                  use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    bm.to_mesh(mesh)
+    bm.free()
+    for i, v in enumerate(denim_verts):
+        co = mesh.vertices[i].co * 1000
+        src.points[v] = (co.x, co.z, -co.y)
+    bpy.data.meshes.remove(mesh)
+    print('Blender refined jeans:', len(smooth_verts), 'crotch/glute vertices smoothed')
+
+
 def finish(src,name):
     if name=='tee':
         finishes = ['cotton','binding','thread','armhole']
@@ -303,6 +343,7 @@ def finish(src,name):
         extract(src,finishes)
         export(obj,src)
     if name=='jeans':
+        refine_jeans(src)
         panel(src,['denim'],'03  Straight denim')
         panel(src,['skin'],'04  Ankles')
     if name=='mary-janes':

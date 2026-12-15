@@ -33,6 +33,11 @@ final class DenimPose {
     private var inseam: [StripPoint] = []
     private var edges: [StripPoint] = []
     private var junction: [StripPoint] = []
+    private var crotchJoin: [StripPoint] = []
+    private var gluteWeights: [(vertex: Int, weight: Float, side: Float)] = []
+    private var gluteOffset = Point.zero, gluteVelocity = Point.zero
+    private var lastPelvisPos: Point?, lastPelvisRight: Point?, lastPelvisFwd: Point?, lastPelvisVel = Point.zero
+    private var lastBounceTime: Double?
     private var waistAnchors = [(Int,Float)]()
     private static let seamTracks: [String:[Float]] = {
         let file = BuiltinClothing.folder.appendingPathComponent("jeans-folds.bin")
@@ -234,6 +239,24 @@ final class DenimPose {
             if bridge>0 {inseam.append(StripPoint(vertex:i,side:side,amount:bridge*0.76,neighbors:adjacent))}
             let soft=0.73*max(back,fly)
             if soft>0 {edges.append(StripPoint(vertex:i,side:side,amount:soft,neighbors:adjacent))}
+            // Targeted crotch/inseam join band (h=575..645) to distribute high-angle
+            // split/kick/squat stretch smoothly across several rows instead of one 5mm step.
+            let crotchRing = ease(572,606,h)*(1-ease(618,648,h))
+            let crotchArc = max(ease(0,10,12-min(column,64-column)), ease(0,10,12-abs(column-32)))
+            let crotchW = 0.78*crotchRing*crotchArc
+            if crotchW>0.01 {
+                crotchJoin.append(StripPoint(vertex:i,side:side,amount:crotchW,neighbors:adjacent))
+            }
+            // Glute/seat region for subtle damped elastic follow-through during hip shakes,
+            // squats and dance bounces. Fullest over each cheek, zero at waistband and seams.
+            let p = fit.positions[i]
+            let rear = ease(-0.012,-0.048,p.z)
+            let seatH = ease(585,622,h)*(1-ease(668,705,h))
+            let cheek = ease(0.012,0.036,abs(p.x))*(1-ease(0.072,0.098,abs(p.x)))
+            let gw = rear*seatH*cheek
+            if gw > 0.02 {
+                gluteWeights.append((i, gw, p.x >= 0 ? 1 : -1))
+            }
         }
         // Keep the overlap above the cuff inside the trouser even when
         // opposing ankles get closer than a single trouser width.
@@ -286,8 +309,11 @@ final class DenimPose {
             }
             let a=at(start,low), b=at(end-1,high)
             let mid=(a+b)*0.5
-            let point=m-inward*(0.021*(1-inner)*ease(0.6,2.3,leg.bend))
-            let control=point+(point-mid)*(0.70*(1-inner))+inward*(inner*0.013)
+            let point=m-inward*(0.023*(1-inner)*ease(0.6,2.3,leg.bend))
+            // Keep realistic thick denim bunching behind deeply bent knees instead of
+            // collapsing flat to 0.10x during deep squats and floor moves.
+            let backCushion: Float = 0.013 + 0.0045*ease(1.65,2.55,leg.bend)
+            let control=point+(point-mid)*(0.72*(1-inner))+inward*(inner*backCushion)
             for k in (start+1)..<end {
                 let id=leg.rows[k][j]
                 let t=(Float(heights[k])-low)/(high-low)
@@ -490,10 +516,74 @@ final class DenimPose {
         // Bias towards shared flexion. A high kick must leave room for
         // the inside panel of the supporting leg to pass underneath.
         let coupled=min(left,right)
+        let squatBoost = 1 + 0.22*ease(0.55,1.25,coupled)
         for (i,delta) in support {
             let flex=right+(left-right)*delta.w
-            let weight=(0.70*coupled+0.30*flex)*amount
+            let weight=(0.70*coupled+0.30*flex)*squatBoost*amount
             positions[i]+=(frame*SIMD4(delta.xyz,0)).xyz*weight
+        }
+    }
+
+    /// Subtle damped elastic inertia follow-through on the denim seat during hip shakes,
+    /// squats and jump landings, computed in pelvis-local axes and clamped to prevent clipping.
+    private func updateGluteSpring(_ pelvis: simd_float4x4, time: Double?) -> Float {
+        let pos = pelvis.columns.3.xyz
+        let right = unit(pelvis.columns.0.xyz)
+        let up = unit(pelvis.columns.1.xyz)
+        let fwd = unit(pelvis.columns.2.xyz)
+        let now = time ?? ProcessInfo.processInfo.systemUptime
+        let dt: Float
+        if let prevT = lastBounceTime {
+            let raw = now - prevT
+            if raw < 0 || raw > 0.25 {
+                gluteOffset = .zero; gluteVelocity = .zero
+                lastPelvisPos = pos; lastPelvisRight = right; lastPelvisFwd = fwd; lastPelvisVel = .zero
+                lastBounceTime = now
+                return 0
+            }
+            dt = Float(max(1.0/120.0, min(0.05, raw)))
+        } else {
+            lastPelvisPos = pos; lastPelvisRight = right; lastPelvisFwd = fwd; lastPelvisVel = .zero
+            lastBounceTime = now
+            return 0
+        }
+        lastBounceTime = now
+        let vel = (pos - (lastPelvisPos ?? pos)) / dt
+        let accelWorld = (vel - lastPelvisVel) / dt
+        let yawRate = simd_dot(fwd - (lastPelvisFwd ?? fwd), right) / dt
+        let rollRate = simd_dot(right - (lastPelvisRight ?? right), up) / dt
+        lastPelvisPos = pos; lastPelvisRight = right; lastPelvisFwd = fwd; lastPelvisVel = vel
+        // Project acceleration into pelvis-local space (x: lateral hip shake, y: vertical squat/jump bounce, z: fore-aft whip).
+        let localAcc = Point(
+            -simd_dot(accelWorld, right) * 0.0018 - yawRate * 0.0045 - rollRate * 0.0030,
+            -simd_dot(accelWorld, up) * 0.0020,
+            -simd_dot(accelWorld, fwd) * 0.0014
+        )
+        let clampedForce = simd_clamp(localAcc, Point(repeating: -0.25), Point(repeating: 0.25))
+        let stiffness: Float = 135.0, damping: Float = 13.5
+        let subSteps = 2
+        let h = dt / Float(subSteps)
+        for _ in 0..<subSteps {
+            let force = clampedForce - gluteOffset * stiffness - gluteVelocity * damping
+            gluteVelocity += force * h
+            gluteOffset += gluteVelocity * h
+        }
+        let maxDisp: Float = 0.0042
+        let mag = simd_length(gluteOffset)
+        if mag > maxDisp { gluteOffset *= maxDisp / mag }
+        return simd_length(gluteOffset)
+    }
+
+    private func applyGluteBounce(_ pelvis: simd_float4x4, amount: Float) {
+        guard amount > 0, simd_length_squared(gluteOffset) > 1e-10 else { return }
+        let right = unit(pelvis.columns.0.xyz)
+        let up = unit(pelvis.columns.1.xyz)
+        let fwd = unit(pelvis.columns.2.xyz)
+        for (i, w, side) in gluteWeights {
+            let dx = gluteOffset.x
+            let dy = gluteOffset.y + gluteOffset.x * side * 0.22
+            let dz = gluteOffset.z - abs(gluteOffset.x) * 0.12
+            positions[i] += (right * dx + up * dy + fwd * dz) * (w * amount)
         }
     }
 
@@ -501,13 +591,14 @@ final class DenimPose {
     // of the fly. Give that centre fold room below the waistband.
     private func lap(_ up:Point, amount:Float) {
         guard amount>0 else {return}
-        for leg in legs {
+        for (legIndex, leg) in legs.enumerated() {
             for k in heights.indices where heights[k]>430 && heights[k]<722 {
                 let h=Float(heights[k]), row=leg.rows[k]
                 let front=ease(430,565,h)*ease(0,84,722-h)
                 let centre=ease(470,610,h)*ease(0,56,722-h)
                 for j in 0..<(h>615 ? 33:64) {
                     let id=row[j]
+                    if legIndex == 1 && weld[id] != id { continue }
                     let x=abs(fit.positions[id].x)
                     let dip=1-ease(0,0.050,x)
                     let wrap=ease(0,18,18-abs(Float(j)-32))
@@ -752,11 +843,13 @@ final class DenimPose {
             spineTilt = max(acos(min(1, max(-1, simd_dot(up, spineUp)))),
                             acos(min(1, max(-1, simd_dot(front, spineFront)))))
         }
+        let gluteMotion = updateGluteSpring(transforms[hips], time: time)
         let blend=max(ease(0.35,0.52,max(legs[0].bend,legs[1].bend)),
                       ease(0.2,0.37,max(legs[0].lift,legs[1].lift)),
                       1-ease(0.20,0.222,simd_distance(legs[0].knee,legs[1].knee)),
                       1-ease(0.15,0.17,simd_distance(legs[0].ankle,legs[1].ankle)),
-                      ease(0.03,0.12,spineTilt))
+                      ease(0.03,0.12,spineTilt),
+                      ease(0.0002,0.0010,gluteMotion))
         let amount=blend*(1-seat)
         let active=amount>0
         original.isHidden=active;draw.isHidden = !active
@@ -801,6 +894,11 @@ final class DenimPose {
         let crouch = ease(0.65,1.85,min(legs[0].lift,legs[1].lift))*amount
         lap(up,amount:crouch*(1-ease(0.24,0.5,simd_distance(left,right))))
         easeSeam(action,time,transforms[hips],amount:amount)
+        let crotchFlex = max(spread, max(flex.x, flex.y)*amount)
+        if crotchFlex > 0.05 {
+            relax(crotchJoin, passes: 8, flex: SIMD2(repeating: min(1, crotchFlex * 1.15)))
+        }
+        applyGluteBounce(transforms[hips], amount: 1 - seat)
         tuckUnderVest(pelvis:transforms[hips],transforms:transforms,seat:seat,lift:hemLift)
         for i in positions.indices where i != weld[i] {positions[i]=positions[weld[i]]}
         for i in stride(from:0,to:triangles.count,by:3) {

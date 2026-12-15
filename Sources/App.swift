@@ -29,6 +29,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var perch: (window:Int, offset:CGFloat, until:Double, lostAt:Double?)?
     private var groundOrigin: NSPoint?
     private var userHidden = false, fullScreenHidden = false, inCall = false
+    private var callQuiet = CallQuietState()
     private var shownOnDesktop = true
     private var nextProbe = 0.0, nextPerchProbe = 0.0, nextFrontCheck = 0.0
     private var hoverSince: Double?
@@ -239,9 +240,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if bubbleSize != nil {placeBubble()}
         adaptFrameRate(now:now,petVisible:petVisible,previewing:previewing)
         if previous != view.player.action {
-            item.button?.toolTip=view.player.action.map { "汐见音羽 · "+$0.title } ?? "汐见音羽"
+            item.button?.toolTip = inCall ? "汐见音羽 · 通话勿扰" : (view.player.action.map { "汐见音羽 · "+$0.title } ?? "汐见音羽")
         }
-        if now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
+        if !inCall, now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
             autoSince=now
             if !wander(now) {
                 let alternatives=view.slots.filter{$0 != lastAction}
@@ -258,7 +259,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if mouse != lastMouse { lastMouse=mouse; mouseMovedAt=now }
         let moving = view.player.action != nil || previewing || speech.speaking || pendingLine != nil
             || trip != nil || perch != nil
-        let rate = library.frameRate.rate(visible:petVisible || previewing,moving:moving,following:now-mouseMovedAt < 0.6,
+        let rate = library.frameRate.rate(visible:petVisible || previewing,moving:moving,following:!inCall && now-mouseMovedAt < 0.6,
                                           saving:powerSaving,away:!session.available)
         guard rate != clockRate else { return }
         clockRate=rate
@@ -270,7 +271,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     /// `recent`: chosen from a menu or by a click, so it joins the recent list of the action library.
     private func play(_ action:PetAction, repeating:Bool=false, recent:Bool=false) {
-        guard view.animated, repeating || (!view.player.repeating && !view.player.isDancing) else{return}
+        guard !inCall, view.animated, repeating || (!view.player.repeating && !view.player.isDancing) else{return}
         if recent {library.noteRecent(action.rawValue)}
         if occasion == .click { clearTransient() }
         let now=ProcessInfo.processInfo.systemUptime
@@ -335,7 +336,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let active=view?.player.action
         let mode = view.player.isDancing ? "随机跳舞" : (view.player.repeating ? "固定播放" : "正在播放")
         menu.item(withTag:78)?.state=(view.player.repeating || view.player.isDancing) ? .off:.on
-        menu.item(withTag:77)?.title=focusStatus ?? active.map{mode+" · "+$0.title} ?? (activeProfile.name+" · 待机")
+        menu.item(withTag:77)?.title=inCall ? "通话中 · 保持待机" : (focusStatus ?? active.map{mode+" · "+$0.title} ?? (activeProfile.name+" · 待机"))
         menu.item(withTag:80)?.title=focusMenuTitle
         menu.item(withTag:81)?.title=userHidden ? "显示桌宠" : "隐藏桌宠"
         showShortcuts(in:menu)
@@ -344,7 +345,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             row.title="有新版本 \(waitingUpdate ?? "")…"
         }
         for row in menu.items where row.representedObject != nil {
-            row.isEnabled=view.animated
+            row.isEnabled=view.animated && !inCall
             row.state=(view.player.repeating && active?.rawValue == row.representedObject as? String) ? .on:.off
         }
     }
@@ -352,7 +353,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if let raw=sender.representedObject as? String,let a=PetAction(rawValue:raw){pin(a,recent:true)}
     }
     private func pin(_ action:PetAction, recent:Bool=false) {
-        guard view.animated else{return}
+        guard !inCall, view.animated else{return}
         play(action,repeating:true,recent:recent)
         savePin(action.rawValue)
     }
@@ -365,10 +366,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         savePin(nil)
         let now=ProcessInfo.processInfo.systemUptime
         view.player.returnToIdle(at:now);autoSince=now
-        item?.button?.toolTip="汐见音羽"
+        item?.button?.toolTip=inCall ? "汐见音羽 · 通话勿扰" : "汐见音羽"
     }
     @objc private func toggleDancing() {
-        guard view.animated else {return}
+        guard !inCall, view.animated else {return}
         if view.player.isDancing {
             resumeAutomatic()
             return
@@ -383,9 +384,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     func validateMenuItem(_ item:NSMenuItem)->Bool {
         if item.action == #selector(toggleDancing) {
             item.title=view.player.isDancing ? "停止跳舞" : "随机跳舞"
-            return view.animated
+            return view.animated && !inCall
         }
-        if item.action == #selector(choose(_:)) {return view.animated}
+        if item.action == #selector(choose(_:)) {return view.animated && !inCall}
         return true
     }
     private func apply(_ p:Profile)throws {
@@ -396,7 +397,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if occasion == .click { clearTransient() }
         view.show(model,profile:p);view.dress(p.outfit,items:library.wardrobe(p.id))
         library.save(p);library.select(p.id)
-        if let key=p.pinnedAction,let action=PetAction(rawValue:key),view.animated {
+        if !inCall, let key=p.pinnedAction,let action=PetAction(rawValue:key),view.animated {
             play(action,repeating:true)
         } else {
             let now=ProcessInfo.processInfo.systemUptime
@@ -479,7 +480,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if available {
             activity.reset(now:ProcessInfo.processInfo.systemUptime)
             awayDuration = leftDesktop.map { max(0,Date().timeIntervalSince($0)) }; leftDesktop = nil
-            if !shownTasks.isEmpty {
+            if !shownTasks.isEmpty && !inCall {
                 presentReminders(shownTasks)
                 renderBubble()
             }
@@ -522,6 +523,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     private func desktopTap(_ part: BodyPart = .body) {
         guard shownOnDesktop else {return}
+        if inCall {
+            if !shownTasks.isEmpty || !hourlyMessage.isEmpty { closeBubble() }
+            return
+        }
         let acknowledging = !shownTasks.isEmpty || (occasion == nil && !hourlyMessage.isEmpty)
         if acknowledging {
             closeBubble()
@@ -550,6 +555,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         }
     }
     private func showLine(_ line: DialogueLine, occasion kind: CompanionOccasion, delay: Double = 0) {
+        guard !inCall else { return }
         occasion = kind
         let source: PetSpeech.Source = kind == .click ? .click : (kind == .chat ? .chat : .welcome)
         pendingLine = (line,source,ProcessInfo.processInfo.systemUptime+delay)
@@ -607,6 +613,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         armBubbleTimer(seconds:8)
     }
     private func showBubble(_ tasks:[PetTask],_ message:String){
+        guard !inCall else { return }
         if occasion != nil { clearTransient() }
         let fresh = tasks.filter { t in !shownTasks.contains(where:{$0.id == t.id}) }
         shownTasks.append(contentsOf:fresh)
@@ -625,7 +632,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         renderBubble()
     }
     private func renderBubble(){
-        guard !shownTasks.isEmpty || !hourlyMessage.isEmpty else {closeBubble();return}
+        guard !inCall, !shownTasks.isEmpty || !hourlyMessage.isEmpty else {closeBubble();return}
         if bubble==nil {
             let b=PetPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
             b.backgroundColor = .clear;b.isOpaque=false;b.hasShadow=false;b.hidesOnDeactivate=false
@@ -859,8 +866,43 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 self.probing = false
                 let full = full && self.library.hideInFullScreen
                 if full != self.fullScreenHidden { self.fullScreenHidden = full; self.refreshVisibility() }
-                self.inCall = call && self.library.quietInCalls
+                let active = self.callQuiet.update(detected:call,enabled:self.library.quietInCalls,now:ProcessInfo.processInfo.systemUptime)
+                self.setInCall(active)
             }
+        }
+    }
+    /// In a call or meeting, Misaka holds her calm standing idle pose without messages or actions.
+    private func setInCall(_ active: Bool) {
+        guard active != inCall else { return }
+        inCall = active
+        view.quietInCall = active
+        let now = ProcessInfo.processInfo.systemUptime
+        if active {
+            endTrip()
+            if perch != nil {
+                perch = nil
+                view.player.character.chairHidden = false
+                if let screen = petScreen?.visibleFrame {
+                    let f = panel.frame
+                    var ground = groundOrigin ?? NSPoint(x:f.minX,y:screen.minY+6)
+                    if !screen.contains(NSPoint(x:ground.x+f.width/2,y:ground.y+1)) { ground = NSPoint(x:f.minX,y:screen.minY+6) }
+                    ground.x = min(screen.maxX-f.width,max(screen.minX,ground.x))
+                    panel.setFrameOrigin(ground)
+                    groundOrigin = ground
+                }
+            }
+            carried = false
+            hoverSince = nil
+            view.hovering = false
+            closeBubble()
+            view.mouthOpening = 0
+            view.conversationMood = nil
+            view.player.returnToIdle(at:now)
+            item?.button?.toolTip = "汐见音羽 · 通话勿扰"
+        } else {
+            autoSince = now
+            restorePlayback(now)
+            item?.button?.toolTip = view.player.action.map { "汐见音羽 · "+$0.title } ?? "汐见音羽"
         }
     }
 
@@ -872,7 +914,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let mouse = NSEvent.mouseLocation
         let over = panel.frame.contains(mouse) && view.hitsCharacter(screenPoint:mouse)
         if panel.ignoresMouseEvents == over { panel.ignoresMouseEvents = !over }
-        if over && NSEvent.pressedMouseButtons == 0 && view.player.action == nil {
+        if !inCall && over && NSEvent.pressedMouseButtons == 0 && view.player.action == nil {
             if hoverSince == nil { hoverSince = now }
         } else { hoverSince = nil }
         let hovering = hoverSince.map { now-$0 > 0.6 } ?? false
@@ -881,7 +923,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private static let touchActions: [BodyPart:String] = [.head:"Bashful",.hand:"Waving",.feet:"Pouting"]
     /// A tap on the head, a hand or the feet gets its own action and line.
     private func touch(_ part: BodyPart) -> Bool {
-        guard library.touchReactions, view.animated, !view.player.repeating, !view.player.isDancing, perch == nil else { return false }
+        guard !inCall, library.touchReactions, view.animated, !view.player.repeating, !view.player.isDancing, perch == nil else { return false }
         let response = clickRhythm.tap(at:ProcessInfo.processInfo.systemUptime)
         guard response != .quiet else { return true }
         if occasion != nil { clearTransient() }
@@ -901,7 +943,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             view.player.returnToIdle(at:ProcessInfo.processInfo.systemUptime)
         }
         hoverSince = nil
-        guard shownOnDesktop, library.touchReactions, view.animated, !view.player.repeating, !view.player.isDancing,
+        guard !inCall, shownOnDesktop, library.touchReactions, view.animated, !view.player.repeating, !view.player.isDancing,
               let cheer = PetAction(rawValue:"Cheering") else { return }
         carried = true
         play(cheer,repeating:true)
@@ -911,6 +953,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         view.player.character.chairHidden = false
         guard carried else { return }
         carried = false
+        guard !inCall else { return }
         view.player.returnToIdle(at:ProcessInfo.processInfo.systemUptime)
         if shaken {
             play(.annoyed)
@@ -1048,7 +1091,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     /// Back to the pinned action of the profile, or to automatic play.
     private func restorePlayback(_ now: Double) {
-        guard perch == nil else { return }
+        guard !inCall, perch == nil else { return }
+        if focus.phase == .focus {
+            if view.animated { play(.sit,repeating:true) }
+            return
+        }
         if let key = activeProfile.pinnedAction, let action = PetAction(rawValue:key), view.animated {
             view.player.returnToIdle(at:now)
             play(action,repeating:true)
@@ -1063,7 +1110,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     /// A one-off bubble: dropped to-dos, calendar events and `otoha://say`. It uses the
     /// speech cloud of companion lines; pending to-dos keep the reminder card and add the text to it.
     private func announce(_ text: String, action: PetAction?, seconds: Double) {
-        guard shownOnDesktop else { return }
+        guard shownOnDesktop, !inCall else { return }
         if occasion != nil { clearTransient() }
         speech.cancel { $0 == .hourly }
         hourlyMessage = text

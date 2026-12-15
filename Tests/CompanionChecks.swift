@@ -362,6 +362,15 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     try check(focus.update(now:1500,restMinutes:5) == .focusEnded && focus.phase == .rest,"专注结束进入休息")
     try check(focus.update(now:1500+300,restMinutes:5) == .restEnded && focus.phase == nil,"休息结束")
 
+    var callQuiet = CallQuietState()
+    try check(!callQuiet.active && !callQuiet.update(detected:false,enabled:true,now:0),"无通话时不进入勿扰")
+    try check(callQuiet.update(detected:true,enabled:true,now:1) && callQuiet.active,"检测到会议或语音立即进入勿扰")
+    try check(callQuiet.update(detected:false,enabled:true,now:2) && callQuiet.update(detected:false,enabled:true,now:4.5),"音频设备短暂切换时保持勿扰")
+    try check(callQuiet.update(detected:true,enabled:true,now:4.8) && callQuiet.update(detected:false,enabled:true,now:5.0)
+              && !callQuiet.update(detected:false,enabled:true,now:8.1) && !callQuiet.active,"通话结束宽限期后退出勿扰")
+    try check(callQuiet.update(detected:true,enabled:true,now:10) && !callQuiet.update(detected:true,enabled:false,now:10.5)
+              && !callQuiet.active,"关闭勿扰开关立即退出通话勿扰")
+
     func command(_ text: String) -> PetCommand? { URL(string:text).flatMap(PetCommand.parse) }
     try check(command("otoha://action/Run") == .action(.run) && command("otoha://action/auto") == .auto,"动作指令")
     try check(command("misakapet://action/Run") == .action(.run),"改名前的链接继续可用")

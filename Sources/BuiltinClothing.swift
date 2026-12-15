@@ -475,7 +475,7 @@ enum BuiltinClothing {
         float run = _surface.diffuseTexcoord.x * 170.0;
         float strand = smoothstep(0.03,0.22,abs(fract(run)-0.5));
         float filtered = mix(strand,0.75,smoothstep(0.14,0.55,fwidth(run)));
-        _surface.diffuse.rgb *= 0.79 + 0.19*filtered;
+        _surface.diffuse.rgb *= 0.91 + 0.08*filtered;
         """ : ""
         return """
         #pragma body

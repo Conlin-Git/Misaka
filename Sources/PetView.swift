@@ -16,6 +16,8 @@ final class PetView: NSView {
     var conversationMood: FaceMood?
     /// The cursor has rested on the character for a moment.
     var hovering = false
+    /// In a call or meeting: hold a calm standing pose facing straight ahead.
+    var quietInCall = false
     /// Body turn around the vertical axis, eased toward this target every frame.
     var heading: Float = 0
     private var shownHeading: Float = 0
@@ -228,7 +230,8 @@ final class PetView: NSView {
                     self.player.wardrobePose=WardrobePose(self.player.character,denim:jeans,
                         tee:dressed.contains { $0.item == BuiltinClothing.tee })
                     let includeSkirt = !jeans
-                    if self.skirtActive != includeSkirt { self.buildSprings(includeSkirt:includeSkirt) }
+                    self.springs?.restorePose()
+                    self.buildSprings(includeSkirt:includeSkirt,garments:dressed.map(\.fit))
                 }
                 self.dressedKey=key
                 self.garmentStatus=Dictionary(dressed.filter { userIDs.contains($0.item) }.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
@@ -311,7 +314,7 @@ final class PetView: NSView {
             springs=SpringRig(bones:skin.bones,inverseBinds:inverses,surfaces:surfaces,garments:garments) {i in rest.indices.contains(i) ? rest[i]:nil}
         } else {
             let secondaryStart = player.character.bones.count+1
-            springs=SpringRig(bones:skin.bones,inverseBinds:inverses,surfaces:surfaces,includeSkirt:includeSkirt) {[weak self] i in
+            springs=SpringRig(bones:skin.bones,inverseBinds:inverses,surfaces:surfaces,garments:garments,includeSkirt:includeSkirt) {[weak self] i in
                 if i >= secondaryStart { return simd_quatf(real:1,imag:.zero) }
                 guard let pose=self?.player.pose,pose.indices.contains(i) else {return nil}
                 return pose[i].rotation
@@ -451,7 +454,7 @@ final class PetView: NSView {
         var target = SIMD2<Float>.zero
         // An action brings the head back to the clip's own gaze; idle follows the pointer.
         var smoothing: Float = 0.09
-        if player.action == nil {
+        if player.action == nil && !quietInCall {
             guard let window else { return }
             let eye = cameraNode.simdConvertPosition(character.gazeOrigin, from: character.head)
             let pointsPerUnit = Float(bounds.height) / (2 * Float(cameraNode.camera!.orthographicScale))

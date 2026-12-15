@@ -183,3 +183,34 @@ enum PetPerch {
         return CGPoint(x:min(high,max(low,currentX)),y:y)
     }
 }
+
+/// Tracks whether a call or meeting is active. Enters immediately once a camera or microphone
+/// starts, and waits a brief moment after it stops so switching audio devices does not break stillness.
+struct CallQuietState {
+    static let releaseDelay = 3.0
+    private(set) var active = false
+    private var quietSince: Double?
+
+    mutating func update(detected: Bool, enabled: Bool, now: Double) -> Bool {
+        guard enabled else {
+            active = false
+            quietSince = nil
+            return false
+        }
+        if detected {
+            active = true
+            quietSince = nil
+            return true
+        }
+        guard active else { return false }
+        if let since = quietSince {
+            if now - since >= Self.releaseDelay {
+                active = false
+                quietSince = nil
+            }
+        } else {
+            quietSince = now
+        }
+        return active
+    }
+}

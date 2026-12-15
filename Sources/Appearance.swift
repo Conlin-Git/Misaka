@@ -30,7 +30,13 @@ enum SecondaryBinding {
         ("HairSide_L","Head",SIMD3(0.059,1.096,-0.022)),
         ("HairSide_R","Head",SIMD3(-0.059,1.096,-0.022)),
         ("HairBack","Head",SIMD3(0,1.096,-0.072)),
-        ("ShirtHem","Spine",SIMD3(0,0.799,-0.011))
+        ("ShirtHem","Spine",SIMD3(0,0.799,-0.011)),
+        ("TeeHem_F","Spine1",SIMD3(0,0.862,0.056)),
+        ("TeeHem_B","Spine1",SIMD3(0,0.865,-0.056)),
+        ("TeeHem_L","Spine1",SIMD3(0.076,0.862,-0.002)),
+        ("TeeHem_R","Spine1",SIMD3(-0.076,0.862,-0.002)),
+        ("TeeSleeve_L","LeftArm",SIMD3(0.101,0.900,-0.018)),
+        ("TeeSleeve_R","RightArm",SIMD3(-0.101,0.900,-0.018))
     ]
 
     static func paint(_ mask: Data, vertices: Data, weights: inout Data, indices: inout Data,

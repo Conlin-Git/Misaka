@@ -65,15 +65,68 @@ enum CallProbe {
     static func active() -> Bool { cameraRunning() || microphoneRunning() }
 
     private static func microphoneRunning() -> Bool {
-        var device = AudioDeviceID(0)
+        if #available(macOS 14.2, *), let running = processInputRunning() { return running }
+        return inputDeviceRunning()
+    }
+
+    /// True when any process on the system is actively capturing audio input (the same signal as the
+    /// macOS orange microphone indicator), independent of which input device it chose.
+    @available(macOS 14.2, *)
+    private static func processInputRunning() -> Bool? {
+        var address = AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyProcessObjectList,
+                                                 mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size) == noErr,
+              size > 0 else { return nil }
+        var processes = [AudioObjectID](repeating:0,count:Int(size)/MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&processes) == noErr else { return nil }
+        address.mSelector = kAudioProcessPropertyIsRunningInput
+        return processes.contains { process in
+            var running = UInt32(0)
+            var got = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(process,&address,0,nil,&got,&running) == noErr && running != 0
+        }
+    }
+
+    /// Fallback for macOS 13: checks all dedicated input devices (plus the default input device).
+    private static func inputDeviceRunning() -> Bool {
+        var defaultDevice = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var address = AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyDefaultInputDevice,
                                                  mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&device) == noErr,
-              device != 0 else { return false }
+        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&defaultDevice)
+
+        address.mSelector = kAudioHardwarePropertyDevices
+        size = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size) == noErr,
+              size > 0 else {
+            return defaultDevice != 0 && deviceRunning(defaultDevice)
+        }
+        var devices = [AudioDeviceID](repeating:0,count:Int(size)/MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&devices) == noErr else {
+            return defaultDevice != 0 && deviceRunning(defaultDevice)
+        }
+        return devices.contains { device in
+            guard hasStreams(device,scope:kAudioDevicePropertyScopeInput) else { return false }
+            // Combined input+output devices report running during playback; only check non-default
+            // devices when they are input-only so music on a USB headset does not look like a call.
+            guard device == defaultDevice || !hasStreams(device,scope:kAudioDevicePropertyScopeOutput) else { return false }
+            return deviceRunning(device)
+        }
+    }
+
+    private static func hasStreams(_ device: AudioDeviceID, scope: AudioObjectPropertyScope) -> Bool {
+        var address = AudioObjectPropertyAddress(mSelector:kAudioDevicePropertyStreams,
+                                                 mScope:scope,mElement:kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        return AudioObjectGetPropertyDataSize(device,&address,0,nil,&size) == noErr && size > 0
+    }
+
+    private static func deviceRunning(_ device: AudioDeviceID) -> Bool {
         var running = UInt32(0)
-        size = UInt32(MemoryLayout<UInt32>.size)
-        address.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(mSelector:kAudioDevicePropertyDeviceIsRunningSomewhere,
+                                                 mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
         return AudioObjectGetPropertyData(device,&address,0,nil,&size,&running) == noErr && running != 0
     }
 

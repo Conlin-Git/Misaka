@@ -170,7 +170,7 @@ def jeans():
         previous = None
         for h in heights:
             centre, width, depth, radius = (np.interp(h,shape[:,0],col) for col in shape.T[1:])
-            merge = smooth(h,552,615)
+            merge = smooth(h,540,615)
             knee = smooth(h,345,448)
             points = []
             for sn, cs, u in ellipse(64):
@@ -179,9 +179,9 @@ def jeans():
                 # Close the inseam on the sagittal plane. The two panels share
                 # positions and weights on the complete rise, from fly to back.
                 x = mix(centre+width*sn, (centre+width)*max(sn,0),merge)
-                ripple = np.exp(-((h-385)/39)**2)*np.sin(h*.17+sn*2.5+side)*1.1
-                ripple += np.exp(-((h-641)/39)**2)*np.sin(h*.26+sn*4)*1.25
-                ripple += .6*np.sin(sn*9+cs*5+h*.019)*smooth(530-h,0,180)
+                ripple = np.exp(-((h-385)/39)**2)*np.sin(h*.17+sn*2.5+side)*1.0
+                ripple += np.exp(-((h-641)/39)**2)*np.sin(h*.24+sn*4)*.75
+                ripple += .55*np.sin(sn*9+cs*5+h*.019)*smooth(530-h,0,180)
                 if h in (116,125):
                     ripple += .8
                 x += sn*ripple*(1-merge)
@@ -203,8 +203,8 @@ def jeans():
                         cut = mix(seat,end,t*t*(3-2*t))
                         cut += 69*t*(1-t)*((1-t)*np.array([0,1,0])-t*slope)
                     x,y,z = cut*[side,1,1]
-                hip = smooth(y,586,711)
-                same = mix(1, .5+.5*smooth(x,0,32),merge)
+                hip = smooth(y,578,715)
+                same = mix(1, .5+.5*smooth(x,0,38),merge)
                 weights = {leg+'Leg':1-knee,leg+'UpLeg':knee*(1-hip)*same,
                            opposite+'UpLeg':knee*(1-hip)*(1-same),'Hips':hip*knee}
                 panel = (512 if side>0 else 0)+.5+511*u
@@ -263,61 +263,75 @@ def tee():
                 z += .35*np.exp(-.35*d)-3.1*np.exp(-d)
             ring.append(((x,h,z),weights,(angle/(2*np.pi)+.5,(h-766)/128+.5)))
         previous = mesh.row(ring,finish,previous)
-    # A turned hem with two narrow rows of topstitching, soft folds above
-    # the side seams, and a shallow rib neckline dropping slightly in front.
+    # Boxy relaxed cropped tee matching the 4-view cotton reference:
+    # straight-falling hem with twin-needle topstitching, soft natural drape,
+    # and a distinct 1x1 ribbed crewneck collar.
     previous = None
     rows = {}
     for h,rx,rz,centre in [
-            (793,72,52,-2),(792,74,54,-2),(793,75,55,-2),(798,74.8,54.7,-2),
-            (799,74.4,54.4,-2),(800,74.7,54.6,-2),(801,74.2,54.2,-2),(803,74,54,-2),
-            (811,73,54,-1),(823,72,54,0),(835,72,55,1),(848,73,56,2),
-            (856,74,57,3),(864,75,57,3),(873,76,58,3),(882,77,58,3),(895,78,56,1),
-            (911,79,53,-4),(922,80,49,-8),(932,80,45,-12),(939,77,41,-14),(947,65,37,-15),
-            (950,55,34,-15),(952,51,33,-15),(953,50,32,-15),(954,49,33,-15),
-            (955,48,33,-15),(957,45,32,-15),(960,42,30,-15),(961,41,29,-15),(960,40,28,-15)]:
+            (796,76.5,56.0,-0.5),(790,79.5,58.8,-0.5),(791,80.5,59.6,-0.5),(798,80.3,59.4,-0.5),
+            (799,79.9,59.1,-0.4),(800,80.2,59.3,-0.4),(801,79.8,59.0,-0.4),(804,79.8,59.2,-0.3),
+            (812,79.4,59.0,0.0),(824,78.8,58.8,0.6),(836,78.4,58.8,1.2),(848,78.2,58.9,1.8),
+            (858,78.2,59.0,2.2),(866,78.4,59.0,2.4),(875,78.6,58.5,2.0),(884,79.0,57.5,1.0),(896,79.5,55.2,-1.0),
+            (911,80.0,52.0,-5.0),(922,80.5,48.0,-9.0),(932,79.5,44.0,-12.5),(939,76.0,40.5,-14.0),(947,64.5,36.5,-15.0),
+            (950,55.0,33.8,-15.0),(951,51.5,32.8,-15.0),(952,51.2,32.6,-15.0),(953,51.6,33.4,-15.0),
+            (955,50.4,33.6,-15.0),(958,47.4,32.6,-15.0),(961,44.0,30.8,-15.0),(962,42.2,29.4,-15.0),(960,40.6,28.0,-15.0)]:
         ring = []
         for sn,cs,u in ellipse(96):
             angle = 2*np.pi*u
             shoulder = smooth(h,893,950)*smooth(abs(sn)*rx,31,82)
             arm = 'Left' if sn>0 else 'Right'
-            chest = smooth(h,811,890)
-            waist = 1-smooth(h,766,831)
-            flutter = .43*(1-smooth(h,792,822))
-            fold = (.8*np.sin(9*angle+.018*h)+.52*np.cos(15*angle-.021*h))*(1-smooth(h,807,875))
-            fold += 2.7*np.sin(.18*h+abs(sn)*12+sn)*np.exp(-((h-868)/27)**2)*abs(sn)**3
-            fold += 1.55*np.cos(14*angle+h*.041)*np.exp(-((h-830)/44)**2)*abs(sn)
-            # Inset side seams with subtle welts.
-            fold += (1-smooth(h,864,900))*(.55*np.exp(-((abs(cs)-.055)/.042)**2)-.85*np.exp(-(cs/.035)**2))
+            chest = smooth(h,815,890)
+            # Soft, broad organic cotton drape waves near the boxy hem.
+            fold = (.65*np.sin(5*angle+.012*h+.4)+.40*np.cos(8*angle-.015*h))*(1-smooth(h,804,872))
+            fold += 1.35*np.sin(.14*h+abs(sn)*8+sn)*np.exp(-((h-868)/28)**2)*abs(sn)**3
+            fold += .85*np.cos(10*angle+h*.032)*np.exp(-((h-824)/42)**2)*abs(sn)
+            # Subtle side seam welt.
+            fold += (1-smooth(h,864,900))*(.42*np.exp(-((abs(cs)-.055)/.042)**2)-.68*np.exp(-(cs/.035)**2))
             x = (rx+fold)*sn
-            y = h-20*max(cs,0)**2*smooth(h,909,957)
-            y += (3*cs+1.0*np.sin(angle*3)+1.0*np.cos(4*angle))*(1-smooth(h,801,842))
+            y = h-(24*max(cs,0)**1.85+4*max(-cs,0)**2)*smooth(h,908,958)
+            y += (1.2*cs+0.55*np.sin(angle*3+.3)+0.45*np.cos(5*angle))*(1-smooth(h,798,840))
             z = centre+(rz+fold)*cs
             if h>=939:
                 weights = {'Spine2':1-shoulder*.71,arm+'Shoulder':shoulder*.43,arm+'Arm':shoulder*.28}
-            elif h>=850:
+            elif h>=862:
                 weights = {'Spine2':chest-shoulder*.70,'Spine1':1-chest,
                            arm+'Shoulder':shoulder*.36,arm+'Arm':shoulder*.34}
             else:
-                weights = {'Spine':waist-flutter,'ShirtHem':flutter,'Spine1':1-waist-chest,'Spine2':chest}
+                # 4 directional hem spring bones (front, back, left, right) blend seamlessly
+                # around the circumference so the boxy cropped hem sways naturally during actions.
+                hem = .66*(1-smooth(h,790,862))**1.35
+                body_w = 1-hem
+                weights = {'Spine1':body_w*(1-chest),'Spine2':body_w*chest}
+                if hem > 1e-4:
+                    if cs > 0: weights['TeeHem_F'] = hem*cs*cs
+                    elif cs < 0: weights['TeeHem_B'] = hem*cs*cs
+                    if sn > 0: weights['TeeHem_L'] = hem*sn*sn
+                    elif sn < 0: weights['TeeHem_R'] = hem*sn*sn
             ring.append(((x,y,z),weights,body_uv(u,h)))
-        finish = 'binding' if h>=954 or h<=803 else 'cotton'
-        previous = mesh.row(ring,'thread' if h in (799,801,953) else finish,previous)
+        finish = 'binding' if h>=953 or h<=804 else 'cotton'
+        previous = mesh.row(ring,'thread' if h in (799,801,952) else finish,previous)
         rows[h] = previous
     # Stitch the neck directly to the inner ring of the ribbing. The front
     # drops farther than the nape, including when the head looks down.
-    for h,rx,rz,drop,neck,head_weight in [(962,35,26,18,.18,0),(966,26,23,10,.48,0),
+    for h,rx,rz,drop,neck,head_weight in [(962,35.5,26.5,22,.18,0),(966,26,23,12,.48,0),
                                          (973,23,21,4,.8,0),(989,22,21,0,1,.36),(1012,24,24,0,1,1)]:
         weights = {'Spine2':1-neck,'Neck':neck-head_weight,'Head':head_weight}
         previous = mesh.row([((rx*s,h-drop*max(c,0)**2,-16+rz*c),weights,(u,0))
                              for s,c,u in ellipse(96)],'skin',previous)
     for side, arm in [(1,'Left'),(-1,'Right')]:
-        def section(t, radius, weights):
+        sleeve_bone = 'TeeSleeve_' + ('L' if side > 0 else 'R')
+        def section(t, radius):
             for s,c,u in ellipse(48):
-                ripple = 1.45*np.cos(7*u*2*np.pi+.033*t)*np.exp(-((t-44)/24)**2) if radius>=27 else 0
+                ripple = 1.05*np.cos(6*u*2*np.pi+.028*t)*np.exp(-((t-50)/26)**2) if radius>=27 else 0
                 r = radius+ripple
+                # Natural slight downward drape at the open cuff underside.
+                droop = -2.4*max(-s,0)*smooth(t,36,82)
                 x = side*(64+.83*t+.56*r*s)
-                y = 925-.56*t+.83*r*s
+                y = 925-.56*t+.83*r*s+droop
                 z = -21+.07*t+r*c
+                cuff = .54*smooth(t,36,80)*(.45+.55*max(0,-s))
+                weights = {arm+'Arm':1-cuff,sleeve_bone:cuff} if cuff > 1e-4 else {arm+'Arm':1}
                 yield (x,y,z), weights, sleeve_uv(u,t/110)
         previous = None
         # One continuous surface from inside the sleeve through the elbow.
@@ -335,7 +349,7 @@ def tee():
         # Cut out a six-row armhole. Trace its boundary in the same order
         # as the sleeve, starting at the front notch and going over the cap.
         mid = 24 if side>0 else 72
-        opening = [rows[h] for h in (873,882,895,911,922,932,939)]
+        opening = [rows[h] for h in (875,884,896,911,922,932,939)]
         def ix(row,col):
             return opening[row]+mid+side*col
         cut = {ix(row,col) for row in range(1,6) for col in range(-8,9)}
@@ -350,32 +364,32 @@ def tee():
                 [ix(i,-9) for i in range(3)])
         seam = []
         for (s,c,u), index in zip(ellipse(48),loop):
-            target = np.array([side*(65+6*s+4*s*s),910+36*s,-11+34*c-4*s])
+            target = np.array([side*(66+5*s+3*s*s),910+35*s,-11+34*c-3.5*s])
             point = mix(np.array(mesh.points[index]),target,.76)
             mesh.points[index] = point
             seam.append((point,mesh.weights[index],sleeve_uv(u,0)))
         seam.append((seam[0][0],seam[0][1],sleeve_uv(1,0)))
-        # Blender welds both UV charts along the armhole. Ease the sleeve
-        # crown over the shoulder, then take in the cloth just under the arm.
+        # Blender welds both UV charts along the armhole. Smooth natural shoulder slope,
+        # easing into a relaxed slightly flared short sleeve.
         previous = mesh.row(seam,'cotton')
-        for f,d,finish in [(.035,-.4,'armhole'),(.085,.45,'cotton'),(.16,.48,'cotton'),
+        for f,d,finish in [(.035,-.35,'armhole'),(.085,.32,'cotton'),(.16,.34,'cotton'),
                            (.34,0,'cotton'),(.61,0,'cotton'),(.84,0,'cotton'),(1,0,'cotton')]:
             ring = []
             for i,(s,c,u) in enumerate(ellipse(48)):
                 root,w,_ = seam[i]
-                end = np.array([side*(64+.83*40+.56*33*s),925-.56*40+.83*33*s,-18.2+33*c])
+                end = np.array([side*(64+.83*40+.56*33.2*s),925-.56*40+.83*33.2*s,-18.2+33.2*c])
                 p = mix(root,end,f)
-                extra = np.array([side*(2+3*max(s,0)),3.5*s,3*c])
+                extra = np.array([side*(1.2+1.2*max(s,0)),1.5*s,2.0*c])
                 p += 4*f*(1-f)*extra + d*np.array([side*.55,.82*s,c])
                 blend = smooth(f,0,1)
                 weights = {b:v*(1-blend) for b,v in w.items()}
                 weights[arm+'Arm'] = weights.get(arm+'Arm',0)+blend
-                ring.append((p,weights,sleeve_uv(u,f*.38)))
+                ring.append((p,weights,sleeve_uv(u,f*.36)))
             previous = mesh.row(ring,finish,previous,side>0)
-        for t,r in [(48,32.4),(55,32),(60,32),(64,32.2),(65,32),(66,32.4),(67,32.1),
-                    (68,32.6),(73,33),(74,32.4),(74,30),(71,30)]:
-            finish = 'thread' if t in (65,67) else 'binding' if t>=64 else 'cotton'
-            previous = mesh.row(list(section(t,r,{arm+'Arm':1})),finish,previous,side>0)
+        for t,r in [(48,33.8),(56,34.5),(64,35.2),(70,35.8),(71.0,35.7),(71.6,35.9),(72.2,35.8),
+                    (73.0,36.1),(79,36.4),(82,36.2),(82,33.6),(78,33.2)]:
+            finish = 'thread' if t in (71.0,72.2) else 'binding' if t>=70 else 'cotton'
+            previous = mesh.row(list(section(t,r)),finish,previous,side>0)
     mesh.save('tee',upper)
 
 

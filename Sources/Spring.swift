@@ -15,6 +15,8 @@ final class SpringRig {
         static func of(_ name: String) -> Settings {
             let n = name.lowercased()
             if n == "shirthem" { return Settings(stiffness:9,drag:0.55,gravity:0,maxAngle:7 * .pi/180) }
+            if n.hasPrefix("teehem_") { return Settings(stiffness:6.8,drag:0.46,gravity:0,maxAngle:11 * .pi/180) }
+            if n.hasPrefix("teesleeve_") { return Settings(stiffness:8.5,drag:0.50,gravity:0,maxAngle:9 * .pi/180) }
             if n == "hairback" || n.hasPrefix("hairside_") {
                 return Settings(stiffness:6,drag:0.52,gravity:0,maxAngle:16 * .pi/180)
             }
