@@ -140,7 +140,7 @@ struct WardrobeItem: Identifiable, Equatable {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
     }
     var isAccessory: Bool { spec.slot == .accessory }
-    var isBuiltin: Bool { id == BuiltinClothing.pleatedSkirt || BuiltinClothing.items.contains { $0.id == id } }
+    var isBuiltin: Bool { id == BuiltinClothing.pleatedSkirt || BuiltinClothing.items.contains { $0.id == id } || BuiltinAccessory(rawValue: id) != nil }
     var isGarment: Bool { !isAccessory && spec.mesh != nil }
     var paints: Bool { !isAccessory && !isGarment && (spec.overlay != nil || spec.mask != nil) }
     /// Everything that changes how the garment is fitted to the body.
@@ -219,8 +219,25 @@ enum WardrobeBones {
     }
 }
 
+/// A named outfit combination that can be switched in one click or auto-applied during music dancing.
+struct OutfitPreset: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+    var outfit: Outfit
+    var isBuiltin: Bool = false
+
+    static let originalDefaults: [OutfitPreset] = {
+        var casual = Outfit()
+        for item in BuiltinClothing.denimSet { casual.worn[item.spec.slot.rawValue] = item.id }
+        return [
+            OutfitPreset(id: "preset-school", name: "校服原版", outfit: Outfit(), isBuiltin: true),
+            OutfitPreset(id: "preset-casual", name: "休闲牛仔", outfit: casual, isBuiltin: true)
+        ]
+    }()
+}
+
 enum WardrobeImport {
-    case folder, overlay(WardrobeSlot), mask(WardrobeSlot), garment(WardrobeSlot), model
+    case folder, package, overlay(WardrobeSlot), mask(WardrobeSlot), garment(WardrobeSlot), model
 }
 
 extension Library {
@@ -240,7 +257,56 @@ extension Library {
             let created = (try? folder.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast
             return (created,WardrobeItem(id:folder.lastPathComponent,folder:folder,spec:spec))
         }
-        return (profile == "original" ? BuiltinClothing.items : []) + items.sorted { $0.0 < $1.0 }.map(\.1)
+        let builtins: [WardrobeItem] = profile == "original"
+            ? BuiltinClothing.items + CompanionMilestone.unlockedAccessories(for: companionStats, unlockAll: unlockAllAccessories).map { $0.makeWardrobeItem() }
+            : []
+        return builtins + items.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    /// Exports one custom wardrobe item folder as a single `.otoha-outfit` archive.
+    func exportOutfitPackage(_ item: WardrobeItem, to destination: URL) throws {
+        guard !item.isBuiltin else { throw PetError("内置服饰随应用提供，无需导出分享包。") }
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent("otoha-pkg-\(UUID().uuidString)")
+        try files.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: temp) }
+        let staging = temp.appendingPathComponent("outfit")
+        try files.copyItem(at: item.folder, to: staging)
+        // Exclude local fit caches from shared packages.
+        try? files.removeItem(at: staging.appendingPathComponent("fit-cache"))
+        if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        proc.arguments = ["-c", "-k", "--sequesterRsrc", "--keepParent", staging.path, destination.path]
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { throw PetError("打包 .otoha-outfit 失败") }
+    }
+
+    /// Imports a `.otoha-outfit` archive into `profile`'s wardrobe.
+    func importOutfitPackage(from source: URL, profile: String) throws -> WardrobeItem {
+        let files = FileManager.default
+        let temp = files.temporaryDirectory.appendingPathComponent("otoha-unpack-\(UUID().uuidString)")
+        try files.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: temp) }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+        proc.arguments = ["-x", "-k", source.path, temp.path]
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { throw PetError("无法解压 \(source.lastPathComponent)") }
+        // Locate item.json either at root or one folder deep.
+        let direct = temp.appendingPathComponent("item.json")
+        let itemFolder: URL
+        if files.fileExists(atPath: direct.path) {
+            itemFolder = temp
+        } else if let sub = (try? files.contentsOfDirectory(at: temp, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]))?
+            .first(where: { files.fileExists(atPath: $0.appendingPathComponent("item.json").path) }) {
+            itemFolder = sub
+        } else {
+            throw PetError("分享包里找不到 item.json")
+        }
+        return try importWardrobe(itemFolder, as: .folder, profile: profile)
     }
     /// Copies the source into the character's wardrobe and checks that every named file loads.
     func importWardrobe(_ source: URL, as kind: WardrobeImport, profile: String) throws -> WardrobeItem {
@@ -254,6 +320,8 @@ extension Library {
         let name = source.deletingPathExtension().lastPathComponent
         var spec: WardrobeItem.Spec
         switch kind {
+        case .package:
+            return try importOutfitPackage(from: source, profile: profile)
         case .folder:
             let data = try Data(contentsOf:source.appendingPathComponent("item.json"))
             do { spec = try JSONDecoder().decode(WardrobeItem.Spec.self,from:data) }

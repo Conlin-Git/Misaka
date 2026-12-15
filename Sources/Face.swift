@@ -73,7 +73,7 @@ struct FaceMotion {
     private var current: Expression
     init(initial: FaceMood = .neutral) { current=Expression(initial) }
     mutating func sample(_ mood: FaceMood, action: PetAction?, clipTime: Double?, at time: Double,
-                         blink: Double, opening: Double, speaking: Bool, music: MusicState? = nil) -> Expression {
+                         blink: Double, opening: Double, speaking: Bool, music: MusicState? = nil, snap: Bool = false) -> Expression {
         var target = Expression(mood)
         let activeMusic = (!speaking && music?.rhythmActive == true) ? music : nil
         if !speaking, let t=clipTime, let action {
@@ -178,7 +178,7 @@ struct FaceMotion {
         }
         let elapsed = time-(previous ?? time)
         previous = time
-        let f:Float = elapsed < 0 || elapsed > 0.5 ? 1 : Float(1-exp(-elapsed*14))
+        let f:Float = (snap || elapsed < 0 || elapsed > 0.5) ? 1 : Float(1-exp(-elapsed*14))
         current.eyes += (target.eyes-current.eyes)*f
         current.lips += (target.lips-current.lips)*f
         var pose=current
@@ -293,8 +293,8 @@ final class PaintedFace {
         }
     }
     func animate(_ mood: FaceMood, action: PetAction?, clipTime: Double?, at time: Double,
-                 blink: Double, opening: Double, speaking: Bool, music: MusicState? = nil) {
-        set(motion.sample(mood,action:action,clipTime:clipTime,at:time,blink:blink,opening:opening,speaking:speaking,music:music))
+                 blink: Double, opening: Double, speaking: Bool, music: MusicState? = nil, snap: Bool = false) {
+        set(motion.sample(mood,action:action,clipTime:clipTime,at:time,blink:blink,opening:opening,speaking:speaking,music:music,snap:snap))
     }
     func apply(_ mood: FaceMood, blink: Double, opening: Double) {
         var still = FaceMotion(initial:mood)
@@ -361,7 +361,7 @@ final class PaintedFace {
         col=mix(col,float3(1.0,0.96,0.91),gleam);
         opacity=max(opacity,gleam*0.96);
         opacity*=smoothstep(0.0,0.085,close+abs(brow)*0.3+blush*0.1);
-        opacity*=smoothstep(0.58,0.72,dot(_surface.normal,_surface.view));
+        opacity*=smoothstep(0.65,0.78,dot(_surface.normal,_surface.view));
         _surface.diffuse = float4(col*opacity,opacity);
         """
     private static let lips = """
@@ -387,7 +387,7 @@ final class PaintedFace {
         float3 col = mix(skin,ink,mask)+float3(0.05,0.09,0.08)*shine;
         float alpha = max(mask,1.0-smoothstep(0.62,1.0,length(float2((p.x-240.0)/56.0,(y-408.0)/13.5))));
         alpha*=smoothstep(0.0,0.16,abs(curve-6.0)+opening+abs(w-37.0));
-        alpha*=smoothstep(0.53,0.72,dot(_surface.normal,_surface.view));
+        alpha*=smoothstep(0.64,0.78,dot(_surface.normal,_surface.view));
         _surface.diffuse=float4(col*alpha,alpha);
         """
 }

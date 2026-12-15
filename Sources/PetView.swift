@@ -13,7 +13,18 @@ final class PetView: NSView {
     private var blink = Blink()
     private var flickEffect: FlickEffect?
     private let musicEffect = MusicEffect()
+    private let footShadow = FootShadow()
+    private var ambientLight: SCNLight?
+    private var keyLight: SCNLight?
+    private var keyLightNode: SCNNode?
     private var rimLight: SCNLight?
+    private var currentLighting = SceneLighting.resolve(mode: .auto)
+    private var lastLightingCheck: Double = -100
+    var lightingMode: LightingMode = .auto { didSet { refreshLighting(force: true) } }
+    var footShadowEnabled = true { didSet { updateFootShadow(); needsDisplay = true } }
+    var poseMode = false
+    var poseFrozen = false
+    var overrideMood: FaceMood?
     private var lastSpringBeatCount: Int = -1
     var musicEffectsEnabled = true
     var mouthOpening = 0.0
@@ -78,6 +89,35 @@ final class PetView: NSView {
     var outfitSettled:Bool {outfitKey != nil && dressedKey==outfitKey}
     private var outfitJob=0
     private var accessoryNodes:[SCNNode]=[]
+    private var tempHeadphonesNode: SCNNode?
+    private var wornAccessoryIDs = Set<String>()
+    /// Temporarily equips built-in headphones (e.g. while dancing to music) without modifying saved outfit.
+    var temporaryHeadphones = false {
+        didSet {
+            guard temporaryHeadphones != oldValue else { return }
+            syncTemporaryHeadphones()
+        }
+    }
+    private func syncTemporaryHeadphones() {
+        tempHeadphonesNode?.removeFromParentNode()
+        tempHeadphonesNode = nil
+        let hpID = BuiltinAccessory.musicHeadphones.rawValue
+        let conflicts = wornAccessoryIDs.contains { $0 == hpID || BuiltinAccessory.conflicts(hpID, $0) }
+        guard temporaryHeadphones, !conflicts,
+              let joint = bone("Head") else {
+            needsDisplay = true
+            return
+        }
+        let m = joint.simdWorldTransform
+        let s = max(0.000001, simd_length(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z)))
+        let holder = SCNNode()
+        holder.name = "temp-headphones"
+        holder.simdScale = SIMD3(repeating: 1.0 / s)
+        holder.addChildNode(BuiltinAccessory.musicHeadphones.makeNode())
+        joint.addChildNode(holder)
+        tempHeadphonesNode = holder
+        needsDisplay = true
+    }
     /// Painting runs one job at a time; a job that is no longer the latest is skipped.
     private static let painter=DispatchQueue(label:"otoha.outfit",qos:.userInitiated)
     private let latestPaint=OSAllocatedUnfairLock(initialState:0)
@@ -86,6 +126,8 @@ final class PetView: NSView {
         outfitKey=nil;dressedKey=nil;outfitJob+=1
         let job=outfitJob;latestPaint.withLock {$0=job}
         accessoryNodes.forEach {$0.removeFromParentNode()};accessoryNodes=[]
+        tempHeadphonesNode?.removeFromParentNode();tempHeadphonesNode=nil
+        wornAccessoryIDs.removeAll()
         removeDenim()
         garmentNodes.forEach {$0.removeFromParentNode()};garmentNodes=[]
     }
@@ -157,14 +199,90 @@ final class PetView: NSView {
 
     /// How each worn garment was fitted, by item id.
     private(set) var garmentStatus:[String:String]=[:]
+    private struct PreparedOutfit {
+        let painted: [String: OutfitTexture]
+        let dressed: [GarmentLibrary.Dressed]
+        let hidden: [Int: IndexSet]
+        let lining: Bool
+        let jeans: Bool
+        let uniformTop: Bool
+        let separated: GarmentFit?
+        let silhouette: PetSilhouette?
+        let userIDs: Set<String>
+    }
+    private static let preparedCache = OSAllocatedUnfairLock(initialState: [String: PreparedOutfit]())
+
+    private func applyPrepared(_ prep: PreparedOutfit, key: String, model: ImportedModel?) {
+        self.drawer.expectNewContent(for: 0.25)
+        self.removeDenim()
+        if let model {
+            let names=model.skinnedParts.map(\.name)
+            model.dress(prep.painted,hidden:Dictionary(uniqueKeysWithValues:prep.hidden.compactMap {k,v in names.indices.contains(k) ? (names[k],v):nil}))
+            self.springs?.restorePose()
+            self.buildSprings(garments:prep.dressed.map(\.fit))
+        } else {
+            self.player.character.dress(prep.painted["character"],hidden:prep.hidden[0] ?? [],hidesLining:prep.lining,
+                                        separated:prep.separated,silhouette:prep.silhouette)
+            self.player.character.usesSkirtSit = !prep.jeans
+            if let separated = prep.separated, prep.uniformTop, let node=self.player.character.bodyNode {
+                self.seatedRib=BuiltinClothing.seatedRib(separated,on:node)
+            }
+            self.player.wardrobePose=WardrobePose(self.player.character,denim:prep.jeans,
+                tee:prep.dressed.contains { $0.item == BuiltinClothing.tee })
+            let includeSkirt = !prep.jeans && !prep.dressed.contains { $0.item == BuiltinClothing.pleatedSkirt }
+            self.springs?.restorePose()
+            self.buildSprings(includeSkirt:includeSkirt,garments:prep.dressed.map(\.fit))
+        }
+        self.dressedKey=key
+        self.garmentStatus=Dictionary(prep.dressed.filter { prep.userIDs.contains($0.item) }.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
+        self.garmentNodes.forEach {$0.removeFromParentNode()};self.garmentNodes=[]
+        if let first=self.bodyParts.first,let parent=first.node.parent {
+            for garment in prep.dressed where !garment.fit.parts.isEmpty {
+                let node=garment.fit.makeNode(bones:first.skin.bones,inverses:first.skin.boneInverseBindTransforms ?? [],compact:prep.jeans) {part in
+                    garment.materials[ObjectIdentifier(part.material)] ?? part.material
+                }
+                if garment.item == BuiltinClothing.jeans {
+                    self.seatedDenim = BuiltinClothing.seatCorrection(for:node,coveredWaist:prep.uniformTop)
+                    self.denimMaterial = node.geometry?.materials.first { $0.name == "denim" && $0.shaderModifiers != nil }
+                    if let drape=DenimPose(node,fit:garment.fit,character:self.player.character,vest:prep.uniformTop ? prep.separated : nil) {
+                        self.denimPose=drape
+                        parent.addChildNode(drape.draw)
+                    }
+                    self.fitDenim()
+                } else if garment.item == BuiltinClothing.pleatedSkirt {
+                    if let drape = SkirtPose(node, fit: garment.fit, character: self.player.character) {
+                        self.skirtPose = drape
+                        parent.addChildNode(drape.draw)
+                        self.fitDenim()
+                    }
+                }
+                parent.addChildNode(node);self.garmentNodes.append(node)
+            }
+        }
+        self.needsDisplay=true
+        self.onDressed?()
+    }
+
     var onDressed:(()->Void)?
-    /// Puts on the outfit: accessories at once; painted layers and fitted garments after the work off the main thread.
+    /// Puts on the outfit: accessories at once; cached garment combinations apply synchronously with zero delay.
     func dress(_ outfit:Outfit?,items:[WardrobeItem]) {
         let worn=(outfit ?? Outfit()).resolve(items)
         accessoryNodes.forEach {$0.removeFromParentNode()};accessoryNodes=[]
+        tempHeadphonesNode?.removeFromParentNode();tempHeadphonesNode=nil
+        wornAccessoryIDs.removeAll()
         for item in worn.accessories {
-            guard let url=item.file(item.spec.model),let joint=bone(item.spec.bone ?? "Head"),
-                  let prototype=WardrobeModels.load(url) else {continue}
+            // Skip conflicting built-in accessories in the same mutually exclusive zone.
+            if wornAccessoryIDs.contains(where: { BuiltinAccessory.conflicts(item.id, $0) }) { continue }
+            guard let joint=bone(item.spec.bone ?? "Head") else {continue}
+            let child: SCNNode
+            if let builtin = BuiltinAccessory.from(modelKey: item.spec.model) {
+                child = builtin.makeNode()
+            } else if let url = item.file(item.spec.model), let prototype = WardrobeModels.load(url) {
+                child = prototype.clone()
+            } else {
+                continue
+            }
+            wornAccessoryIDs.insert(item.id)
             // Cancel the bone's own scale so offsets and size read in character metres.
             let m=joint.simdWorldTransform
             let s=max(0.000001,simd_length(SIMD3(m.columns.0.x,m.columns.0.y,m.columns.0.z)))
@@ -175,9 +293,10 @@ final class PetView: NSView {
             holder.simdEulerAngles=SIMD3(axis(r,0),axis(r,1),axis(r,2))*(.pi/180)
             let scale=item.spec.scale.flatMap {$0.isFinite && $0>0 ? $0:nil} ?? 1
             holder.simdScale=SIMD3(repeating:scale/s)
-            holder.addChildNode(prototype.clone())
+            holder.addChildNode(child)
             joint.addChildNode(holder);accessoryNodes.append(holder)
         }
+        syncTemporaryHeadphones()
         let surfaces=paintableSurfaces
         var groups:[String:[WardrobeItem]]=[:]
         if let first=surfaces.first {
@@ -195,9 +314,16 @@ final class PetView: NSView {
         outfitKey=key;dressedKey=nil;outfitJob+=1
         let job=outfitJob,model=imported,latest=latestPaint
         latest.withLock {$0=job}
+        if let cached = Self.preparedCache.withLock({ $0[key] }) {
+            applyPrepared(cached, key: key, model: model)
+            return
+        }
         let work=surfaces.compactMap {s in groups[s.part].map {(s.part,s.texture,$0)}}
         let body=garmentBody
-        let garments=worn.garments
+        var garments=worn.garments
+        if model == nil && !garments.contains(where: { $0.spec.slot == .bottom }) {
+            garments.append(BuiltinClothing.pleatedSkirtItem)
+        }
         Self.painter.async { [weak self] in
             guard self != nil,latest.withLock({$0})==job else {return}
             var painted:[String:OutfitTexture]=[:]
@@ -219,52 +345,18 @@ final class PetView: NSView {
                 for garment in dressed { bounds.addMesh(garment.fit,inverses:inverses) }
                 silhouette = bounds
             }
-            let userIDs = Set(garments.map(\.id))
+            let prep = PreparedOutfit(
+                painted: painted, dressed: dressed, hidden: hidden, lining: lining,
+                jeans: jeans, uniformTop: uniformTop, separated: separated,
+                silhouette: silhouette, userIDs: Set(garments.map(\.id))
+            )
+            Self.preparedCache.withLock { cache in
+                if cache.count >= 12 { cache.removeAll() }
+                cache[key] = prep
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.outfitJob==job,self.imported===model else {return}
-                self.drawer.expectNewContent()
-                self.removeDenim()
-                if let model {
-                    let names=model.skinnedParts.map(\.name)
-                    model.dress(painted,hidden:Dictionary(uniqueKeysWithValues:hidden.compactMap {k,v in names.indices.contains(k) ? (names[k],v):nil}))
-                    // Reset the old chains before reading rest rotations from a moving character.
-                    self.springs?.restorePose()
-                    self.buildSprings(garments:dressed.map(\.fit))
-                } else {
-                    self.player.character.dress(painted["character"],hidden:hidden[0] ?? [],hidesLining:lining,
-                                                separated:separated,silhouette:silhouette)
-                    self.player.character.usesSkirtSit = !jeans
-                    if let separated, uniformTop, let node=self.player.character.bodyNode {
-                        self.seatedRib=BuiltinClothing.seatedRib(separated,on:node)
-                    }
-                    self.player.wardrobePose=WardrobePose(self.player.character,denim:jeans,
-                        tee:dressed.contains { $0.item == BuiltinClothing.tee })
-                    let includeSkirt = !jeans
-                    self.springs?.restorePose()
-                    self.buildSprings(includeSkirt:includeSkirt,garments:dressed.map(\.fit))
-                }
-                self.dressedKey=key
-                self.garmentStatus=Dictionary(dressed.filter { userIDs.contains($0.item) }.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
-                self.garmentNodes.forEach {$0.removeFromParentNode()};self.garmentNodes=[]
-                if let first=self.bodyParts.first,let parent=first.node.parent {
-                    for garment in dressed where !garment.fit.parts.isEmpty {
-                        let node=garment.fit.makeNode(bones:first.skin.bones,inverses:first.skin.boneInverseBindTransforms ?? [],compact:jeans) {part in
-                            garment.materials[ObjectIdentifier(part.material)] ?? part.material
-                        }
-                        if garment.item == BuiltinClothing.jeans {
-                            self.seatedDenim = BuiltinClothing.seatCorrection(for:node,coveredWaist:uniformTop)
-                            self.denimMaterial = node.geometry?.materials.first { $0.name == "denim" && $0.shaderModifiers != nil }
-                            if let drape=DenimPose(node,fit:garment.fit,character:self.player.character,vest:uniformTop ? separated : nil) {
-                                self.denimPose=drape
-                                parent.addChildNode(drape.draw)
-                            }
-                            self.fitDenim()
-                        }
-                        parent.addChildNode(node);self.garmentNodes.append(node)
-                    }
-                }
-                self.needsDisplay=true
-                self.onDressed?()
+                self.applyPrepared(prep, key: key, model: model)
             }
         }
     }
@@ -273,12 +365,38 @@ final class PetView: NSView {
         guard let surface=surfaces.first(where:{$0.part==part}) ?? surfaces.first,let geometry=surface.geometry else {return nil}
         return OutfitPainter.template(geometry:geometry,base:surface.texture)
     }
+    func refreshLighting(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !force && now - lastLightingCheck < 30 { return }
+        lastLightingCheck = now
+        let resolved = SceneLighting.resolve(mode: lightingMode, isDarkAppearance: SceneLighting.currentAppearanceIsDark)
+        guard force || resolved != currentLighting else { return }
+        currentLighting = resolved
+        ambientLight?.color = resolved.ambientColor
+        ambientLight?.intensity = resolved.ambientIntensity
+        keyLight?.color = resolved.keyColor
+        keyLight?.intensity = resolved.keyIntensity
+        keyLightNode?.position = resolved.keyPosition
+        keyLightNode?.look(at: SCNVector3(0, 0.55, 0))
+        rimLight?.color = resolved.rimColor
+        rimLight?.intensity = resolved.rimIntensity
+        needsDisplay = true
+    }
+
+    private func updateFootShadow() {
+        let leftFoot = bone("LeftFoot")?.simdWorldPosition
+        let rightFoot = bone("RightFoot")?.simdWorldPosition
+        let seated = player.action?.rawValue == "SideSit"
+        footShadow.update(visible: footShadowEnabled, leftFoot: leftFoot, rightFoot: rightFoot, seated: seated)
+    }
+
     func tick(_ time:Double) {
         guard animated else{return}
         // Garments commit their own transactions partway through the frame. Holding the scene lock keeps
         // the renderer, which runs on its own queue, from drawing a body that is only half posed.
         SCNTransaction.lock()
         defer { SCNTransaction.unlock() }
+        refreshLighting()
         let step = Float(min(0.1,max(0,time-lastHeadingTime)))
         lastHeadingTime = time
         if shownHeading != heading {
@@ -286,46 +404,57 @@ final class PetView: NSView {
             shownHeading = abs(gap) < 0.002 ? heading : shownHeading+gap*(1-exp(-9*step))
             player.character.root.simdOrientation = simd_quatf(angle:shownHeading,axis:SIMD3(0,1,0))
         }
-        player.tick(time)
+        if !poseFrozen {
+            player.tick(time)
+        }
         fitDenim()
+        updateFootShadow()
         hitCache = nil
-        if !preview {followMouse(time:time)}
+        if !preview && !poseMode {followMouse(time:time)}
         if imported == nil {
-            var mood = conversationMood ?? (hovering && player.action == nil ? .smile : FaceMood(action:player.action))
-            if player.action == .coinFlick, let clipTime = player.clipTime,
+            var mood = overrideMood ?? conversationMood ?? (hovering && player.action == nil ? .smile : FaceMood(action:player.action))
+            if overrideMood == nil, player.action == .coinFlick, let clipTime = player.clipTime,
                let release = player.character.clips[.coinFlick]?.releaseFrame,
                abs(clipTime-Double(release)/30+0.09) < 0.27 {
                 mood = .angry
             }
             player.character.face?.animate(mood,action:player.action,clipTime:player.clipTime,at:time,
-                                           blink:blink.amount(at:time),opening:mouthOpening,
+                                           blink:poseFrozen ? 0 : blink.amount(at:time),opening:mouthOpening,
                                            speaking:conversationMood != nil,
-                                           music:player.isDancing ? player.musicState : nil)
+                                           music:player.isDancing ? player.musicState : nil,
+                                           snap:poseFrozen)
         }
         if imported == nil, player.action == .coinFlick, let time = player.clipTime {
             if flickEffect == nil { flickEffect=FlickEffect(character:player.character) }
             flickEffect?.update(clipTime:time,camera:cameraNode)
         } else { flickEffect?.hide() }
-        let showMusicFX = !preview && musicEffectsEnabled && player.isDancing && player.musicState.isPlaying
+        let showMusicFX = !preview && !poseMode && musicEffectsEnabled && player.isDancing && player.musicState.isPlaying
         musicEffect.update(at: time, active: showMusicFX, music: player.musicState)
         if let rimLight {
-            let rim = musicEffect.rimLightState(active: showMusicFX, music: player.musicState)
-            rimLight.intensity = rim.intensity
-            rimLight.color = rim.color
+            if showMusicFX {
+                let rim = musicEffect.rimLightState(active: true, music: player.musicState)
+                rimLight.intensity = rim.intensity
+                rimLight.color = rim.color
+            } else {
+                rimLight.intensity = currentLighting.rimIntensity
+                rimLight.color = currentLighting.rimColor
+            }
         }
         imported?.apply(source:player.character)
-        var beatImpulse: Float = 0
-        if player.isDancing && player.musicState.rhythmActive {
-            let bc = player.musicState.beatCount
-            if lastSpringBeatCount >= 0 && bc != lastSpringBeatCount {
-                let amp: Float = player.musicState.energy == .hype ? 1.0 : (player.musicState.energy == .groove ? 0.68 : 0.42)
-                beatImpulse = amp
+        if !poseFrozen {
+            var beatImpulse: Float = 0
+            if player.isDancing && player.musicState.rhythmActive {
+                let bc = player.musicState.beatCount
+                if lastSpringBeatCount >= 0 && bc != lastSpringBeatCount {
+                    let amp: Float = player.musicState.energy == .hype ? 1.0 : (player.musicState.energy == .groove ? 0.68 : 0.42)
+                    beatImpulse = amp
+                }
+                lastSpringBeatCount = bc
+            } else {
+                lastSpringBeatCount = -1
             }
-            lastSpringBeatCount = bc
-        } else {
-            lastSpringBeatCount = -1
+            springs?.update(time, beatImpulse: beatImpulse)
         }
-        springs?.update(time, beatImpulse: beatImpulse)
         needsDisplay=true
     }
     /// Secondary motion of the character shown now.
@@ -379,6 +508,7 @@ final class PetView: NSView {
     /// The window was released after a move; true when it was shaken hard.
     var onMoved: ((Bool) -> Void)?
     var onDropText: ((String) -> Void)?
+    var onDropOutfitPackage: ((URL) -> Void)?
     private var shake = ShakeMeter()
     private(set) var isTracking = false
     private var firstPoint=NSPoint.zero
@@ -399,23 +529,27 @@ final class PetView: NSView {
         world.background.contents=NSColor.clear
         wantsLayer=true;layer?.isOpaque=false
         world.rootNode.addChildNode(character.root)
+        world.rootNode.addChildNode(footShadow.node)
         world.rootNode.addChildNode(musicEffect.node)
         cameraNode.camera=SCNCamera();cameraNode.camera?.usesOrthographicProjection=true
         cameraNode.camera?.zNear=0.01;cameraNode.camera?.zFar=20
         world.rootNode.addChildNode(cameraNode);pointOfView=cameraNode
         @discardableResult
-        func light(_ type:SCNLight.LightType,_ intensity:CGFloat,_ position:SCNVector3) -> SCNLight {
+        func light(_ type:SCNLight.LightType,_ intensity:CGFloat,_ position:SCNVector3) -> (SCNLight, SCNNode) {
             let node=SCNNode();let source=SCNLight();source.type=type;source.intensity=intensity
             node.light=source;node.position=position
             if type != .ambient {node.look(at:SCNVector3(0,0.55,0))}
             world.rootNode.addChildNode(node)
-            return source
+            return (source, node)
         }
-        light(.ambient,620,SCNVector3Zero)
-        light(.directional,670,SCNVector3(-1.5,2.5,2.5))
-        rimLight = light(.directional,410,SCNVector3(1.4,2.0,-2.0))
+        ambientLight = light(.ambient,620,SCNVector3Zero).0
+        let keyPair = light(.directional,670,SCNVector3(-1.5,2.5,2.5))
+        keyLight = keyPair.0
+        keyLightNode = keyPair.1
+        rimLight = light(.directional,410,SCNVector3(1.4,2.0,-2.0)).0
+        refreshLighting(force: true)
         resetView()
-        registerForDraggedTypes([.string])
+        registerForDraggedTypes([.string, .fileURL])
         setAccessibilityElement(true);setAccessibilityRole(.button)
         setAccessibilityLabel("汐见音羽，点击随机播放动作")
     }
@@ -609,12 +743,26 @@ final class PetView: NSView {
         return SCNVector3(CGFloat((ndc.x+1)/2)*bounds.width,CGFloat((ndc.y+1)/2)*bounds.height,CGFloat((ndc.z+1)/2))
     }
 
-    // MARK: Dropped text
+    // MARK: Dropped text & outfit packages
+
+    private func droppedOutfitPackageURL(_ pasteboard: NSPasteboard) -> URL? {
+        guard let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] else {
+            return nil
+        }
+        return urls.first { $0.pathExtension.lowercased() == "otoha-outfit" }
+    }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        onDropText != nil && sender.draggingPasteboard.canReadObject(forClasses:[NSString.self],options:nil) ? .copy : []
+        if onDropOutfitPackage != nil, droppedOutfitPackageURL(sender.draggingPasteboard) != nil {
+            return .copy
+        }
+        return onDropText != nil && sender.draggingPasteboard.canReadObject(forClasses:[NSString.self],options:nil) ? .copy : []
     }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let onDropOutfitPackage, let pkg = droppedOutfitPackageURL(sender.draggingPasteboard) {
+            onDropOutfitPackage(pkg)
+            return true
+        }
         guard let text = sender.draggingPasteboard.readObjects(forClasses:[NSString.self],options:nil)?.first as? String,
               !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return false }
         onDropText?(text)

@@ -9,15 +9,20 @@ struct WardrobeStudio:View {
     let hasSkirt:Bool
     @State private var editing:String?
     @State private var removing:WardrobeItem?
+    @State private var savingPreset = false
+    @State private var newPresetName = ""
 
     private func items(_ slot:WardrobeSlot)->[WardrobeItem] {studio.wardrobe.filter {$0.spec.slot==slot}}
 
     var body:some View {
+        let presets = studio.library.outfitPresets(for: studio.draft.id)
         VStack(alignment:.leading,spacing:10) {
             HStack {
                 Text("服装").font(.headline)
                 Spacer()
                 Menu {
+                    Button("单文件服饰分享包（.otoha-outfit）…"){studio.importWardrobe(.package)}
+                    Divider()
                     Menu("服装模型（会动的衣服、裤子、鞋）") {
                         ForEach(WardrobeSlot.garments) {slot in Button(slot.title+"…"){studio.importWardrobe(.garment(slot))}}
                     }
@@ -43,8 +48,48 @@ struct WardrobeStudio:View {
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .accessibilityLabel("服装操作").help("导出 UV 模板或打开服饰文件夹")
             }
-            if studio.draft.id == "original" {
-                Button("穿上短 T、牛仔裤和玛丽珍鞋") { studio.wearDenimSet() }
+            // Outfit Presets quick switcher
+            VStack(alignment:.leading,spacing:6) {
+                HStack {
+                    Text("套装预设").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("存为套装…") {
+                        newPresetName = ""
+                        savingPreset = true
+                    }.controlSize(.small)
+                        .popover(isPresented: $savingPreset, arrowEdge: .bottom) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("保存当前穿搭为套装").font(.headline)
+                                TextField("套装名称（如：舞台装）", text: $newPresetName).frame(width: 190)
+                                HStack {
+                                    Spacer()
+                                    Button("取消") { savingPreset = false }
+                                    Button("保存") {
+                                        studio.saveCurrentAsPreset(name: newPresetName)
+                                        savingPreset = false
+                                    }.buttonStyle(.borderedProminent)
+                                }
+                            }.padding(12)
+                        }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(presets) { preset in
+                            let active = (studio.draft.outfit ?? Outfit()) == preset.outfit
+                            Button(preset.name) {
+                                studio.applyPreset(preset)
+                            }
+                            .controlSize(.small)
+                            .buttonStyle(.bordered)
+                            .tint(active ? .accentColor : nil)
+                            .contextMenu {
+                                if !preset.isBuiltin {
+                                    Button("删除套装", role: .destructive) { studio.deletePreset(preset) }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             List {
                 ForEach(WardrobeSlot.garments) {slot in
@@ -69,12 +114,12 @@ struct WardrobeStudio:View {
                                 label(item.spec.name,detail:item.summary)
                             }.toggleStyle(.checkbox)
                             Spacer()
-                            editButton(item)
-                        }.contextMenu {menu(item)}
+                            if !item.isBuiltin { editButton(item) }
+                        }.contextMenu { if !item.isBuiltin { menu(item) } }
                     }
                 }
             }.listStyle(.inset).background(Color(nsColor:.controlBackgroundColor).opacity(0.5),in:RoundedRectangle(cornerRadius:8))
-            Text("服装模型围着导出的身体模型制作，会自动跟随动作并隐藏被盖住的身体；贴图和遮罩按导出的 UV 模板绘制。")
+            Text("可直接将 .otoha-outfit 服饰分享包拖放到桌宠身上导入穿戴；右键自定义服饰可导出分享包。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             HStack {
                 Spacer()
@@ -107,6 +152,8 @@ struct WardrobeStudio:View {
     }
     @ViewBuilder private func menu(_ item:WardrobeItem)->some View {
         Button("调整…"){editing=item.id}
+        Button("导出为 .otoha-outfit 分享包…"){studio.exportOutfitPackage(item)}
+        Divider()
         Button("移除…",role:.destructive){removing=item}
     }
     private func editButton(_ item:WardrobeItem)->some View {

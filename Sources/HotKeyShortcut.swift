@@ -4,14 +4,21 @@ import SwiftUI
 
 /// The actions that can have a system-wide shortcut.
 enum HotKeyAction: String, CaseIterable, Identifiable {
-    case toggle, home
+    case toggle, home, nextDance
     var id: String { rawValue }
-    var title: String { self == .toggle ? "显示或隐藏桌宠" : "移回屏幕右下角" }
-    /// ⌃⌥M shows or hides the pet, ⌃⌥⇧M brings her back to the bottom-right corner, as in earlier versions.
+    var title: String {
+        switch self {
+        case .toggle: return "显示或隐藏桌宠"
+        case .home: return "移回屏幕右下角"
+        case .nextDance: return "换下一支舞"
+        }
+    }
+    /// ⌃⌥M shows or hides the pet, ⌃⌥⇧M brings her back to the bottom-right corner, ⌃⌥N switches to the next dance.
     var defaultShortcut: HotKeyShortcut {
         switch self {
         case .toggle: return HotKeyShortcut(key:kVK_ANSI_M,modifiers:controlKey|optionKey)
         case .home: return HotKeyShortcut(key:kVK_ANSI_M,modifiers:controlKey|optionKey|shiftKey)
+        case .nextDance: return HotKeyShortcut(key:kVK_ANSI_N,modifiers:controlKey|optionKey)
         }
     }
 }

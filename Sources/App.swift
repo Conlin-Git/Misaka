@@ -35,6 +35,13 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var musicDancing = false
     private var musicSuppressedUntilPause = false
     private var lastMusicPlaying = false
+    private var preMusicOutfit: Outfit?
+    private var lastAnnouncedTrack = ""
+    private var lastMusicStatTick = 0.0
+    private var lateNight = LateNightCoach()
+    private var poseMode = false
+    private var photoWindow: NSWindow?
+    private var completedTaskIDs = Set<String>()
     private var shownOnDesktop = true
     private var nextProbe = 0.0, nextPerchProbe = 0.0, nextFrontCheck = 0.0
     private var hoverSince: Double?
@@ -133,6 +140,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 self.landed(shaken:shaken)
             }
             view.onDropText = { [weak self] text in self?.addDroppedTasks(text) }
+            view.onDropOutfitPackage = { [weak self] url in self?.importAndWearOutfitPackage(url) }
             view.onMenu = { [weak self] e in
                 guard let self else{return}
                 NSMenu.popUpContextMenu(self.makePetMenu(),with:e,for:self.view)
@@ -158,8 +166,14 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             for name in [Notification.Name.NSProcessInfoPowerStateDidChange,ProcessInfo.thermalStateDidChangeNotification] {
                 NotificationCenter.default.addObserver(self,selector:#selector(powerStateChanged(_:)),name:name,object:nil)
             }
+            completedTaskIDs = Set(library.tasks.filter(\.done).map(\.id))
             taskSubscription=library.$tasks.sink { [weak self] tasks in
-                guard let self, !self.shownTasks.isEmpty else {return}
+                guard let self else {return}
+                for t in tasks where t.done && !self.completedTaskIDs.contains(t.id) {
+                    self.completedTaskIDs.insert(t.id)
+                    self.library.recordTaskCompletedMilestone()
+                }
+                guard !self.shownTasks.isEmpty else {return}
                 self.updateReminders(self.shownTasks.compactMap { shown in
                     tasks.first { $0.id==shown.id && !$0.done && $0.delivered && $0.due==shown.due }
                 })
@@ -187,6 +201,15 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             library.onCalendarChange = { [weak self] in self?.applyCalendar() }
             library.onDistractionChange = { [weak self] in self?.refreshDistractionState() }
             library.onMusicDanceChange = { [weak self] in self?.musicSettingsChanged() }
+            library.onAtmosphereChange = { [weak self] in self?.applyAtmosphere() }
+            library.onMilestoneUnlocked = { [weak self] m in
+                guard let self, !self.poseMode, !self.quietActive else { return }
+                let text = "🎉 解锁「\(m.title)」· \(m.rewardTitle)" + (m.bonusLine.map { "\n" + $0 } ?? "")
+                self.announce(text, action: PetAction(rawValue: "Cheering") ?? .jump, seconds: 8)
+                self.studio?.reloadWardrobe()
+            }
+            applyAtmosphere()
+            view.player.danceStyleFilter = library.danceStyleFilter
             NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(frontAppChanged(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
             calendarWatch.onEvent = { [weak self] title,minutes in
                 guard let self else { return }
@@ -208,7 +231,13 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         }
     }
     func application(_ application:NSApplication,open urls:[URL]) {
-        urls.compactMap(PetCommand.parse).forEach(perform)
+        for url in urls {
+            if url.isFileURL && url.pathExtension.lowercased() == "otoha-outfit" {
+                importAndWearOutfitPackage(url)
+            } else if let cmd = PetCommand.parse(url) {
+                perform(cmd)
+            }
+        }
     }
     /// `otoha://` links; commands that arrive during launch wait for the pet.
     func perform(_ command:PetCommand) {
@@ -253,7 +282,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let petVisible = shownOnDesktop && panel.occlusionState.contains(.visible)
         if petVisible { view.tick(now); updatePointer(now) }
         if wasDancing && !view.player.isDancing {
-            musicDancing = false
+            if musicDancing {
+                musicDancing = false
+                endMusicOutfitAndHeadphones()
+            }
             autoSince=now
         }
         let previewing = settings?.occlusionState.contains(.visible) == true && studio?.tab == 0 && studio?.presentedPreview != nil
@@ -263,7 +295,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if previous != view.player.action {
             updateToolTip()
         }
-        if !quietActive, !musicDancing, now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
+        if !quietActive, !poseMode, !musicDancing, now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
             autoSince=now
             if !wander(now) {
                 let all = PetAction.allCases.filter { $0.rawValue != "Breathing_Idle" }
@@ -317,11 +349,37 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private func addDanceMenuItem(to menu:NSMenu) {
         guard !PetAction.danceShow.isEmpty else {return}
         addMenuItem("随机跳舞",action:#selector(toggleDancing),to:menu)
+        let next = menu.addItem(withTitle:"下一支舞",action:#selector(nextDance),keyEquivalent:"")
+        next.target=self; next.tag=84
+        let styleMenu = NSMenu(title:"舞风锁定"); styleMenu.delegate=self
+        for style in DanceStyleFilter.allCases {
+            let row = styleMenu.addItem(withTitle:style.title,action:#selector(chooseDanceStyle(_:)),keyEquivalent:"")
+            row.target=self; row.representedObject="style:"+style.rawValue
+            row.state = library.danceStyleFilter == style ? .on : .off
+        }
+        menu.addItem(withTitle:"舞风锁定",action:nil,keyEquivalent:"").submenu = styleMenu
+    }
+    private func addOutfitPresetMenu(to menu: NSMenu) {
+        let presets = library.outfitPresets(for: activeProfile.id)
+        guard !presets.isEmpty else { return }
+        let sub = NSMenu(title:"一键换装"); sub.delegate = self
+        for p in presets {
+            let row = sub.addItem(withTitle:p.name,action:#selector(applyOutfitPresetMenu(_:)),keyEquivalent:"")
+            row.target = self
+            row.representedObject = "preset:" + p.id
+            row.state = (activeProfile.outfit == p.outfit) ? .on : .off
+        }
+        menu.addItem(withTitle:"一键换装",action:nil,keyEquivalent:"").submenu = sub
     }
     private func makePetMenu()->NSMenu {
         let menu=NSMenu()
         menu.delegate=self
         addPlaybackItems(to:menu)
+        addOutfitPresetMenu(to:menu)
+        menu.addItem(.separator())
+        let poseItem = menu.addItem(withTitle:"摆拍 / 录屏模式",action:#selector(togglePoseMode),keyEquivalent:"")
+        poseItem.target=self; poseItem.tag=85; poseItem.state = poseMode ? .on : .off
+        addMenuItem("4K 明信片工坊…",action:#selector(openPhotoStudio),to:menu)
         menu.addItem(.separator())
         addMenuItem("恢复正面视角",action:#selector(resetCamera),to:menu)
         addMenuItem("设置…",action:#selector(openStudio),to:menu)
@@ -348,6 +406,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         update.target=self;update.tag=83;update.isHidden=true
         menu.addItem(.separator())
         addPlaybackItems(to:menu)
+        addOutfitPresetMenu(to:menu)
+        menu.addItem(.separator())
+        let poseItem = menu.addItem(withTitle:"摆拍 / 录屏模式",action:#selector(togglePoseMode),keyEquivalent:"")
+        poseItem.target=self; poseItem.tag=85
+        addMenuItem("4K 明信片工坊…",action:#selector(openPhotoStudio),to:menu)
         menu.addItem(.separator())
         let settings=menu.addItem(withTitle:"设置…",action:#selector(openStudio),keyEquivalent:",");settings.target=self
         let hide=menu.addItem(withTitle:"隐藏桌宠",action:#selector(toggleHidden),keyEquivalent:"")
@@ -361,19 +424,39 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     func menuNeedsUpdate(_ menu:NSMenu) {
         let active=view?.player.action
-        let mode = musicDancing ? "音乐伴舞" : (view.player.isDancing ? "随机跳舞" : (view.player.repeating ? "固定播放" : "正在播放"))
-        menu.item(withTag:78)?.state=(view.player.repeating || view.player.isDancing) ? .off:.on
+        let mode = poseMode ? "摆拍模式" : (musicDancing ? "音乐伴舞" : (view.player.isDancing ? "随机跳舞" : (view.player.repeating ? "固定播放" : "正在播放")))
+        menu.item(withTag:78)?.state=(!poseMode && !view.player.repeating && !view.player.isDancing) ? .on:.off
         let quietTitle = inCall ? "通话中 · 保持待机" : "勿扰应用 · 保持安静"
         menu.item(withTag:77)?.title=quietActive ? quietTitle : (active.map{mode+" · "+$0.title} ?? (activeProfile.name+" · 待机"))
         menu.item(withTag:81)?.title=userHidden ? "显示桌宠" : "隐藏桌宠"
+        menu.item(withTag:85)?.state=poseMode ? .on : .off
         showShortcuts(in:menu)
         if let row=menu.item(withTag:83) {
             row.isHidden=waitingUpdate==nil
             row.title="有新版本 \(waitingUpdate ?? "")…"
         }
+        // Refresh dynamic preset submenu items if this menu is the preset submenu.
+        if menu.title == "一键换装" {
+            menu.removeAllItems()
+            for p in library.outfitPresets(for: activeProfile.id) {
+                let row = menu.addItem(withTitle:p.name,action:#selector(applyOutfitPresetMenu(_:)),keyEquivalent:"")
+                row.target = self
+                row.representedObject = "preset:" + p.id
+                row.state = (activeProfile.outfit == p.outfit) ? .on : .off
+            }
+            return
+        }
         for row in menu.items where row.representedObject != nil {
-            row.isEnabled=view.animated && !quietActive
-            row.state=(view.player.repeating && active?.rawValue == row.representedObject as? String) ? .on:.off
+            if let raw = row.representedObject as? String, raw.hasPrefix("style:") {
+                let id = String(raw.dropFirst("style:".count))
+                row.state = (library.danceStyleFilter.rawValue == id) ? .on : .off
+                row.isEnabled = true
+            } else if let raw = row.representedObject as? String, raw.hasPrefix("preset:") {
+                row.isEnabled = true
+            } else {
+                row.isEnabled=view.animated && !quietActive
+                row.state=(view.player.repeating && active?.rawValue == row.representedObject as? String) ? .on:.off
+            }
         }
     }
     @objc private func choose(_ sender:NSMenuItem) {
@@ -399,16 +482,145 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     @objc private func toggleDancing() {
         guard !quietActive, view.animated else {return}
+        if poseMode { setPoseMode(false) }
         if view.player.isDancing {
             resumeAutomatic()
             return
         }
         if occasion == .click {clearTransient()}
         musicDancing = false
+        view.player.danceStyleFilter = library.danceStyleFilter
         view.startDancing(at:ProcessInfo.processInfo.systemUptime)
         if view.player.isDancing {
             if activeProfile.pinnedAction != nil {savePin(nil)}
             updateToolTip()
+        }
+    }
+    @objc private func nextDance() {
+        guard !quietActive, view.animated else { return }
+        if poseMode { setPoseMode(false) }
+        if occasion == .click { clearTransient() }
+        view.player.danceStyleFilter = library.danceStyleFilter
+        view.player.nextDance(at: ProcessInfo.processInfo.systemUptime)
+        if view.player.isDancing {
+            if activeProfile.pinnedAction != nil { savePin(nil) }
+            updateToolTip()
+        }
+    }
+    @objc private func chooseDanceStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, raw.hasPrefix("style:"),
+              let style = DanceStyleFilter(rawValue: String(raw.dropFirst("style:".count))) else { return }
+        library.danceStyleFilter = style
+        view.player.danceStyleFilter = style
+        if view.player.isDancing {
+            view.player.nextDance(at: ProcessInfo.processInfo.systemUptime)
+        }
+    }
+    @objc private func applyOutfitPresetMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, raw.hasPrefix("preset:") else { return }
+        let id = String(raw.dropFirst("preset:".count))
+        guard let preset = library.outfitPresets(for: activeProfile.id).first(where: { $0.id == id }) else { return }
+        var p = activeProfile
+        p.outfit = preset.outfit
+        library.save(p)
+        preMusicOutfit = nil
+        view.dress(p.outfit, items: library.wardrobe(p.id))
+        if studio?.draft.id == p.id { studio?.draft.outfit = p.outfit }
+    }
+    @objc private func togglePoseMode() {
+        setPoseMode(!poseMode)
+    }
+    private func setPoseMode(_ on: Bool) {
+        guard on != poseMode else { return }
+        poseMode = on
+        view.poseMode = on
+        if on {
+            closeBubble()
+            view.mouthOpening = 0
+            view.conversationMood = nil
+            endMusicOutfitAndHeadphones()
+            musicDancing = false
+        } else {
+            view.poseFrozen = false
+            view.overrideMood = nil
+            applyAtmosphere()
+            let now = ProcessInfo.processInfo.systemUptime
+            view.player.returnToIdle(at: now)
+            autoSince = now
+        }
+        updateToolTip()
+    }
+    private var photoStageView: PetView?
+    @objc private func openPhotoStudio() {
+        let p = activeProfile
+        let stage: PetView
+        if let existing = photoStageView {
+            stage = existing
+        } else {
+            guard let resources = Bundle.main.resourceURL,
+                  let character = try? Character(resources: resources) else { return }
+            let created = PetView(character: character)
+            created.preview = true
+            photoStageView = created
+            stage = created
+        }
+        let model = p.id == "original" ? nil : (try? ImportedModel(directory: library.folder(p.id)))
+        stage.show(model, profile: p)
+        stage.dress(p.outfit, items: library.wardrobe(p.id))
+
+        if let w = photoWindow {
+            w.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        let host = NSHostingController(rootView: PostcardStudioView(
+            library: library,
+            stageView: stage,
+            isPoseMode: { [weak self] in self?.poseMode ?? false },
+            onTogglePoseMode: { [weak self] on in self?.setPoseMode(on) },
+            onExported: { url in
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        ))
+        let w = NSWindow(contentViewController: host)
+        w.title = "4K 明信片与摆拍工坊"
+        w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        w.setContentSize(NSSize(width: 900, height: 610))
+        w.center()
+        w.isReleasedWhenClosed = false
+        photoWindow = w
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    private func applyAtmosphere() {
+        view.lightingMode = library.lightingMode
+        view.footShadowEnabled = library.footShadow
+        view.refreshLighting(force: true)
+    }
+    private func importAndWearOutfitPackage(_ url: URL) {
+        do {
+            let pid = activeProfile.id
+            let item = try library.importOutfitPackage(from: url, profile: pid)
+            var p = activeProfile
+            var outfit = p.outfit ?? Outfit()
+            if item.isAccessory {
+                if !outfit.accessories.contains(item.id) { outfit.accessories.append(item.id) }
+            } else {
+                outfit.worn[item.spec.slot.rawValue] = item.id
+            }
+            p.outfit = outfit
+            library.save(p)
+            view.dress(p.outfit, items: library.wardrobe(pid))
+            studio?.reloadWardrobe()
+            if studio?.draft.id == pid { studio?.draft.outfit = p.outfit }
+            if !poseMode && !quietActive {
+                announce("已穿上「\(item.spec.name)」！", action: PetAction(rawValue: "Happy_Idle") ?? .jump, seconds: 5)
+            }
+        } catch {
+            library.error = error.localizedDescription
+            if !poseMode && !quietActive {
+                announce("导入服饰包失败：\(error.localizedDescription)", action: nil, seconds: 6)
+            }
         }
     }
     func validateMenuItem(_ item:NSMenuItem)->Bool {
@@ -416,6 +628,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             item.title=view.player.isDancing ? "停止跳舞" : "随机跳舞"
             return view.animated && !quietActive
         }
+        if item.action == #selector(nextDance) { return view.animated && !quietActive }
         if item.action == #selector(choose(_:)) {return view.animated && !quietActive}
         return true
     }
@@ -860,11 +1073,12 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         switch action {
         case .toggle: toggleHidden()
         case .home: if userHidden { toggleHidden() }; moveHome()
+        case .nextDance: nextDance()
         }
     }
     /// Menu items show the shortcuts that are actually on.
     private func showShortcuts(in menu: NSMenu) {
-        for (tag,action) in [(81,HotKeyAction.toggle),(82,.home)] {
+        for (tag,action) in [(81,HotKeyAction.toggle),(82,.home),(84,.nextDance)] {
             menu.item(withTag:tag)?.show(library.hotKeys ? library.shortcut(action) : nil)
         }
     }
@@ -886,9 +1100,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if perch != nil, now >= nextPerchProbe { nextPerchProbe = now+1.0/30; followPerch(now) }
         guard now >= nextProbe else { return }
         nextProbe = now+1
+        library.recordCompanionToday()
         // Nobody sees the desktop: no full-screen app or call to react to.
         if session.available { probeDevices() }
-        guard shownOnDesktop else { return }
+        guard shownOnDesktop, !poseMode else { return }
         let limit = library.sedentary ? Double(library.sedentaryMinutes*60) : nil
         switch activity.update(now:now,idle:secondsSinceLastInput(),interval:limit) {
         case .returned(let away)?:
@@ -900,7 +1115,12 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                   let line = book.pick(scene:"sedentary") else { break }
             if view.animated, !view.player.repeating, !view.player.isDancing, let stretch = PetAction(rawValue:"Arm_Stretching") { play(stretch) }
             showLine(line,occasion:.chat,delay:0.4)
-        case nil: break
+        case nil:
+            if !quiet, !musicDancing, occasion == nil, shownTasks.isEmpty, hourlyMessage.isEmpty, perch == nil, trip == nil,
+               let sleepLine = lateNight.check(now: now, enabled: library.lateNightReminder) {
+                let yawn = (!view.player.repeating && !view.player.isDancing) ? PetAction(rawValue: "Yawn") : nil
+                announce(sleepLine, action: yawn, seconds: 7)
+            }
         }
     }
 
@@ -916,10 +1136,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let calls = library.quietInCalls
         let musicOn = library.musicDance
         let beatSync = library.musicBeatSync
+        let sourceMode = library.musicSourceMode
         Self.probes.async { [weak self] in
             let full = frame.map { WindowProbe.fullScreen(covering:$0,primaryTop:top) } == true
             let call = calls && CallProbe.active()
-            self?.musicWatcher.poll(enabled: musicOn, beatSync: beatSync)
+            self?.musicWatcher.poll(enabled: musicOn, beatSync: beatSync, sourceMode: sourceMode)
             let musicState = self?.musicWatcher.state ?? MusicState()
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -932,13 +1153,34 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             }
         }
     }
+    private func beginMusicOutfitAndHeadphones() {
+        if library.musicAutoHeadphones {
+            view.temporaryHeadphones = true
+        }
+        let presetID = library.musicOutfitPresetID
+        if !presetID.isEmpty, preMusicOutfit == nil,
+           let preset = library.outfitPresets(for: activeProfile.id).first(where: { $0.id == presetID }) {
+            preMusicOutfit = activeProfile.outfit ?? Outfit()
+            view.dress(preset.outfit, items: library.wardrobe(activeProfile.id))
+        }
+    }
+    private func endMusicOutfitAndHeadphones() {
+        view.temporaryHeadphones = false
+        if let prev = preMusicOutfit {
+            preMusicOutfit = nil
+            view.dress(prev, items: library.wardrobe(activeProfile.id))
+        }
+        lastAnnouncedTrack = ""
+    }
     private func musicSettingsChanged() {
+        view.player.danceStyleFilter = library.danceStyleFilter
         if !library.musicDance {
             musicSuppressedUntilPause = false
             lastMusicPlaying = false
             Self.probes.async { [weak self] in self?.musicWatcher.stop() }
             if musicDancing {
                 musicDancing = false
+                endMusicOutfitAndHeadphones()
                 let now = ProcessInfo.processInfo.systemUptime
                 view.player.returnToIdle(at: now)
                 autoSince = now
@@ -947,7 +1189,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             library.musicStatusText = ""
             return
         }
-        library.musicStatusText = "等待网易云音乐播放…"
+        if musicDancing {
+            view.temporaryHeadphones = library.musicAutoHeadphones
+        }
+        library.musicStatusText = "等待\(library.musicSourceMode.title)播放…"
         probeDevices()
     }
     private func syncMusicDance(_ music: MusicState) {
@@ -955,31 +1200,39 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             if !library.musicStatusText.isEmpty { library.musicStatusText = "" }
             return
         }
+        let src = music.sourceName.isEmpty ? "音乐" : music.sourceName
         if !music.isPlaying {
             musicSuppressedUntilPause = false
             if musicDancing {
                 musicDancing = false
+                endMusicOutfitAndHeadphones()
                 let now = ProcessInfo.processInfo.systemUptime
                 view.player.returnToIdle(at: now)
                 autoSince = now
                 updateToolTip()
             }
-            let nextText = "等待网易云音乐播放…"
+            let nextText = "等待\(library.musicSourceMode.title)播放…"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
             lastMusicPlaying = false
             return
         }
         lastMusicPlaying = true
+        if poseMode {
+            let nextText = "检测到 \(src) 播放 · 摆拍模式暂停伴舞"
+            if library.musicStatusText != nextText { library.musicStatusText = nextText }
+            return
+        }
         if quietActive {
-            let nextText = "检测到网易云音乐播放 · 勿扰模式暂停伴舞"
+            let nextText = "检测到 \(src) 播放 · 勿扰模式暂停伴舞"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
             return
         }
         if view.player.repeating {
-            let nextText = "检测到网易云音乐播放 · 固定动作中"
+            let nextText = "检测到 \(src) 播放 · 固定动作中"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
             return
         }
+        let trackPart = music.trackTitle.isEmpty ? "" : " · \(music.trackTitle)"
         if music.rhythmActive && library.musicBeatSync {
             let bpmText = music.bpm > 0 ? "约 \(Int(music.bpm.rounded())) BPM" : "正在捕捉节拍…"
             let moodText: String
@@ -988,21 +1241,35 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             case .groove: moodText = "律动"
             case .hype: moodText = "高燃"
             }
-            let nextText = "正在随网易云音乐卡点伴舞 · \(bpmText) · \(moodText)"
+            let nextText = "正在随 \(src) 卡点伴舞 · \(bpmText) · \(moodText)\(trackPart)"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
         } else {
-            let nextText = "检测到网易云音乐正在播放 · 伴舞中"
+            let nextText = "检测到 \(src) 正在播放 · 伴舞中\(trackPart)"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
         }
         guard shownOnDesktop, view.animated, !musicSuppressedUntilPause,
               trip == nil, perch == nil else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         if !musicDancing && !view.player.isDancing {
             if occasion == .click { clearTransient() }
-            let now = ProcessInfo.processInfo.systemUptime
+            view.player.danceStyleFilter = library.danceStyleFilter
             view.startDancing(at: now, loop: true)
             if view.player.isDancing {
                 musicDancing = true
+                lastMusicStatTick = now
+                beginMusicOutfitAndHeadphones()
                 updateToolTip()
+            }
+        }
+        if musicDancing {
+            if now - lastMusicStatTick >= 15 {
+                library.addMusicCompanionSeconds(now - lastMusicStatTick)
+                lastMusicStatTick = now
+            }
+            if library.musicTrackBubble, !music.trackTitle.isEmpty, music.trackTitle != lastAnnouncedTrack,
+               occasion == nil, shownTasks.isEmpty, hourlyMessage.isEmpty {
+                lastAnnouncedTrack = music.trackTitle
+                announce("♪ \(music.trackTitle)", action: nil, seconds: 4)
             }
         }
     }
@@ -1013,7 +1280,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         view.quietInCall = active
         let now = ProcessInfo.processInfo.systemUptime
         if active {
-            musicDancing = false
+            if musicDancing {
+                musicDancing = false
+                endMusicOutfitAndHeadphones()
+            }
             endTrip()
             if perch != nil {
                 perch = nil

@@ -4,6 +4,56 @@ import CoreAudio
 import Foundation
 import os
 
+/// Which audio player(s) trigger automatic music dancing.
+enum MusicSourceMode: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case netease
+    case appleMusic
+    case spotify
+    case qqMusic
+    case anyAudio
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .auto: return "自动跟随音乐应用"
+        case .netease: return "仅网易云音乐"
+        case .appleMusic: return "仅 Apple Music"
+        case .spotify: return "仅 Spotify"
+        case .qqMusic: return "仅 QQ 音乐"
+        case .anyAudio: return "任意出声应用"
+        }
+    }
+}
+
+/// Optional dance genre filter used during random dancing and music dancing.
+enum DanceStyleFilter: String, Codable, CaseIterable, Identifiable {
+    case all
+    case hiphop
+    case breaking
+    case latin
+    case jazz
+    case fun
+    case pose
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: return "全部舞风"
+        case .hiphop: return "街舞"
+        case .breaking: return "霹雳舞"
+        case .latin: return "拉丁"
+        case .jazz: return "爵士与摇摆"
+        case .fun: return "趣味舞"
+        case .pose: return "舞姿"
+        }
+    }
+
+    func matches(_ action: PetAction) -> Bool {
+        self == .all || action.category.id == rawValue
+    }
+}
+
 /// Perceived energy tier of the currently playing song.
 enum MusicEnergy: Int, Equatable {
     case calm = 0
@@ -11,7 +61,7 @@ enum MusicEnergy: Int, Equatable {
     case hype = 2
 }
 
-/// Snapshot of NetEase Cloud Music playback and live rhythm tracking.
+/// Snapshot of music playback and live rhythm tracking.
 struct MusicState: Equatable {
     var isPlaying = false
     var rhythmActive = false
@@ -29,6 +79,10 @@ struct MusicState: Equatable {
     var energy: MusicEnergy = .groove
     /// Decaying 0...1 surge triggered on chorus/drop impacts.
     var dropPulse: Double = 0.0
+    /// Display name of the active audio source (e.g. "网易云音乐", "Apple Music", "Spotify").
+    var sourceName: String = ""
+    /// Current song title when available.
+    var trackTitle: String = ""
 }
 
 /// Real-time multi-band onset, PLL beat phase, and tempo estimator.
@@ -302,10 +356,82 @@ final class NetEaseMusicWatcher {
     private static let pauseGraceSeconds = 1.8
     private static let tapRetryCooldown = 15.0
     private static let tapStallSeconds = 2.5
+    private static let trackPollInterval = 4.0
+    private var lastTrackPoll: Double = -100
+    private var cachedTrackTitle: String = ""
+    private var cachedSourceName: String = ""
+
+    private struct KnownPlayer {
+        let bundleID: String
+        let displayName: String
+        let priority: Int
+    }
+
+    private static let dedicatedPlayers: [KnownPlayer] = [
+        KnownPlayer(bundleID: "com.netease.163music", displayName: "网易云音乐", priority: 0),
+        KnownPlayer(bundleID: "com.apple.music", displayName: "Apple Music", priority: 1),
+        KnownPlayer(bundleID: "com.spotify.client", displayName: "Spotify", priority: 2),
+        KnownPlayer(bundleID: "com.tencent.qqmusicmac", displayName: "QQ音乐", priority: 3),
+        KnownPlayer(bundleID: "com.kugou.mac", displayName: "酷狗音乐", priority: 4),
+        KnownPlayer(bundleID: "com.kuwo.mac", displayName: "酷我音乐", priority: 5),
+        KnownPlayer(bundleID: "com.tidal.desktop", displayName: "TIDAL", priority: 6),
+        KnownPlayer(bundleID: "com.colliderli.iina", displayName: "IINA", priority: 7)
+    ]
+
+    private static let browserPlayers: [KnownPlayer] = [
+        KnownPlayer(bundleID: "com.google.chrome", displayName: "Chrome", priority: 20),
+        KnownPlayer(bundleID: "com.apple.safari", displayName: "Safari", priority: 21),
+        KnownPlayer(bundleID: "company.thebrowser.browser", displayName: "Arc", priority: 22),
+        KnownPlayer(bundleID: "com.microsoft.edgemac", displayName: "Edge", priority: 23),
+        KnownPlayer(bundleID: "org.mozilla.firefox", displayName: "Firefox", priority: 24)
+    ]
 
     static func matchesNetEaseBundleID(_ bundleID: String) -> Bool {
         let lower = bundleID.lowercased()
         return lower == Self.bundleID || lower.hasPrefix(Self.bundleID + ".")
+    }
+
+    static func matchesBundleID(_ candidate: String, prefix: String) -> Bool {
+        let lower = candidate.lowercased()
+        let p = prefix.lowercased()
+        return lower == p || lower.hasPrefix(p + ".")
+    }
+
+    /// Resolves whether a given audio-outputting bundle ID should trigger dancing under `mode`.
+    /// Returns `(displayName, priority)` if matched, or `nil` otherwise.
+    static func matchAudioSource(bundleID: String, processName: String?, mode: MusicSourceMode) -> (name: String, priority: Int)? {
+        let lower = bundleID.lowercased()
+        switch mode {
+        case .netease:
+            return matchesBundleID(lower, prefix: "com.netease.163music") ? ("网易云音乐", 0) : nil
+        case .appleMusic:
+            return matchesBundleID(lower, prefix: "com.apple.music") ? ("Apple Music", 0) : nil
+        case .spotify:
+            return matchesBundleID(lower, prefix: "com.spotify.client") ? ("Spotify", 0) : nil
+        case .qqMusic:
+            return matchesBundleID(lower, prefix: "com.tencent.qqmusicmac") ? ("QQ音乐", 0) : nil
+        case .auto:
+            for p in dedicatedPlayers where matchesBundleID(lower, prefix: p.bundleID) {
+                return (p.displayName, p.priority)
+            }
+            for p in browserPlayers where matchesBundleID(lower, prefix: p.bundleID) {
+                return (p.displayName, p.priority)
+            }
+            return nil
+        case .anyAudio:
+            if lower.hasPrefix("com.apple.systemuiserver") || lower.hasPrefix("com.apple.dock") || lower.hasPrefix("com.apple.controlcenter") {
+                return nil
+            }
+            if CallProbe.isIgnoredAudioInput(bundleID: bundleID, processName: processName) { return nil }
+            for p in dedicatedPlayers where matchesBundleID(lower, prefix: p.bundleID) {
+                return (p.displayName, p.priority)
+            }
+            for p in browserPlayers where matchesBundleID(lower, prefix: p.bundleID) {
+                return (p.displayName, p.priority)
+            }
+            let display = (processName?.isEmpty == false ? processName! : (bundleID.isEmpty ? "系统音频" : bundleID))
+            return (display, 50)
+        }
     }
 
     var state: MusicState {
@@ -339,17 +465,20 @@ final class NetEaseMusicWatcher {
     }
 
     /// Runs off the main thread (called by the periodic surroundings probe).
-    func poll(enabled: Bool, beatSync: Bool) {
+    func poll(enabled: Bool, beatSync: Bool, sourceMode: MusicSourceMode = .auto) {
         guard enabled else {
             stopTap()
+            cachedTrackTitle = ""
+            cachedSourceName = ""
             stateLock.withLock { $0 = MusicState() }
             return
         }
         setBeatSync(beatSync)
         let now = ProcessInfo.processInfo.systemUptime
-        let detected = detectNetEaseAudio()
+        let detected = detectMusicAudio(sourceMode: sourceMode)
         if detected.playing {
             lastPlayingSeen = now
+            if !detected.sourceName.isEmpty { cachedSourceName = detected.sourceName }
         }
         let isPlaying = detected.playing || (now - lastPlayingSeen < Self.pauseGraceSeconds)
 
@@ -361,19 +490,35 @@ final class NetEaseMusicWatcher {
             stopTap()
         }
 
+        if isPlaying {
+            if now - lastTrackPoll >= Self.trackPollInterval {
+                lastTrackPoll = now
+                cachedTrackTitle = fetchTrackTitle(bundleID: detected.bundleID, pid: detected.pid)
+            }
+        } else {
+            cachedTrackTitle = ""
+            cachedSourceName = ""
+        }
+
         let rhythmActive = (ioProcID != nil)
+        let srcName = cachedSourceName
+        let track = cachedTrackTitle
         stateLock.withLock { s in
             if !rhythmActive {
-                s = MusicState(isPlaying: isPlaying, rhythmActive: false)
+                s = MusicState(isPlaying: isPlaying, rhythmActive: false, sourceName: srcName, trackTitle: track)
             } else {
                 s.isPlaying = isPlaying
                 s.rhythmActive = true
+                s.sourceName = srcName
+                s.trackTitle = track
             }
         }
     }
 
     func stop() {
         stopTap()
+        cachedTrackTitle = ""
+        cachedSourceName = ""
         stateLock.withLock { $0 = MusicState() }
     }
 
@@ -381,18 +526,26 @@ final class NetEaseMusicWatcher {
 
     // MARK: - Playback Detection
 
-    private func detectNetEaseAudio() -> (playing: Bool, processObject: AudioObjectID?) {
+    private struct DetectedAudio {
+        var playing = false
+        var processObject: AudioObjectID? = nil
+        var bundleID: String = ""
+        var pid: pid_t = 0
+        var sourceName: String = ""
+    }
+
+    private func detectMusicAudio(sourceMode: MusicSourceMode) -> DetectedAudio {
         if #available(macOS 14.2, *) {
-            return detectViaAudioProcesses()
+            return detectViaAudioProcesses(sourceMode: sourceMode)
         }
         // macOS 13 fallback: check if NetEase Cloud Music is running and default output is active.
         let running = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).isEmpty
-        guard running else { return (false, nil) }
-        return (defaultOutputRunning(), nil)
+        guard running, defaultOutputRunning() else { return DetectedAudio() }
+        return DetectedAudio(playing: true, bundleID: Self.bundleID, sourceName: "网易云音乐")
     }
 
     @available(macOS 14.2, *)
-    private func detectViaAudioProcesses() -> (playing: Bool, processObject: AudioObjectID?) {
+    private func detectViaAudioProcesses(sourceMode: MusicSourceMode) -> DetectedAudio {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyProcessObjectList,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -400,14 +553,13 @@ final class NetEaseMusicWatcher {
         )
         var size = UInt32(0)
         guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr,
-              size > 0 else { return (false, nil) }
+              size > 0 else { return DetectedAudio() }
         var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &processes) == noErr else {
-            return (false, nil)
+            return DetectedAudio()
         }
 
-        let targetPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).map(\.processIdentifier))
-
+        let selfPID = ProcessInfo.processInfo.processIdentifier
         var pidAddr = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyPID,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -424,30 +576,72 @@ final class NetEaseMusicWatcher {
             mElement: kAudioObjectPropertyElementMain
         )
 
+        var best: (priority: Int, detected: DetectedAudio)?
         for process in processes {
-            var pid = pid_t(0)
-            var pidSize = UInt32(MemoryLayout<pid_t>.size)
-            let pidMatches = AudioObjectGetPropertyData(process, &pidAddr, 0, nil, &pidSize, &pid) == noErr
-                && targetPIDs.contains(pid)
-
-            var bundleMatches = false
-            if !pidMatches {
-                var cfStr: Unmanaged<CFString>?
-                var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-                if AudioObjectGetPropertyData(process, &bundleAddr, 0, nil, &bundleSize, &cfStr) == noErr,
-                   let bid = cfStr?.takeRetainedValue() as String? {
-                    bundleMatches = Self.matchesNetEaseBundleID(bid)
-                }
-            }
-            guard pidMatches || bundleMatches else { continue }
-
             var running = UInt32(0)
             var outSize = UInt32(MemoryLayout<UInt32>.size)
-            if AudioObjectGetPropertyData(process, &outAddr, 0, nil, &outSize, &running) == noErr, running != 0 {
-                return (true, process)
+            guard AudioObjectGetPropertyData(process, &outAddr, 0, nil, &outSize, &running) == noErr, running != 0 else {
+                continue
+            }
+
+            var pid = pid_t(0)
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            let hasPID = AudioObjectGetPropertyData(process, &pidAddr, 0, nil, &pidSize, &pid) == noErr
+            if hasPID, pid == selfPID { continue }
+
+            var bid = ""
+            var cfStr: Unmanaged<CFString>?
+            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            if AudioObjectGetPropertyData(process, &bundleAddr, 0, nil, &bundleSize, &cfStr) == noErr,
+               let s = cfStr?.takeRetainedValue() as String? {
+                bid = s
+            }
+            let runningApp = hasPID ? NSRunningApplication(processIdentifier: pid) : nil
+            if bid.isEmpty, let appBid = runningApp?.bundleIdentifier {
+                bid = appBid
+            }
+            let procName = runningApp?.localizedName
+
+            guard let match = Self.matchAudioSource(bundleID: bid, processName: procName, mode: sourceMode) else {
+                continue
+            }
+            if best == nil || match.priority < best!.priority {
+                best = (
+                    match.priority,
+                    DetectedAudio(playing: true, processObject: process, bundleID: bid, pid: pid, sourceName: match.name)
+                )
             }
         }
-        return (false, nil)
+        return best?.detected ?? DetectedAudio()
+    }
+
+    private func fetchTrackTitle(bundleID: String, pid: pid_t) -> String {
+        let lower = bundleID.lowercased()
+        if lower.hasPrefix("com.apple.music") {
+            return runAppleScript("tell application \"Music\" to if player state is playing then return name of current track")
+        }
+        if lower.hasPrefix("com.spotify.client") {
+            return runAppleScript("tell application \"Spotify\" to if player state is playing then return name of current track")
+        }
+        if pid > 0, let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            let generic: Set<String> = ["网易云音乐", "QQ音乐", "酷狗音乐", "酷我音乐", "Spotify", "Music", ""]
+            for info in list where (info[kCGWindowOwnerPID as String] as? Int32) == pid {
+                if let title = info[kCGWindowName as String] as? String {
+                    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, !generic.contains(trimmed) {
+                        return trimmed
+                    }
+                }
+            }
+        }
+        return ""
+    }
+
+    private func runAppleScript(_ source: String) -> String {
+        guard let script = NSAppleScript(source: source) else { return "" }
+        var error: NSDictionary?
+        let result = script.executeAndReturnError(&error)
+        return (result.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func currentDefaultOutputDevice() -> AudioDeviceID {

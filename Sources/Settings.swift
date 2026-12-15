@@ -87,7 +87,10 @@ final class Studio:ObservableObject {
     func setAccessory(_ id:String,on:Bool) {
         var outfit=draft.outfit ?? Outfit()
         outfit.accessories.removeAll {$0==id}
-        if on {outfit.accessories.append(id)}
+        if on {
+            outfit.accessories.removeAll { BuiltinAccessory.conflicts(id, $0) }
+            outfit.accessories.append(id)
+        }
         draft.outfit=outfit
         dressPreview()
     }
@@ -98,12 +101,41 @@ final class Studio:ObservableObject {
         wardrobe[index]=item
         dressPreview()
     }
+    func reloadWardrobe() {
+        wardrobe = library.wardrobe(draft.id)
+        dressPreview()
+    }
+    func applyPreset(_ preset: OutfitPreset) {
+        draft.outfit = preset.outfit
+        dressPreview()
+    }
+    func saveCurrentAsPreset(name: String) {
+        _ = library.saveOutfitPreset(name: name, outfit: draft.outfit ?? Outfit(), profile: draft.id)
+    }
+    func deletePreset(_ preset: OutfitPreset) {
+        library.deleteOutfitPreset(id: preset.id, profile: draft.id)
+    }
+    func exportOutfitPackage(_ item: WardrobeItem) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "otoha-outfit") ?? .zip]
+        panel.nameFieldStringValue = "\(item.spec.name).otoha-outfit"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try library.exportOutfitPackage(item, to: url)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } catch {
+            library.error = "导出服饰分享包失败。" + error.localizedDescription
+        }
+    }
     func importWardrobe(_ kind:WardrobeImport) {
         let picker=NSOpenPanel();picker.allowsMultipleSelection=false
         switch kind {
         case .folder:
             picker.canChooseDirectories=true;picker.canChooseFiles=false;picker.prompt="导入服饰"
             picker.message="选择包含 item.json 的服饰文件夹"
+        case .package:
+            picker.allowedContentTypes=[UTType(filenameExtension:"otoha-outfit") ?? .zip];picker.prompt="导入服饰包"
+            picker.message="选择 .otoha-outfit 单文件服饰分享包（也可直接拖放到桌宠身上）"
         case .overlay,.mask:
             picker.allowedContentTypes=[.png,.tiff,.jpeg];picker.prompt="导入"
             picker.message="图片要按当前角色的 UV 布局绘制，可先导出 UV 模板"
@@ -383,17 +415,81 @@ struct SettingsView:View {
                     .font(.caption).foregroundStyle(.secondary)
                 AppRulesEditor(library:library)
             }
+            Section("光影与氛围") {
+                Picker("场景光影", selection: $library.lightingMode) {
+                    ForEach(LightingMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                Toggle("脚底柔和接触阴影", isOn: $library.footShadow)
+                Toggle("深夜打哈欠与催睡提醒（23:00–04:00）", isOn: $library.lateNightReminder)
+                Text("「跟随昼夜与外观」会在清晨呈暖光、白天呈自然光、黄昏呈暖橙、深夜切为柔和台灯光，并随 macOS 深浅色微调明暗。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("音乐伴舞") {
-                Toggle("网易云音乐播放时自动伴舞", isOn:$library.musicDance)
+                Toggle("音乐播放时自动伴舞", isOn:$library.musicDance)
                 if library.musicDance {
+                    Picker("音频来源", selection: $library.musicSourceMode) {
+                        ForEach(MusicSourceMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }
+                    Picker("舞风锁定", selection: $library.danceStyleFilter) {
+                        ForEach(DanceStyleFilter.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
                     Toggle("跟随音乐节奏卡点与选舞", isOn:$library.musicBeatSync)
                     Toggle("显示节拍光环与音符特效", isOn:$library.musicEffects)
+                    Toggle("听歌时自动戴上耳机", isOn:$library.musicAutoHeadphones)
+                    Toggle("切歌时气泡提示歌名", isOn:$library.musicTrackBubble)
+                    Picker("伴舞自动换装", selection: $library.musicOutfitPresetID) {
+                        Text("保持当前穿搭").tag("")
+                        ForEach(library.outfitPresets(for: library.active)) { preset in
+                            Text(preset.name).tag(preset.id)
+                        }
+                    }
                     if !library.musicStatusText.isEmpty {
                         Label(library.musicStatusText, systemImage:"music.note")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("节奏同步只在本机实时分析网易云音乐的音频节拍，不录音、不保存；未授予音频分析权限时仍会随播放自动伴舞。")
+                    Text("支持网易云音乐、Apple Music、Spotify、QQ 音乐及浏览器网页播放；节奏分析仅在本机实时完成，不录音、不保存。")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("陪伴里程碑") {
+                let stats = library.companionStats
+                HStack(spacing: 18) {
+                    VStack(alignment: .leading) {
+                        Text("\(stats.dayCount) 天").font(.headline).monospacedDigit()
+                        Text("陪伴天数").font(.caption).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("\(stats.musicMinutes) 分钟").font(.headline).monospacedDigit()
+                        Text("听歌伴舞").font(.caption).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("\(stats.completedTasks) 条").font(.headline).monospacedDigit()
+                        Text("完成待办").font(.caption).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading) {
+                        Text("\(stats.totalPhotosTaken) 张").font(.headline).monospacedDigit()
+                        Text("4K 明信片").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                ForEach(CompanionMilestone.evaluate(stats)) { m in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Image(systemName: m.unlocked ? "checkmark.seal.fill" : "lock.fill")
+                                .foregroundStyle(m.unlocked ? Color.accentColor : Color.secondary)
+                            Text(m.title).fontWeight(.medium)
+                            Spacer()
+                            Text(m.currentText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        ProgressView(value: m.progress)
+                        Text("\(m.detail) · \(m.rewardTitle)")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.vertical, 2)
                 }
             }
             Section("日历") {
@@ -688,7 +784,7 @@ private struct ActionList<Row:View>:View {
     }
 }
 
-private struct ActionPicker:View {
+struct ActionPicker:View {
     @Binding var selection:String
     let label:String
     var emptyTitle:String?

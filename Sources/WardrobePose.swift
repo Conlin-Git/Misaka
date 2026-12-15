@@ -223,9 +223,11 @@ final class WardrobePose {
             }
         }
         let map = Dictionary(uniqueKeysWithValues: bones.enumerated().map { ($0.element.name, $0.offset) })
+
+        // Rest both hands gently ON TOP of the thigh-draped pleated skirt.
         let targets: [(side: String, sign: Float, wrist: Point)] = [
-            ("Left",  1, Point( 0.068, 0.514, 0.118)),
-            ("Right", -1, Point(-0.056, 0.512, 0.132))
+            ("Left",  1, Point( 0.046, 0.484, 0.148)),
+            ("Right", -1, Point(-0.038, 0.482, 0.156))
         ]
         for t in targets {
             guard let arm = map["mixamorig:" + t.side + "Arm"],
@@ -250,10 +252,10 @@ final class WardrobePose {
             let lowerDelta = simd_quatf(from: movedWristDir, to: unit(newWrist - newElbow))
             let newLower = simd_normalize(lowerDelta * upperDelta * wRot[fore])
 
-            // Aim the palm gently forward and slightly down so fingers rest on top of the skirt.
+            // Aim the palm forward and gently along the thigh slope so fingers rest cleanly on top of the skirt.
             let oldHandRot = simd_normalize(lowerDelta * upperDelta * wRot[hand])
             let curFingerDir = unit(oldHandRot.act(pose[mid].position))
-            let wantFingerDir = unit(Point(-t.sign * 0.20, -0.18, 0.96))
+            let wantFingerDir = unit(Point(-t.sign * 0.22, 0.08, 0.97))
             let handDelta = simd_quatf(from: curFingerDir, to: wantFingerDir)
             let newHand = simd_normalize(handDelta * oldHandRot)
 
@@ -262,6 +264,15 @@ final class WardrobePose {
             pose[arm].rotation = simd_normalize(pRot.inverse * newUpper)
             pose[fore].rotation = simd_normalize(newUpper.inverse * newLower)
             pose[hand].rotation = simd_normalize(newLower.inverse * newHand)
+
+            // Relax finger curl slightly so fingertips rest on the skirt surface instead of poking downward.
+            for finger in ["Index", "Middle", "Ring", "Pinky"] {
+                for seg in 1...3 {
+                    if let fIdx = map["mixamorig:" + t.side + "Hand" + finger + "\(seg)"] {
+                        pose[fIdx].rotation = simd_slerp(character.rest[fIdx].rotation, pose[fIdx].rotation, 0.45)
+                    }
+                }
+            }
         }
     }
 }

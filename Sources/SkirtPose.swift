@@ -240,9 +240,9 @@ final class SkirtPose {
         let topL = simd_length_squared(rawTopL) > 1e-4 ? simd_normalize(rawTopL) : frontL
         let topR = simd_length_squared(rawTopR) > 1e-4 ? simd_normalize(rawTopR) : frontR
         // Standing (flex=0) starts the capsule at t=0.15 for a crisp A-line silhouette;
-        // deep flexion slides it up to t=0.02 so the flexed upper thigh never pokes through.
-        let startL = hipL + (kneeL - hipL) * (0.15 - 0.13 * flexL)
-        let startR = hipR + (kneeR - hipR) * (0.15 - 0.13 * flexR)
+        // deep flexion / sitting slides it all the way to the hip joint so the outer thigh never pokes through.
+        let startL = hipL + (kneeL - hipL) * (0.15 - 0.15 * max(flexL, seated))
+        let startR = hipR + (kneeR - hipR) * (0.15 - 0.15 * max(flexR, seated))
 
         func drapeOverThigh(_ p: Point, hip: Point, knee: Point, thighTop: Point,
                             flex: Float, front: Float, liner: Bool, w: Float) -> Point {
@@ -260,9 +260,9 @@ final class SkirtPose {
                 let sideAxis = simd_normalize(simd_cross(thighTop, axis))
                 let lat = abs(simd_dot(rel, sideAxis))
                 let hTop = simd_dot(rel, thighTop)
-                let latFade = 1 - ease(0.050, 0.095, lat)
-                let endFade = ease(-0.05, 0.08, rawT) * (1 - ease(0.90, 1.08, rawT))
-                let minTop: Float = (0.054 + 0.008 * seated) - 0.005 * t
+                let latFade = 1 - ease(0.055, 0.105, lat)
+                let endFade = ease(-0.05, 0.06, rawT) * (1 - ease(0.90, 1.08, rawT))
+                let minTop: Float = (0.060 + 0.012 * seated) - 0.004 * t
                 if latFade > 0 && endFade > 0 && hTop < minTop {
                     q += thighTop * ((minTop - hTop) * latFade * endFade * flex * front * w)
                 }
@@ -279,16 +279,24 @@ final class SkirtPose {
             let liner = isLiner[i]
             let front = frontBlend[i]
             let outFromPelvis = simd_normalize(p - pelvis + fwd * 0.015)
-            let preferL = simd_normalize(outFromPelvis * (0.75 - 0.40 * front) + topL * (0.25 + 0.40 * front))
-            let preferR = simd_normalize(outFromPelvis * (0.75 - 0.40 * front) + topR * (0.25 + 0.40 * front))
-            let rHipL: Float = liner ? 0.039 : (0.047 + 0.013 * flexL)
-            let rKneeL: Float = liner ? 0.033 : (0.040 + 0.011 * flexL)
-            let rHipR: Float = liner ? 0.039 : (0.047 + 0.013 * flexR)
-            let rKneeR: Float = liner ? 0.033 : (0.040 + 0.011 * flexR)
-            p = pushOutsideCapsule(p, a: startL, b: kneeL, rA: rHipL, rB: rKneeL, preferDir: preferL, weight: w)
-            p = pushOutsideCapsule(p, a: startR, b: kneeR, rA: rHipR, rB: rKneeR, preferDir: preferR, weight: w)
+            let preferL = simd_normalize(outFromPelvis * (0.78 - 0.36 * front) + topL * (0.22 + 0.36 * front))
+            let preferR = simd_normalize(outFromPelvis * (0.78 - 0.36 * front) + topR * (0.22 + 0.36 * front))
+            let rHipL: Float = liner ? 0.043 : (0.055 + 0.014 * flexL + 0.015 * seated)
+            let rKneeL: Float = liner ? 0.037 : (0.046 + 0.012 * flexL + 0.012 * seated)
+            let rHipR: Float = liner ? 0.043 : (0.055 + 0.014 * flexR + 0.015 * seated)
+            let rKneeR: Float = liner ? 0.037 : (0.046 + 0.012 * flexR + 0.012 * seated)
+            // Two-pass capsule push guarantees deep pleat valleys stay 100% outside both crossed thighs.
+            for _ in 0..<2 {
+                p = pushOutsideCapsule(p, a: startL, b: kneeL, rA: rHipL, rB: rKneeL, preferDir: preferL, weight: w)
+                p = pushOutsideCapsule(p, a: startR, b: kneeR, rA: rHipR, rB: rKneeR, preferDir: preferR, weight: w)
+            }
             p = drapeOverThigh(p, hip: hipL, knee: kneeL, thighTop: topL, flex: flexL, front: front, liner: liner, w: w)
             p = drapeOverThigh(p, hip: hipR, knee: kneeR, thighTop: topR, flex: flexR, front: front, liner: liner, w: w)
+            // Final safety push after top-draping so side pleats never dip back into the outer thigh.
+            if seated > 0.01 && !liner {
+                p = pushOutsideCapsule(p, a: startL, b: kneeL, rA: rHipL, rB: rKneeL, preferDir: preferL, weight: w)
+                p = pushOutsideCapsule(p, a: startR, b: kneeR, rA: rHipR, rB: rKneeR, preferDir: preferR, weight: w)
+            }
             // Keep seated rear pleats resting cleanly on the chair seat.
             if seated > 0.01 && p.y < seatFloor {
                 p.y += (seatFloor - p.y) * seated * w

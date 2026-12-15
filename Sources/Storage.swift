@@ -145,14 +145,35 @@ final class Library:ObservableObject {
     @Published var keepVisibleOnExternalDisplay: Bool { didSet { defaults.set(keepVisibleOnExternalDisplay,forKey:"keepVisibleOnExternalDisplay"); onDistractionChange?() } }
     /// Per-application auto-hide or quiet rules keyed by bundle identifier.
     @Published private(set) var appRules: [AppRule]
-    /// Automatically dance when NetEase Cloud Music is playing.
+    /// Automatically dance when music is playing.
     @Published var musicDance: Bool { didSet { defaults.set(musicDance,forKey:"musicDance"); onMusicDanceChange?() } }
-    /// Follow the live tempo and beat of NetEase Cloud Music via local CoreAudio analysis.
+    /// Follow the live tempo and beat of music via local CoreAudio analysis.
     @Published var musicBeatSync: Bool { didSet { defaults.set(musicBeatSync,forKey:"musicBeatSync"); onMusicDanceChange?() } }
     /// Show audio-reactive ground halo, floating notes, and rim lighting while dancing to music.
     @Published var musicEffects: Bool { didSet { defaults.set(musicEffects,forKey:"musicEffects"); onMusicDanceChange?() } }
-    /// Live status string shown in Settings for NetEase Cloud Music dance linkage.
+    /// Which music player(s) trigger automatic dancing.
+    @Published var musicSourceMode: MusicSourceMode { didSet { defaults.set(musicSourceMode.rawValue,forKey:"musicSourceMode"); onMusicDanceChange?() } }
+    /// Optional genre lock for random & music dancing.
+    @Published var danceStyleFilter: DanceStyleFilter { didSet { defaults.set(danceStyleFilter.rawValue,forKey:"danceStyleFilter"); onMusicDanceChange?() } }
+    /// Automatically equip the built-in headphones accessory while dancing to music.
+    @Published var musicAutoHeadphones: Bool { didSet { defaults.set(musicAutoHeadphones,forKey:"musicAutoHeadphones"); onMusicDanceChange?() } }
+    /// Optional outfit preset id to auto-wear while dancing to music (empty = keep current outfit).
+    @Published var musicOutfitPresetID: String { didSet { defaults.set(musicOutfitPresetID,forKey:"musicOutfitPresetID"); onMusicDanceChange?() } }
+    /// Show a gentle bubble with the song title when tracks change during music dancing.
+    @Published var musicTrackBubble: Bool { didSet { defaults.set(musicTrackBubble,forKey:"musicTrackBubble") } }
+    /// Live status string shown in Settings for music dance linkage.
     @Published var musicStatusText: String = ""
+    /// Day/night and appearance-aware lighting mode.
+    @Published var lightingMode: LightingMode { didSet { defaults.set(lightingMode.rawValue,forKey:"lightingMode"); onAtmosphereChange?() } }
+    /// Soft contact shadow beneath the character's feet.
+    @Published var footShadow: Bool { didSet { defaults.set(footShadow,forKey:"footShadow"); onAtmosphereChange?() } }
+    /// Gentle yawn & sleep reminder during late-night hours (23:00–04:00).
+    @Published var lateNightReminder: Bool { didSet { defaults.set(lateNightReminder,forKey:"lateNightReminder") } }
+    /// Saved outfit presets per character profile.
+    @Published private(set) var customOutfitPresets: [String:[OutfitPreset]]
+    /// Local override (set via UserDefaults `unlockAllAccessories`) to unlock all built-in accessories.
+    var unlockAllAccessories: Bool { defaults.bool(forKey: "unlockAllAccessories") }
+    @Published private(set) var companionStats: CompanionStats
     @Published var calendarAlerts: Bool { didSet { defaults.set(calendarAlerts,forKey:"calendarAlerts"); onCalendarChange?() } }
     @Published var calendarLead: Int { didSet { defaults.set(calendarLead,forKey:"calendarLead"); onCalendarChange?() } }
     /// Seconds between automatic actions from the desktop rotation.
@@ -180,6 +201,8 @@ final class Library:ObservableObject {
     var onHotKeysChange: (() -> Void)?
     var onDistractionChange: (() -> Void)?
     var onMusicDanceChange: (() -> Void)?
+    var onAtmosphereChange: (() -> Void)?
+    var onMilestoneUnlocked: ((CompanionMilestone) -> Void)?
     @Published private(set) var desktopSize: Double
     var onDesktopSizeChange: (() -> Void)?
     var onCompanionChange: (() -> Void)?
@@ -225,6 +248,21 @@ final class Library:ObservableObject {
         musicDance = flag("musicDance",true)
         musicBeatSync = flag("musicBeatSync",true)
         musicEffects = flag("musicEffects",true)
+        musicSourceMode = defaults.string(forKey:"musicSourceMode").flatMap(MusicSourceMode.init(rawValue:)) ?? .auto
+        danceStyleFilter = defaults.string(forKey:"danceStyleFilter").flatMap(DanceStyleFilter.init(rawValue:)) ?? .all
+        musicAutoHeadphones = flag("musicAutoHeadphones",true)
+        musicOutfitPresetID = defaults.string(forKey:"musicOutfitPresetID") ?? ""
+        musicTrackBubble = flag("musicTrackBubble",true)
+        lightingMode = defaults.string(forKey:"lightingMode").flatMap(LightingMode.init(rawValue:)) ?? .auto
+        footShadow = flag("footShadow",true)
+        lateNightReminder = flag("lateNightReminder",true)
+        customOutfitPresets = defaults.data(forKey:"customOutfitPresets")
+            .flatMap { try? JSONDecoder().decode([String:[OutfitPreset]].self, from:$0) } ?? [:]
+        var loadedStats = defaults.data(forKey:"companionStats")
+            .flatMap { try? JSONDecoder().decode(CompanionStats.self, from:$0) } ?? CompanionStats()
+        _ = loadedStats.recordToday()
+        companionStats = loadedStats
+        defaults.set(try? JSONEncoder().encode(loadedStats), forKey:"companionStats")
         calendarAlerts = flag("calendarAlerts",false)
         calendarLead = Self.calendarLeadChoices.contains(defaults.integer(forKey:"calendarLead")) ? defaults.integer(forKey:"calendarLead") : 10
         autoPlaySeconds = Self.autoPlayChoices.contains(defaults.integer(forKey:"autoPlaySeconds")) ? defaults.integer(forKey:"autoPlaySeconds") : 15
@@ -278,6 +316,52 @@ final class Library:ObservableObject {
         defaults.set(try? JSONEncoder().encode(appRules), forKey: "appRules")
         onDistractionChange?()
     }
+
+    // MARK: Outfit Presets
+
+    func outfitPresets(for profile: String) -> [OutfitPreset] {
+        let builtins = profile == "original" ? OutfitPreset.originalDefaults : []
+        return builtins + (customOutfitPresets[profile] ?? [])
+    }
+
+    @discardableResult
+    func saveOutfitPreset(name: String, outfit: Outfit, profile: String) -> OutfitPreset {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preset = OutfitPreset(id: "preset-" + UUID().uuidString, name: trimmed.isEmpty ? "我的搭配" : trimmed, outfit: outfit, isBuiltin: false)
+        var list = customOutfitPresets[profile] ?? []
+        list.append(preset)
+        customOutfitPresets[profile] = list
+        defaults.set(try? JSONEncoder().encode(customOutfitPresets), forKey: "customOutfitPresets")
+        return preset
+    }
+
+    func deleteOutfitPreset(id: String, profile: String) {
+        var list = customOutfitPresets[profile] ?? []
+        list.removeAll { $0.id == id }
+        customOutfitPresets[profile] = list.isEmpty ? nil : list
+        defaults.set(try? JSONEncoder().encode(customOutfitPresets), forKey: "customOutfitPresets")
+        if musicOutfitPresetID == id { musicOutfitPresetID = "" }
+    }
+
+    // MARK: Companion Stats & Milestones
+
+    func updateCompanionStats(_ mutate: (inout CompanionStats) -> Void) {
+        let before = Set(CompanionMilestone.evaluate(companionStats).filter(\.unlocked).map(\.id))
+        var next = companionStats
+        mutate(&next)
+        guard next != companionStats else { return }
+        companionStats = next
+        defaults.set(try? JSONEncoder().encode(next), forKey: "companionStats")
+        let after = CompanionMilestone.evaluate(next)
+        for m in after where m.unlocked && !before.contains(m.id) {
+            onMilestoneUnlocked?(m)
+        }
+    }
+
+    func recordCompanionToday() { updateCompanionStats { _ = $0.recordToday() } }
+    func addMusicCompanionSeconds(_ seconds: Double) { updateCompanionStats { $0.addMusic(seconds: seconds) } }
+    func recordTaskCompletedMilestone() { updateCompanionStats { $0.recordTaskCompleted() } }
+    func recordPhotoTakenMilestone() { updateCompanionStats { $0.recordPhotoTaken() } }
     func isFavorite(_ action: String, profile: String) -> Bool { favorites[profile]?.contains(action) ?? false }
     func setFavorite(_ action: String, profile: String, on: Bool) {
         var list = favorites[profile] ?? []

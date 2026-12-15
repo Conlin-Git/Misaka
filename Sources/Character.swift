@@ -962,6 +962,45 @@ final class Player {
         tick(time)
         _ = begin(next,at:time,repeating:repeating)
     }
+    /// Optional genre lock applied to random dancing and music dancing.
+    var danceStyleFilter: DanceStyleFilter = .all
+    private var activeDanceShow: [PetAction] {
+        let filtered = PetAction.danceShow.filter { danceStyleFilter.matches($0) }
+        return filtered.isEmpty ? PetAction.danceShow : filtered
+    }
+    /// Immediately switches to another dance in the active style filter.
+    func nextDance(at time: Double) {
+        guard isDancing else { startDancing(at: time); return }
+        tick(time)
+        let show = activeDanceShow
+        guard !show.isEmpty else { return }
+        if !musicState.rhythmActive {
+            let candidates = show.filter { $0 != action }
+            if let picked = candidates.randomElement() ?? show.first,
+               begin(picked, at: time, repeating: false, dance: true) {
+                isDancing = true
+                return
+            }
+        }
+        advanceDance(at: time)
+    }
+    /// Samples and holds an exact frame (`0...1`) of `action` (used by Pose Mode and 4K Postcard Studio).
+    func freezePose(_ next: PetAction, fraction: Double) {
+        do { try character.prepare(next) } catch { return }
+        isDancing = false
+        loopDance = false
+        repeating = true
+        action = next
+        let dur = max(0.001, character.duration(next))
+        let clamped = min(1.0, max(0.0, fraction))
+        let t = dur * clamped
+        sample(next, t, into: &pose)
+        character.apply(pose)
+        clipTime = t
+        start = ProcessInfo.processInfo.systemUptime - t
+        enter = 0
+        length = dur
+    }
     func startDancing(at time:Double, loop:Bool=false) {
         if isDancing {
             if loop { loopDance = true }
@@ -973,7 +1012,7 @@ final class Player {
         advanceDance(at:time)
     }
     private func pickEnergyMatchedDance(forceHype: Bool = false) -> PetAction? {
-        let show = PetAction.danceShow
+        let show = activeDanceShow
         guard !show.isEmpty else { return nil }
         let targetEnergy: ClosedRange<Int>
         if forceHype {
@@ -995,7 +1034,7 @@ final class Player {
     }
 
     private func advanceDance(at time:Double, forceHype: Bool = false) {
-        let show = PetAction.danceShow
+        let show = activeDanceShow
         guard !show.isEmpty else { isDancing = false; loopDance = false; return }
         if musicState.rhythmActive {
             for _ in 0..<8 {
