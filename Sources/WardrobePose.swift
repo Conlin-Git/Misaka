@@ -43,12 +43,14 @@ final class WardrobePose {
 
     func fit(_ pose:inout [Transform], action:PetAction, time:Double) {
         if action.rawValue == "Air_Squat" { fitSquat(&pose) }
+        if action.rawValue == "Crouch_Idle_02_Looking_Around" { fitCrouch(&pose) }
         knees.fit(&pose,action:action,time:time)
-        if action != .sit && action.rawValue != "Air_Squat" {
+        if action != .sit && action.rawValue != "Air_Squat" && action.rawValue != "Crouch_Idle_02_Looking_Around" {
             for chain in chains { fitAnkle(&pose,chain:chain) }
         }
         feet.fit(&pose,action:action,time:time)
         waist.fit(&pose,action:action,time:time,denim:denim,tee:tee)
+        if action == .sit && !denim { fitSkirtSitHands(&pose) }
         // The source salsa capture flips palm roll across the ±180°
         // branch in a single frame. Follow the shorter arc between the
         // neighbouring stable keys before distributing that roll.
@@ -124,6 +126,142 @@ final class WardrobePose {
             pose[thigh].rotation=pelvis.rotation.inverse*upper
             pose[shin].rotation=upper.inverse*lower
             pose[foot].rotation=lower.inverse*shoe
+        }
+    }
+
+    /// Refines `Crouch_Idle_02_Looking_Around` strictly on top of its original wide staggered stance:
+    /// preserves each frame's original foot positions and open knee directions while gently easing
+    /// the hip pinch and backward pelvis drop for smoother glute, thigh and calf lines.
+    private func fitCrouch(_ pose: inout [Transform]) {
+        let rest = character.rest
+        let bones = character.info.bones
+        // 1. Snapshot each leg's original world ankle and knee positions from the source pose.
+        let origPelvis = pose[hips]
+        var origAnkles = [Point]()
+        var origKnees = [Point]()
+        var origFeet = [simd_quatf]()
+        for chain in chains {
+            let thigh = chain[0], shin = chain[1], foot = chain[2]
+            let hip = origPelvis.position + origPelvis.rotation.act(pose[thigh].position * origPelvis.scale)
+            let upperW = simd_normalize(origPelvis.rotation * pose[thigh].rotation)
+            let knee = hip + upperW.act(pose[shin].position * origPelvis.scale)
+            let lowerW = simd_normalize(upperW * pose[shin].rotation)
+            let ankle = knee + lowerW.act(pose[foot].position * origPelvis.scale)
+            let footW = simd_normalize(lowerW * pose[foot].rotation)
+            origKnees.append(knee)
+            origAnkles.append(ankle)
+            origFeet.append(footW)
+        }
+
+        // 2. Subtle pelvis lift & pitch relaxation (~7 deg) to smooth the hip-to-glute curve
+        // without changing the character's crouch height or upper-body posture.
+        pose[hips].position += Point(0, 0.018, 0.018)
+        let softenPitch = simd_quatf(angle: -0.12, axis: Point(1, 0, 0))
+        pose[hips].rotation = simd_normalize(softenPitch * pose[hips].rotation)
+        if let spine = bones.firstIndex(where: { $0.name == "mixamorig:Spine" }) {
+            pose[spine].rotation = simd_normalize(pose[spine].rotation * simd_quatf(angle: 0.10, axis: Point(1, 0, 0)))
+        }
+
+        // 3. Re-solve each leg to its EXACT original ankle position and original knee bend plane,
+        // keeping the wide staggered stance 100% intact with cleaner thigh/calf alignment.
+        let pelvis = pose[hips]
+        for (side, chain) in chains.enumerated() {
+            let thigh = chain[0], shin = chain[1], foot = chain[2]
+            let hip = pelvis.position + pelvis.rotation.act(pose[thigh].position * pelvis.scale)
+            let ankle = origAnkles[side]
+            let axis = unit(ankle - hip)
+            let a = simd_length(pose[shin].position * pelvis.scale)
+            let b = simd_length(pose[foot].position * pelvis.scale)
+            let distance = min(a + b - 0.004, max(abs(a - b) + 0.004, simd_distance(hip, ankle)))
+            let along = (a * a - b * b + distance * distance) / (2 * distance)
+            // Keep the original knee plane, nudging just 10% forward/up so the knee line stays poised.
+            let rawPole = origKnees[side] - hip
+            let pole = unit(rawPole) + Point(0, 0.06, 0.10)
+            let forward = unit(pole - axis * simd_dot(pole, axis))
+            let knee = hip + axis * along + forward * sqrt(max(0, a * a - along * along))
+            let across = unit(simd_cross(forward, axis))
+
+            func rotation(_ bind: simd_quatf, _ end: Int, _ direction: Point) -> simd_quatf {
+                let down = unit(bind.act(rest[end].position))
+                func basis(_ down: Point, _ right: Point) -> simd_quatf {
+                    let front = unit(simd_cross(down, right))
+                    return simd_quatf(simd_float3x3(simd_cross(front, down), -down, front))
+                }
+                return basis(unit(direction), across) * basis(down, Point(1, 0, 0)).inverse * bind
+            }
+
+            let upperBind = rest[hips].rotation * rest[thigh].rotation
+            let lowerBind = upperBind * rest[shin].rotation
+            let upper = rotation(upperBind, shin, knee - hip)
+            let lower = rotation(lowerBind, foot, ankle - knee)
+            pose[thigh].rotation = simd_normalize(pelvis.rotation.inverse * upper)
+            pose[shin].rotation = simd_normalize(upper.inverse * lower)
+            pose[foot].rotation = simd_normalize(lower.inverse * origFeet[side])
+        }
+    }
+
+    /// In skirt SideSit, the raw hands drop underneath the pleated skirt. Place both
+    /// hands lightly on top of the skirt over her crossed lap so they press the skirt
+    /// onto her thighs without penetrating the pleats.
+    private func fitSkirtSitHands(_ pose: inout [Transform]) {
+        let bones = character.info.bones
+        let count = bones.count
+        guard pose.count == count else { return }
+        var wPos = [Point](repeating: .zero, count: count)
+        var wRot = [simd_quatf](repeating: simd_quatf(real: 1, imag: .zero), count: count)
+        var wScale = [Point](repeating: Point(repeating: 1), count: count)
+        for i in 0..<count {
+            let p = bones[i].parent
+            if p < 0 {
+                wPos[i] = pose[i].position
+                wRot[i] = pose[i].rotation
+                wScale[i] = pose[i].scale
+            } else {
+                wPos[i] = wPos[p] + wRot[p].act(pose[i].position * wScale[p])
+                wRot[i] = simd_normalize(wRot[p] * pose[i].rotation)
+                wScale[i] = wScale[p] * pose[i].scale
+            }
+        }
+        let map = Dictionary(uniqueKeysWithValues: bones.enumerated().map { ($0.element.name, $0.offset) })
+        let targets: [(side: String, sign: Float, wrist: Point)] = [
+            ("Left",  1, Point( 0.068, 0.514, 0.118)),
+            ("Right", -1, Point(-0.056, 0.512, 0.132))
+        ]
+        for t in targets {
+            guard let arm = map["mixamorig:" + t.side + "Arm"],
+                  let fore = map["mixamorig:" + t.side + "ForeArm"],
+                  let hand = map["mixamorig:" + t.side + "Hand"],
+                  let mid = map["mixamorig:" + t.side + "HandMiddle2"] else { continue }
+            let shoulder = wPos[arm], elbow = wPos[fore], wrist = wPos[hand]
+            let la = simd_distance(shoulder, elbow), lb = simd_distance(elbow, wrist)
+            guard la > 1e-4, lb > 1e-4 else { continue }
+            let delta = t.wrist - shoulder
+            let dist = min(la + lb - 1e-4, max(abs(la - lb) + 1e-4, simd_length(delta)))
+            let axis = unit(delta)
+            let pole = Point(t.sign * 0.72, -0.32, -0.62)
+            let bendDir = unit(pole - axis * simd_dot(pole, axis))
+            let along = (la * la - lb * lb + dist * dist) / (2 * dist)
+            let newElbow = shoulder + axis * along + bendDir * sqrt(max(0, la * la - along * along))
+            let newWrist = shoulder + axis * dist
+
+            let upperDelta = simd_quatf(from: unit(elbow - shoulder), to: unit(newElbow - shoulder))
+            let newUpper = simd_normalize(upperDelta * wRot[arm])
+            let movedWristDir = unit(upperDelta.act(wrist - elbow))
+            let lowerDelta = simd_quatf(from: movedWristDir, to: unit(newWrist - newElbow))
+            let newLower = simd_normalize(lowerDelta * upperDelta * wRot[fore])
+
+            // Aim the palm gently forward and slightly down so fingers rest on top of the skirt.
+            let oldHandRot = simd_normalize(lowerDelta * upperDelta * wRot[hand])
+            let curFingerDir = unit(oldHandRot.act(pose[mid].position))
+            let wantFingerDir = unit(Point(-t.sign * 0.20, -0.18, 0.96))
+            let handDelta = simd_quatf(from: curFingerDir, to: wantFingerDir)
+            let newHand = simd_normalize(handDelta * oldHandRot)
+
+            let armParent = bones[arm].parent
+            let pRot = armParent >= 0 ? wRot[armParent] : simd_quatf(real: 1, imag: .zero)
+            pose[arm].rotation = simd_normalize(pRot.inverse * newUpper)
+            pose[fore].rotation = simd_normalize(newUpper.inverse * newLower)
+            pose[hand].rotation = simd_normalize(newLower.inverse * newHand)
         }
     }
 }

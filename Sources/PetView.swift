@@ -33,7 +33,8 @@ final class PetView: NSView {
     var animated:Bool {imported?.canAnimate ?? true}
     func show(_ model:ImportedModel?, profile:Profile) {
         let now=ProcessInfo.processInfo.systemUptime
-        drawer.expectNewContent()
+        let sameBuiltin = (model == nil && imported == nil)
+        if !sameBuiltin { drawer.expectNewContent() }
         flickEffect?.hide()
         player.keepsHandsClear=model == nil
         player.resetToIdle(at:now)
@@ -44,21 +45,26 @@ final class PetView: NSView {
         gazeVelocity = .zero
         lastGazeTime=now
         player.character.look(.zero)
-        if imported != nil { springs?.restorePose() }
-        imported?.root.removeFromParentNode()
-        undress()
-        imported=model
-        player.wardrobePose=model == nil ? WardrobePose(player.character) : nil
-        player.character.usesSkirtSit = true
-        player.character.root.isHidden=model != nil
-        if let model {
-            scene?.rootNode.addChildNode(model.root)
-            model.bind(to:player.character,overrides:profile.mapping)
-            model.apply(source:player.character)
+        if !sameBuiltin {
+            if imported != nil { springs?.restorePose() }
+            imported?.root.removeFromParentNode()
+            undress()
+            imported=model
+            player.wardrobePose=model == nil ? WardrobePose(player.character) : nil
+            player.character.usesSkirtSit = true
+            player.character.root.isHidden=model != nil
+            if let model {
+                scene?.rootNode.addChildNode(model.root)
+                model.bind(to:player.character,overrides:profile.mapping)
+                model.apply(source:player.character)
+            }
+            buildSprings()
+        } else {
+            if player.wardrobePose == nil { player.wardrobePose = WardrobePose(player.character) }
+            if springs == nil { buildSprings() }
         }
         slots=profile.slots.compactMap{PetAction(rawValue:$0)}
         yaw=profile.yaw;updateCamera()
-        buildSprings()
         setAccessibilityLabel(profile.name+"，点击播放动作")
     }
     // MARK: Outfit

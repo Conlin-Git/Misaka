@@ -6,13 +6,20 @@ enum FaceMood: String, CaseIterable {
     init(action: PetAction?) {
         guard let action else { self = .neutral; return }
         switch action.rawValue {
-        case "Annoyed", "VendingKick": self = .angry
-        case "CrossPeace", "Jump", "Clap", "Standing_Clap", "Waving", "Standing_Thumbs_Up", "Agreeing": self = .smile
-        case "Cheering", "Silly_Dancing", "Silly_Dancing_2", "Chicken_Dance", "Ymca_Dance": self = .delighted
-        case "Bashful", "HairBrush": self = .shy
-        case "Pouting": self = .pout
-        case "Being_Cocky", "Cocky_Head_Turn", "Catwalk_Idle", "Catwalk_Walk", "CoinToss": self = .confident
-        case "Pointing_Forward", "Crouch_Idle_02_Looking_Around", "Throwing_Dice": self = .focused
+        case "Annoyed", "VendingKick", "Roundhouse_Kick": self = .angry
+        case "CrossPeace", "Jump", "Clap", "Standing_Clap", "Waving", "Waving_2", "Hand_Raising",
+             "Standing_Thumbs_Up", "Agreeing", "Quick_Formal_Bow", "Happy_Idle", "Happy_Hand_Gesture",
+             "Victory_Idle", "Thankful", "Weight_Shift": self = .smile
+        case "Cheering", "Laughing", "Victory", "Excited", "Happy", "Singing", "Guitar_Playing",
+             "Silly_Dancing", "Silly_Dancing_2", "Chicken_Dance", "Ymca_Dance": self = .delighted
+        case "Bashful", "HairBrush", "Blow_A_Kiss": self = .shy
+        case "Pouting", "Dismissing_Gesture", "Shrugging": self = .pout
+        case "Being_Cocky", "Cocky_Head_Turn", "Catwalk_Idle", "Catwalk_Idle_01", "Catwalk_Walk",
+             "CoinToss", "Salute", "Rapping", "Playing_Drums": self = .confident
+        case "Pointing_Forward", "Crouch_Idle_02_Looking_Around", "Throwing_Dice",
+             "Thinking", "Texting", "Casting_Spell", "CoinFlick", "Arm_Gesture": self = .focused
+        case "SideSit": self = .smile
+        case "Yawn": self = .neutral
         default:
             if action.rawValue.hasPrefix("Thriller_") { self = .focused; return }
             switch action.category.id {
@@ -83,23 +90,69 @@ struct FaceMotion {
                 // eased response coincides with the highest part of the jump.
                 target.lips.z = action == .jump ? Float(0.84*exp(-pow((t-0.77)/0.24,2))) : 0.52+0.3*beat
                 target.eyes.y += 0.17*target.lips.z
+            case "Laughing":
+                // Rhythmic joyful laugh with wide-open smiling mouth and squinted happy eyes.
+                let laugh = Float(0.5-0.5*cos(t*2*Double.pi*2.65))
+                target.lips.z = 0.56+0.36*laugh
+                target.lips.x = 15+2*laugh
+                target.eyes.x += 0.14+0.12*laugh
+                target.eyes.y += 0.18+0.14*laugh
+                target.eyes.w = 0.78
+            case "Victory", "Excited", "Happy":
+                target.lips.z = 0.44+0.36*beat
+                target.eyes.y += 0.14*target.lips.z
+            case "Singing", "Rapping":
+                let phrase = Float(0.5-0.5*cos(t*2*Double.pi*2.3))
+                target.lips.z = 0.24+0.52*phrase
+                target.eyes.y += 0.08*phrase
+            case "Guitar_Playing", "Playing_Drums":
+                target.lips.z = 0.26+0.34*beat
+                target.eyes.y += 0.10*beat
+            case "Yawn":
+                // Smooth wide-open yawn peaking in the middle of the clip with sleepy droopy eyelids.
+                let peak = Float(exp(-pow((t-3.6)/1.35,2)))
+                target.lips.z = 0.88*peak
+                target.lips.x = 2-4*peak
+                target.lips.y = 35-13*peak
+                target.eyes.x += 0.46*peak
+                target.eyes.y += 0.12*peak
+            case "Blow_A_Kiss":
+                let kiss = Float(exp(-pow((t-1.9)/0.55,2)))
+                target.lips.y = 24-8*kiss
+                target.lips.z = 0.22*kiss
+                target.eyes.x += 0.35*kiss
+                target.eyes.w = 0.96
             case "Air_Squat":
                 target.lips.z=Float(0.25*exp(-pow((t-0.97)/0.29,2)))
                 target.eyes.z+=0.42*target.lips.z
-            case "Run":
-                target.lips.z=0.10+0.13*beat
-            case "Waving", "Clap", "Standing_Clap", "Standing_Thumbs_Up":
-                target.lips.z = 0.13+0.19*beat
-                target.eyes.y += 0.06*beat
+            case "Run", "Warming_Up", "Jumping_Jacks", "Backflip", "Cartwheel", "Neck_Stretching":
+                target.lips.z=0.12+0.16*beat
+                target.eyes.z += 0.12*beat
+            case "Waving", "Waving_2", "Hand_Raising", "Clap", "Standing_Clap", "Standing_Thumbs_Up",
+                 "Happy_Hand_Gesture", "Happy_Idle", "Victory_Idle", "Thankful", "Quick_Formal_Bow":
+                target.lips.z = 0.14+0.22*beat
+                target.eyes.y += 0.07*beat
             case "Bashful", "HairBrush":
                 target.eyes.x += Float(0.55*exp(-pow((t-0.70)/0.24,2)))
-            case "Annoyed", "VendingKick":
+            case "Annoyed", "VendingKick", "Roundhouse_Kick":
                 target.eyes.z *= 0.84+0.16*beat
-                target.lips.z = 0.16*beat
+                target.lips.z = 0.18*beat
+            case "Shrugging", "Dismissing_Gesture":
+                target.lips.w = 4.5
+                target.lips.z = 0.10+0.14*beat
+                target.eyes.z += 0.15*beat
+            case "Thinking", "Texting", "Casting_Spell":
+                target.eyes.z += 0.14*beat
+                target.lips.z = 0.06*beat
             default:
                 if action.isDance {
-                    target.lips.x += 1.4*beat
-                    target.eyes.y += 0.06*beat
+                    target.lips.x += 1.6*beat
+                    target.eyes.y += 0.08*beat
+                    if mood == .smile || mood == .delighted {
+                        target.lips.z = max(target.lips.z, 0.12+0.18*beat)
+                    } else if mood == .confident {
+                        target.lips.z = max(target.lips.z, 0.06+0.10*beat)
+                    }
                 }
             }
         }
