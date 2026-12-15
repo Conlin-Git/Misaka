@@ -217,6 +217,16 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
     let extUserHidden = DistractionPolicy.evaluate(.init(userHidden:true, isExternalDisplay:true))
     try check(extUserHidden.hidden && !extUserHidden.hiddenByAutoRule,"手动隐藏在外接显示器上依然生效")
 
+    // 2b. Screen-recording tools (SnipGo, replayd, screencaptureui, etc.) must not trigger call/fullscreen hiding.
+    try check(CallProbe.isIgnoredAudioInput(bundleID:"local.snipgo.app", processName:"SnipGo"),"SnipGo 录屏音频采集不触发通话勿扰")
+    try check(CallProbe.isIgnoredAudioInput(bundleID:"com.apple.replayd", processName:"replayd"),"ScreenCaptureKit replayd 不触发通话勿扰")
+    try check(CallProbe.isIgnoredAudioInput(bundleID:nil, processName:"SnipGo"),"按进程名也能排除 SnipGo 录屏")
+    try check(!CallProbe.isIgnoredAudioInput(bundleID:"us.zoom.xos", processName:"zoom.us"),"真实会议应用仍会触发通话勿扰")
+    try check(!CallProbe.isIgnoredAudioInput(bundleID:"com.tencent.xinWeChat", processName:"WeChat"),"微信语音通话仍会触发通话勿扰")
+    try check(WindowProbe.isIgnoredFullScreenOwner("SnipGo"),"SnipGo 录屏选区/叠加层不触发全屏自动隐藏")
+    try check(WindowProbe.isIgnoredFullScreenOwner("screencaptureui"),"系统截屏录屏层不触发全屏自动隐藏")
+    try check(!WindowProbe.isIgnoredFullScreenOwner("Keynote"),"正常全屏应用仍会触发自动隐藏")
+
     // 3. ActionShuffleBag: plays all 170+ actions without repeat, then starts a fresh non-repeating cycle.
     let pool = PetAction.allCases.filter { $0.rawValue != "Breathing_Idle" }
     try check(pool.count >= 170,"动作库包含 170 个以上可自动轮播的动作")

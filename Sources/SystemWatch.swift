@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import CoreAudio
 import CoreMediaIO
 import CoreVideo
+import Darwin
 import EventKit
 
 /// Seconds since the last keyboard, mouse or trackpad input. Needs no permission.
@@ -47,16 +48,25 @@ enum WindowProbe {
     static func fullScreen(on screen: NSScreen) -> Bool {
         fullScreen(covering:screen.frame,primaryTop:NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY)
     }
+    /// Window owners that draw system chrome or screen-recording overlays and should not hide the pet.
+    static func isIgnoredFullScreenOwner(_ owner: String?) -> Bool {
+        guard let owner else { return false }
+        let lower = owner.lowercased()
+        let exact: Set<String> = [
+            "dock", "window server", "systemuiserver", "control center", "wallpaper",
+            "snipgo", "screencaptureui", "screenshot", "cleanshot x", "shottr"
+        ]
+        return exact.contains(lower) || lower.contains("snipgo")
+    }
     /// Safe to call off the main thread: takes the screen's frame and the primary screen's top edge rather than screens.
-    /// Checks all on-screen normal windows (excluding our own process and system shell chrome) so any full-screen app triggers hiding.
+    /// Checks all on-screen normal windows (excluding our own process, system shell chrome, and screen recorders) so any full-screen app triggers hiding.
     static func fullScreen(covering screen: CGRect, primaryTop: CGFloat) -> Bool {
         let selfPID = ProcessInfo.processInfo.processIdentifier
-        let ignoredOwners: Set<String> = ["Dock", "Window Server", "SystemUIServer", "Control Center", "Wallpaper"]
         return windows().contains { info in
             guard let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != selfPID,
                   (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.1 else { return false }
-            if let owner = info[kCGWindowOwnerName as String] as? String, ignoredOwners.contains(owner) { return false }
+            if isIgnoredFullScreenOwner(info[kCGWindowOwnerName as String] as? String) { return false }
             return frame(info,primaryTop:primaryTop).map { abs($0.width-screen.width) < 1 && abs($0.height-screen.height) < 1
                 && $0.intersects(screen) } == true
         }
@@ -80,6 +90,45 @@ enum CallProbe {
         return inputDeviceRunning()
     }
 
+    /// Screen-recording and audio-capture utilities should not be mistaken for a voice/video call or meeting,
+    /// so recording the desktop does not auto-hide the pet or disable dancing/actions.
+    static func isIgnoredAudioInput(bundleID: String?, processName: String?) -> Bool {
+        let bid = bundleID?.lowercased() ?? ""
+        let name = processName?.lowercased() ?? ""
+        if bid.contains("snipgo") || name.contains("snipgo") { return true }
+        let ignoredBundleIDs = [
+            "local.snipgo.app",
+            "com.apple.replayd",
+            "com.apple.screencaptureui",
+            "com.apple.screencapture",
+            "com.apple.quicktimeplayerx",
+            "com.obsproject.obs-studio",
+            "pl.maketheweb.cleanshotx",
+            "cc.maketheweb.cleanshotx",
+            "com.timpler.screenstudio",
+            "cc.ffitch.shottr",
+            "com.wulkano.kap",
+            "com.loom.desktop"
+        ]
+        if !bid.isEmpty, ignoredBundleIDs.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") }) {
+            return true
+        }
+        let ignoredProcessNames: Set<String> = [
+            "snipgo", "replayd", "screencaptureui", "screencapture"
+        ]
+        return !name.isEmpty && ignoredProcessNames.contains(name)
+    }
+
+    private static func processName(for pid: pid_t) -> String? {
+        if let appName = NSRunningApplication(processIdentifier: pid)?.localizedName, !appName.isEmpty {
+            return appName
+        }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let len = proc_name(pid, &buffer, UInt32(buffer.count))
+        guard len > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
     /// True when any process on the system is actively capturing audio input (the same signal as the
     /// macOS orange microphone indicator), independent of which input device it chose.
     @available(macOS 14.2, *)
@@ -94,16 +143,35 @@ enum CallProbe {
         let selfPID = ProcessInfo.processInfo.processIdentifier
         var pidAddr = AudioObjectPropertyAddress(mSelector:kAudioProcessPropertyPID,
                                                  mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        var bundleAddr = AudioObjectPropertyAddress(mSelector:kAudioProcessPropertyBundleID,
+                                                    mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
         address.mSelector = kAudioProcessPropertyIsRunningInput
         return processes.contains { process in
-            var pid = pid_t(0)
-            var pidSize = UInt32(MemoryLayout<pid_t>.size)
-            if AudioObjectGetPropertyData(process,&pidAddr,0,nil,&pidSize,&pid) == noErr, pid == selfPID {
-                return false
-            }
             var running = UInt32(0)
             var got = UInt32(MemoryLayout<UInt32>.size)
-            return AudioObjectGetPropertyData(process,&address,0,nil,&got,&running) == noErr && running != 0
+            guard AudioObjectGetPropertyData(process,&address,0,nil,&got,&running) == noErr, running != 0 else {
+                return false
+            }
+            var pid = pid_t(0)
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            let hasPID = AudioObjectGetPropertyData(process,&pidAddr,0,nil,&pidSize,&pid) == noErr
+            if hasPID, pid == selfPID {
+                return false
+            }
+            var bundleID: String?
+            var cfStr: Unmanaged<CFString>?
+            var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            if AudioObjectGetPropertyData(process,&bundleAddr,0,nil,&bundleSize,&cfStr) == noErr,
+               let bid = cfStr?.takeRetainedValue() as String?, !bid.isEmpty {
+                bundleID = bid
+            } else if hasPID {
+                bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
+            }
+            let procName = hasPID ? processName(for: pid) : nil
+            if isIgnoredAudioInput(bundleID: bundleID, processName: procName) {
+                return false
+            }
+            return true
         }
     }
 
