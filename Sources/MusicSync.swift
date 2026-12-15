@@ -143,11 +143,15 @@ final class NetEaseMusicWatcher {
 
     private let stateLock = OSAllocatedUnfairLock(initialState: MusicState())
     private let trackerLock = OSAllocatedUnfairLock(initialState: MusicBeatTracker())
+    private let tapCallbackLock = OSAllocatedUnfairLock(initialState: 0.0)
     private var tapID: AudioObjectID = kAudioObjectUnknown
     private var aggregateDeviceID: AudioObjectID = kAudioObjectUnknown
     private var ioProcID: AudioDeviceIOProcID?
     private var tappedProcessID: AudioObjectID = kAudioObjectUnknown
+    private var tappedOutputDevice: AudioDeviceID = 0
+    private var tapStartedAt: Double = 0
     private var tapFailed = false
+    private var tapFailedAt: Double = -100
     private var lastPlayingSeen: Double = -10
     private var beatSyncWanted = false
     private var tapSampleRate: Double = 48000
@@ -155,6 +159,13 @@ final class NetEaseMusicWatcher {
 
     /// Debounce window so switching songs doesn't interrupt dancing.
     private static let pauseGraceSeconds = 1.8
+    private static let tapRetryCooldown = 15.0
+    private static let tapStallSeconds = 2.5
+
+    static func matchesNetEaseBundleID(_ bundleID: String) -> Bool {
+        let lower = bundleID.lowercased()
+        return lower == Self.bundleID || lower.hasPrefix(Self.bundleID + ".")
+    }
 
     var state: MusicState {
         let now = ProcessInfo.processInfo.systemUptime
@@ -249,10 +260,14 @@ final class NetEaseMusicWatcher {
         }
 
         let targetPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).map(\.processIdentifier))
-        guard !targetPIDs.isEmpty else { return (false, nil) }
 
         var pidAddr = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyPID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var bundleAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioProcessPropertyBundleID,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
@@ -265,8 +280,20 @@ final class NetEaseMusicWatcher {
         for process in processes {
             var pid = pid_t(0)
             var pidSize = UInt32(MemoryLayout<pid_t>.size)
-            guard AudioObjectGetPropertyData(process, &pidAddr, 0, nil, &pidSize, &pid) == noErr,
-                  targetPIDs.contains(pid) else { continue }
+            let pidMatches = AudioObjectGetPropertyData(process, &pidAddr, 0, nil, &pidSize, &pid) == noErr
+                && targetPIDs.contains(pid)
+
+            var bundleMatches = false
+            if !pidMatches {
+                var cfStr: Unmanaged<CFString>?
+                var bundleSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+                if AudioObjectGetPropertyData(process, &bundleAddr, 0, nil, &bundleSize, &cfStr) == noErr,
+                   let bid = cfStr?.takeRetainedValue() as String? {
+                    bundleMatches = Self.matchesNetEaseBundleID(bid)
+                }
+            }
+            guard pidMatches || bundleMatches else { continue }
+
             var running = UInt32(0)
             var outSize = UInt32(MemoryLayout<UInt32>.size)
             if AudioObjectGetPropertyData(process, &outAddr, 0, nil, &outSize, &running) == noErr, running != 0 {
@@ -276,7 +303,7 @@ final class NetEaseMusicWatcher {
         return (false, nil)
     }
 
-    private func defaultOutputRunning() -> Bool {
+    private func currentDefaultOutputDevice() -> AudioDeviceID {
         var device = AudioDeviceID(0)
         var size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var address = AudioObjectPropertyAddress(
@@ -284,11 +311,22 @@ final class NetEaseMusicWatcher {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr,
-              device != 0 else { return false }
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else {
+            return 0
+        }
+        return device
+    }
+
+    private func defaultOutputRunning() -> Bool {
+        let device = currentDefaultOutputDevice()
+        guard device != 0 else { return false }
         var running = UInt32(0)
         var runSize = UInt32(MemoryLayout<UInt32>.size)
-        address.mSelector = kAudioDevicePropertyDeviceIsRunningSomewhere
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
         return AudioObjectGetPropertyData(device, &address, 0, nil, &runSize, &running) == noErr && running != 0
     }
 
@@ -296,10 +334,26 @@ final class NetEaseMusicWatcher {
 
     @available(macOS 14.2, *)
     private func ensureTap(for processObject: AudioObjectID) {
-        if ioProcID != nil && tappedProcessID == processObject { return }
-        if tapFailed && tappedProcessID == processObject { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let outputDevice = currentDefaultOutputDevice()
+        let outputChanged = outputDevice != 0 && tappedOutputDevice != 0 && outputDevice != tappedOutputDevice
+
+        if ioProcID != nil && tappedProcessID == processObject {
+            let lastCallback = tapCallbackLock.withLock { $0 }
+            let silentFor = now - max(tapStartedAt, lastCallback)
+            if !outputChanged && silentFor < Self.tapStallSeconds {
+                return
+            }
+        }
+        if tapFailed && tappedProcessID == processObject && !outputChanged && (now - tapFailedAt < Self.tapRetryCooldown) {
+            return
+        }
         stopTap()
         tappedProcessID = processObject
+        tappedOutputDevice = outputDevice
+        tapStartedAt = now
+        tapFailed = false
+        tapCallbackLock.withLock { $0 = 0 }
         trackerLock.withLock { $0.reset() }
 
         let desc = CATapDescription(stereoMixdownOfProcesses: [processObject])
@@ -310,6 +364,7 @@ final class NetEaseMusicWatcher {
         var newTap: AudioObjectID = kAudioObjectUnknown
         guard AudioHardwareCreateProcessTap(desc, &newTap) == noErr, newTap != kAudioObjectUnknown else {
             tapFailed = true
+            tapFailedAt = now
             return
         }
         tapID = newTap
@@ -352,6 +407,7 @@ final class NetEaseMusicWatcher {
               aggID != kAudioObjectUnknown else {
             stopTap()
             tapFailed = true
+            tapFailedAt = now
             return
         }
         aggregateDeviceID = aggID
@@ -361,6 +417,8 @@ final class NetEaseMusicWatcher {
         var procID: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggID, nil) { [weak self] _, inInputData, _, _, _ in
             guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            self.tapCallbackLock.withLock { $0 = now }
             let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
             guard let first = list.first, let data = first.mData else { return }
             let ch = max(1, Int(first.mNumberChannels) > 0 ? Int(first.mNumberChannels) : channels)
@@ -368,7 +426,6 @@ final class NetEaseMusicWatcher {
             let frameCount = sampleCount / ch
             guard frameCount > 0 else { return }
             let ptr = data.assumingMemoryBound(to: Float.self)
-            let now = ProcessInfo.processInfo.systemUptime
             self.trackerLock.withLock { tracker in
                 tracker.process(samples: ptr, frames: frameCount, channels: ch, sampleRate: sampleRate, at: now)
             }
@@ -376,12 +433,14 @@ final class NetEaseMusicWatcher {
         guard status == noErr, let procID else {
             stopTap()
             tapFailed = true
+            tapFailedAt = now
             return
         }
         ioProcID = procID
         if AudioDeviceStart(aggID, procID) != noErr {
             stopTap()
             tapFailed = true
+            tapFailedAt = now
         }
     }
 
@@ -402,5 +461,8 @@ final class NetEaseMusicWatcher {
             }
         }
         tappedProcessID = kAudioObjectUnknown
+        tappedOutputDevice = 0
+        tapStartedAt = 0
+        tapCallbackLock.withLock { $0 = 0 }
     }
 }

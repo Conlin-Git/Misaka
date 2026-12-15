@@ -966,6 +966,16 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             return
         }
         lastMusicPlaying = true
+        if quietActive {
+            let nextText = "检测到网易云音乐播放 · 勿扰模式暂停伴舞"
+            if library.musicStatusText != nextText { library.musicStatusText = nextText }
+            return
+        }
+        if view.player.repeating {
+            let nextText = "检测到网易云音乐播放 · 固定动作中"
+            if library.musicStatusText != nextText { library.musicStatusText = nextText }
+            return
+        }
         if music.rhythmActive && library.musicBeatSync {
             let bpmText = music.bpm > 0 ? "约 \(Int(music.bpm.rounded())) BPM" : "正在捕捉节拍…"
             let nextText = "正在随网易云音乐伴舞 · \(bpmText)"
@@ -974,8 +984,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             let nextText = "检测到网易云音乐正在播放 · 伴舞中"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
         }
-        guard !quietActive, shownOnDesktop, view.animated, !musicSuppressedUntilPause,
-              !view.player.repeating, trip == nil, perch == nil else { return }
+        guard shownOnDesktop, view.animated, !musicSuppressedUntilPause,
+              trip == nil, perch == nil else { return }
         if !musicDancing && !view.player.isDancing {
             if occasion == .click { clearTransient() }
             let now = ProcessInfo.processInfo.systemUptime

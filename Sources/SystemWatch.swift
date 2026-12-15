@@ -91,8 +91,16 @@ enum CallProbe {
               size > 0 else { return nil }
         var processes = [AudioObjectID](repeating:0,count:Int(size)/MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&processes) == noErr else { return nil }
+        let selfPID = ProcessInfo.processInfo.processIdentifier
+        var pidAddr = AudioObjectPropertyAddress(mSelector:kAudioProcessPropertyPID,
+                                                 mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
         address.mSelector = kAudioProcessPropertyIsRunningInput
         return processes.contains { process in
+            var pid = pid_t(0)
+            var pidSize = UInt32(MemoryLayout<pid_t>.size)
+            if AudioObjectGetPropertyData(process,&pidAddr,0,nil,&pidSize,&pid) == noErr, pid == selfPID {
+                return false
+            }
             var running = UInt32(0)
             var got = UInt32(MemoryLayout<UInt32>.size)
             return AudioObjectGetPropertyData(process,&address,0,nil,&got,&running) == noErr && running != 0

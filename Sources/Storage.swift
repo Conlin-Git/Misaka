@@ -220,7 +220,7 @@ final class Library:ObservableObject {
         quietInCalls = flag("quietInCalls",true)
         keepVisibleOnExternalDisplay = flag("keepVisibleOnExternalDisplay",true)
         appRules = defaults.data(forKey:"appRules").flatMap { try? JSONDecoder().decode([AppRule].self,from:$0) } ?? []
-        musicDance = flag("musicDance",false)
+        musicDance = flag("musicDance",true)
         musicBeatSync = flag("musicBeatSync",true)
         calendarAlerts = flag("calendarAlerts",false)
         calendarLead = Self.calendarLeadChoices.contains(defaults.integer(forKey:"calendarLead")) ? defaults.integer(forKey:"calendarLead") : 10
