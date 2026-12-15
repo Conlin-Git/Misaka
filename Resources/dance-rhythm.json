@@ -1,0 +1,722 @@
+{
+  "Arms_Hip_Hop_Dance" : {
+    "bpm" : 105,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Bboy_Hip_Hop_Move" : {
+    "bpm" : 122,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Bboy_Hip_Hop_Move_2" : {
+    "bpm" : 105.9,
+    "energy" : 3,
+    "offset" : 0.3
+  },
+  "Bboy_Pose_To_Idle" : {
+    "bpm" : 122,
+    "energy" : 1,
+    "offset" : 0.233
+  },
+  "Bboy_Uprock" : {
+    "bpm" : 81.8,
+    "energy" : 3,
+    "offset" : 0.467
+  },
+  "Bboy_Uprock_Start" : {
+    "bpm" : 122,
+    "energy" : 2,
+    "offset" : 0.2
+  },
+  "Belly_Dance" : {
+    "bpm" : 114,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Bellydancing" : {
+    "bpm" : 155,
+    "energy" : 1,
+    "offset" : 0.013
+  },
+  "Booty_Hip_Hop_Dance" : {
+    "bpm" : 94.7,
+    "energy" : 1,
+    "offset" : 0.533
+  },
+  "Breakdance_1990" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0.367
+  },
+  "Breakdance_1990_2" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0.033
+  },
+  "Breakdance_1990_3" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0.1
+  },
+  "Breakdance_Ending_1" : {
+    "bpm" : 122,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Breakdance_Ending_2" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Ending_3" : {
+    "bpm" : 94.7,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Footwork_1" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Footwork_2" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Footwork_3" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Footwork_To_Freeze" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Footwork_To_Idle" : {
+    "bpm" : 122,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Breakdance_Footwork_To_Idle_2" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Freeze_Var_1" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Freeze_Var_2" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Freeze_Var_3" : {
+    "bpm" : 122,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Breakdance_Freeze_Var_4" : {
+    "bpm" : 78.3,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Breakdance_Freezes" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Ready" : {
+    "bpm" : 78.3,
+    "energy" : 1,
+    "offset" : 0.533
+  },
+  "Breakdance_Ready_2" : {
+    "bpm" : 122,
+    "energy" : 1,
+    "offset" : 0.008
+  },
+  "Breakdance_Ready_3" : {
+    "bpm" : 122,
+    "energy" : 1,
+    "offset" : 0.008
+  },
+  "Breakdance_Swipes" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Uprock" : {
+    "bpm" : 78.3,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Breakdance_Uprock_2" : {
+    "bpm" : 138.5,
+    "energy" : 3,
+    "offset" : 0.2
+  },
+  "Breakdance_Uprock_To_Ground" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Uprock_To_Ground_2" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Uprock_Var_1" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Uprock_Var_1_End" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Uprock_Var_1_Start" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Breakdance_Uprock_Var_2" : {
+    "bpm" : 128.6,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Brooklyn_Uprock" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Chicken_Dance" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Crossleg_Freeze" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0.333
+  },
+  "Dancing" : {
+    "bpm" : 81.8,
+    "energy" : 3,
+    "offset" : 0.367
+  },
+  "Dancing_2" : {
+    "bpm" : 112.5,
+    "energy" : 1,
+    "offset" : 0.4
+  },
+  "Dancing_3" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0.433
+  },
+  "Dancing_4" : {
+    "bpm" : 78.3,
+    "energy" : 2,
+    "offset" : 0.4
+  },
+  "Dancing_5" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0.233
+  },
+  "Dancing_6" : {
+    "bpm" : 81.8,
+    "energy" : 1,
+    "offset" : 0.167
+  },
+  "Dancing_Maraschino_Step" : {
+    "bpm" : 112,
+    "energy" : 2,
+    "offset" : 0.467
+  },
+  "Dancing_Running_Man" : {
+    "bpm" : 128.6,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Dancing_Twerk" : {
+    "bpm" : 100,
+    "energy" : 1,
+    "offset" : 0.367
+  },
+  "Female_Dance_Pose" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Female_Dance_Pose_2" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Female_Dance_Pose_3" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Female_Dance_Pose_4" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Female_Dance_Pose_5" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Female_Dance_Pose_6" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Flair" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0.1
+  },
+  "Flair_2" : {
+    "bpm" : 85.7,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Flair_3" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0.133
+  },
+  "Gangnam_Style" : {
+    "bpm" : 128.6,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Head_Spinning" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0.233
+  },
+  "Headspin_End" : {
+    "bpm" : 122,
+    "energy" : 3,
+    "offset" : 0.1
+  },
+  "Headspin_Start" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0.433
+  },
+  "Hip_Hop_Dancing" : {
+    "bpm" : 105,
+    "energy" : 2,
+    "offset" : 0.133
+  },
+  "Hip_Hop_Dancing_10" : {
+    "bpm" : 100,
+    "energy" : 3,
+    "offset" : 0.267
+  },
+  "Hip_Hop_Dancing_11" : {
+    "bpm" : 85.7,
+    "energy" : 1,
+    "offset" : 0.5
+  },
+  "Hip_Hop_Dancing_12" : {
+    "bpm" : 78.3,
+    "energy" : 1,
+    "offset" : 0.067
+  },
+  "Hip_Hop_Dancing_13" : {
+    "bpm" : 94.7,
+    "energy" : 1,
+    "offset" : 0.267
+  },
+  "Hip_Hop_Dancing_14" : {
+    "bpm" : 100,
+    "energy" : 1,
+    "offset" : 0.5
+  },
+  "Hip_Hop_Dancing_15" : {
+    "bpm" : 112.5,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Hip_Hop_Dancing_16" : {
+    "bpm" : 105.9,
+    "energy" : 1,
+    "offset" : 0.333
+  },
+  "Hip_Hop_Dancing_17" : {
+    "bpm" : 78.3,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Hip_Hop_Dancing_2" : {
+    "bpm" : 105,
+    "energy" : 2,
+    "offset" : 0.067
+  },
+  "Hip_Hop_Dancing_4" : {
+    "bpm" : 105,
+    "energy" : 3,
+    "offset" : 0.533
+  },
+  "Hip_Hop_Dancing_5" : {
+    "bpm" : 78.3,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Hip_Hop_Dancing_6" : {
+    "bpm" : 112.5,
+    "energy" : 3,
+    "offset" : 0.033
+  },
+  "Hip_Hop_Dancing_7" : {
+    "bpm" : 105,
+    "energy" : 1,
+    "offset" : 0.567
+  },
+  "Hip_Hop_Dancing_8" : {
+    "bpm" : 100,
+    "energy" : 1,
+    "offset" : 0.3
+  },
+  "Hip_Hop_Dancing_9" : {
+    "bpm" : 100,
+    "energy" : 3,
+    "offset" : 0.267
+  },
+  "House_Dancing" : {
+    "bpm" : 126,
+    "energy" : 2,
+    "offset" : 0.167
+  },
+  "House_Dancing_2" : {
+    "bpm" : 126,
+    "energy" : 3,
+    "offset" : 0.033
+  },
+  "House_Dancing_3" : {
+    "bpm" : 94.7,
+    "energy" : 3,
+    "offset" : 0.033
+  },
+  "Jazz_Dancing" : {
+    "bpm" : 128.6,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Jazz_Dancing_2" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Jazz_Dancing_3" : {
+    "bpm" : 112.5,
+    "energy" : 1,
+    "offset" : 0.267
+  },
+  "Jazz_Dancing_4" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0.533
+  },
+  "Jazz_Dancing_5" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0.533
+  },
+  "Locking_Hip_Hop_Dance" : {
+    "bpm" : 105,
+    "energy" : 3,
+    "offset" : 0.167
+  },
+  "Macarena_Dance" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0.167
+  },
+  "Male_Dance_Pose" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Male_Dance_Pose_2" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Male_Dance_Pose_3" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Male_Dance_Pose_4" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Moonwalk" : {
+    "bpm" : 105,
+    "energy" : 3,
+    "offset" : 0.233
+  },
+  "Northern_Soul_Dance" : {
+    "bpm" : 112,
+    "energy" : 2,
+    "offset" : 0.067
+  },
+  "Northern_Soul_Floor_Combo" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0.067
+  },
+  "Northern_Soul_Floor_Spin" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Northern_Soul_Spin" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0.3
+  },
+  "Northern_Soul_Spin_Combo" : {
+    "bpm" : 112,
+    "energy" : 3,
+    "offset" : 0.533
+  },
+  "Robot_Hip_Hop_Dance" : {
+    "bpm" : 105,
+    "energy" : 1,
+    "offset" : 0.267
+  },
+  "Rumba_Dancing" : {
+    "bpm" : 114,
+    "energy" : 1,
+    "offset" : 0.007
+  },
+  "Salsa_Dancing" : {
+    "bpm" : 114,
+    "energy" : 1,
+    "offset" : 0.467
+  },
+  "Salsa_Dancing_10" : {
+    "bpm" : 105.9,
+    "energy" : 2,
+    "offset" : 0.233
+  },
+  "Salsa_Dancing_2" : {
+    "bpm" : 114,
+    "energy" : 3,
+    "offset" : 0.367
+  },
+  "Salsa_Dancing_3" : {
+    "bpm" : 100,
+    "energy" : 3,
+    "offset" : 0
+  },
+  "Salsa_Dancing_4" : {
+    "bpm" : 114,
+    "energy" : 2,
+    "offset" : 0.133
+  },
+  "Salsa_Dancing_5" : {
+    "bpm" : 114,
+    "energy" : 2,
+    "offset" : 0.233
+  },
+  "Salsa_Dancing_6" : {
+    "bpm" : 114,
+    "energy" : 2,
+    "offset" : 0.2
+  },
+  "Salsa_Dancing_7" : {
+    "bpm" : 94.7,
+    "energy" : 2,
+    "offset" : 0.367
+  },
+  "Salsa_Dancing_8" : {
+    "bpm" : 114,
+    "energy" : 3,
+    "offset" : 0.467
+  },
+  "Salsa_Dancing_9" : {
+    "bpm" : 114,
+    "energy" : 3,
+    "offset" : 0.167
+  },
+  "Samba_Dancing" : {
+    "bpm" : 78.3,
+    "energy" : 2,
+    "offset" : 0.5
+  },
+  "Samba_Dancing_2" : {
+    "bpm" : 114,
+    "energy" : 1,
+    "offset" : 0.067
+  },
+  "Samba_Dancing_3" : {
+    "bpm" : 78.3,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Samba_Dancing_4" : {
+    "bpm" : 105.9,
+    "energy" : 2,
+    "offset" : 0.233
+  },
+  "Samba_Dancing_5" : {
+    "bpm" : 81.8,
+    "energy" : 1,
+    "offset" : 0.733
+  },
+  "Samba_Dancing_6" : {
+    "bpm" : 78.3,
+    "energy" : 3,
+    "offset" : 0.533
+  },
+  "Samba_Dancing_7" : {
+    "bpm" : 85.7,
+    "energy" : 3,
+    "offset" : 0.233
+  },
+  "Samba_Dancing_8" : {
+    "bpm" : 114,
+    "energy" : 1,
+    "offset" : 0.167
+  },
+  "Shopping_Cart_Dance" : {
+    "bpm" : 112,
+    "energy" : 1,
+    "offset" : 0.533
+  },
+  "Shuffling" : {
+    "bpm" : 94.7,
+    "energy" : 2,
+    "offset" : 0.4
+  },
+  "Silly_Dancing" : {
+    "bpm" : 120,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Silly_Dancing_2" : {
+    "bpm" : 78.3,
+    "energy" : 2,
+    "offset" : 0.233
+  },
+  "Slide_Hip_Hop_Dance" : {
+    "bpm" : 90,
+    "energy" : 2,
+    "offset" : 0.367
+  },
+  "Slide_Hip_Hop_Walk" : {
+    "bpm" : 105,
+    "energy" : 3,
+    "offset" : 0.333
+  },
+  "Snake_Hip_Hop_Dance" : {
+    "bpm" : 105,
+    "energy" : 2,
+    "offset" : 0.333
+  },
+  "Step_Hip_Hop_Dance" : {
+    "bpm" : 94.7,
+    "energy" : 2,
+    "offset" : 0
+  },
+  "Swing_Dancing" : {
+    "bpm" : 94.7,
+    "energy" : 3,
+    "offset" : 0.267
+  },
+  "Swing_Dancing_2" : {
+    "bpm" : 94.7,
+    "energy" : 3,
+    "offset" : 0.333
+  },
+  "Swing_Dancing_3" : {
+    "bpm" : 90,
+    "energy" : 3,
+    "offset" : 0.567
+  },
+  "Swing_Dancing_4" : {
+    "bpm" : 90,
+    "energy" : 3,
+    "offset" : 0.333
+  },
+  "Swing_Dancing_5" : {
+    "bpm" : 90,
+    "energy" : 3,
+    "offset" : 0.067
+  },
+  "Thriller_Idle" : {
+    "bpm" : 112.5,
+    "energy" : 1,
+    "offset" : 0
+  },
+  "Thriller_Part_1" : {
+    "bpm" : 96,
+    "energy" : 1,
+    "offset" : 0.433
+  },
+  "Thriller_Part_2" : {
+    "bpm" : 96,
+    "energy" : 2,
+    "offset" : 0.233
+  },
+  "Thriller_Part_3" : {
+    "bpm" : 96,
+    "energy" : 2,
+    "offset" : 0.133
+  },
+  "Thriller_Part_4" : {
+    "bpm" : 96,
+    "energy" : 2,
+    "offset" : 0.4
+  },
+  "Tut_Hip_Hop_Dance" : {
+    "bpm" : 105,
+    "energy" : 1,
+    "offset" : 0.4
+  },
+  "Tut_Hip_Hop_Dance_2" : {
+    "bpm" : 105,
+    "energy" : 1,
+    "offset" : 0.533
+  },
+  "Twist_Dance" : {
+    "bpm" : 81.8,
+    "energy" : 2,
+    "offset" : 0.267
+  },
+  "Wave_Hip_Hop_Dance" : {
+    "bpm" : 105,
+    "energy" : 1,
+    "offset" : 0.567
+  },
+  "Wave_Hip_Hop_Dance_2" : {
+    "bpm" : 94.7,
+    "energy" : 1,
+    "offset" : 0.467
+  },
+  "Wave_Hip_Hop_Dance_3" : {
+    "bpm" : 78.3,
+    "energy" : 1,
+    "offset" : 0.3
+  },
+  "Ymca_Dance" : {
+    "bpm" : 105.9,
+    "energy" : 1,
+    "offset" : 0.033
+  }
+}

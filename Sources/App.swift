@@ -239,11 +239,15 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         }
         probeSurroundings(now)
         advanceTrip(now)
+        view.musicEffectsEnabled = library.musicEffects
         if musicDancing {
             let music = musicWatcher.state
             let useRhythm = library.musicBeatSync && music.rhythmActive
+            view.player.musicState = useRhythm ? music : MusicState(isPlaying: music.isPlaying, rhythmActive: false)
             view.player.danceTempoScale = useRhythm ? music.tempoScale : 1.0
             view.player.danceBeatPulse = useRhythm ? music.beatPulse : 0.0
+        } else if view.player.musicState.isPlaying || view.player.musicState.rhythmActive {
+            view.player.musicState = MusicState()
         }
         // Nothing on screen to draw: keep the schedule running, skip the rig and the renderer.
         let petVisible = shownOnDesktop && panel.occlusionState.contains(.visible)
@@ -978,7 +982,13 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         }
         if music.rhythmActive && library.musicBeatSync {
             let bpmText = music.bpm > 0 ? "约 \(Int(music.bpm.rounded())) BPM" : "正在捕捉节拍…"
-            let nextText = "正在随网易云音乐伴舞 · \(bpmText)"
+            let moodText: String
+            switch music.energy {
+            case .calm: moodText = "舒缓"
+            case .groove: moodText = "律动"
+            case .hype: moodText = "高燃"
+            }
+            let nextText = "正在随网易云音乐卡点伴舞 · \(bpmText) · \(moodText)"
             if library.musicStatusText != nextText { library.musicStatusText = nextText }
         } else {
             let nextText = "检测到网易云音乐正在播放 · 伴舞中"

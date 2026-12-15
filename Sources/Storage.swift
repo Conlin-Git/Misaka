@@ -149,6 +149,8 @@ final class Library:ObservableObject {
     @Published var musicDance: Bool { didSet { defaults.set(musicDance,forKey:"musicDance"); onMusicDanceChange?() } }
     /// Follow the live tempo and beat of NetEase Cloud Music via local CoreAudio analysis.
     @Published var musicBeatSync: Bool { didSet { defaults.set(musicBeatSync,forKey:"musicBeatSync"); onMusicDanceChange?() } }
+    /// Show audio-reactive ground halo, floating notes, and rim lighting while dancing to music.
+    @Published var musicEffects: Bool { didSet { defaults.set(musicEffects,forKey:"musicEffects"); onMusicDanceChange?() } }
     /// Live status string shown in Settings for NetEase Cloud Music dance linkage.
     @Published var musicStatusText: String = ""
     @Published var calendarAlerts: Bool { didSet { defaults.set(calendarAlerts,forKey:"calendarAlerts"); onCalendarChange?() } }
@@ -222,6 +224,7 @@ final class Library:ObservableObject {
         appRules = defaults.data(forKey:"appRules").flatMap { try? JSONDecoder().decode([AppRule].self,from:$0) } ?? []
         musicDance = flag("musicDance",true)
         musicBeatSync = flag("musicBeatSync",true)
+        musicEffects = flag("musicEffects",true)
         calendarAlerts = flag("calendarAlerts",false)
         calendarLead = Self.calendarLeadChoices.contains(defaults.integer(forKey:"calendarLead")) ? defaults.integer(forKey:"calendarLead") : 10
         autoPlaySeconds = Self.autoPlayChoices.contains(defaults.integer(forKey:"autoPlaySeconds")) ? defaults.integer(forKey:"autoPlaySeconds") : 15

@@ -241,14 +241,15 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
     let prefs = UserDefaults(suiteName:suite)!
     let folder = scratch.appendingPathComponent("distraction-\(UUID())")
     var library = try Library(directory:folder, defaults:prefs)
-    try check(library.keepVisibleOnExternalDisplay && library.musicDance && library.musicBeatSync,"新开关默认值正确")
+    try check(library.keepVisibleOnExternalDisplay && library.musicDance && library.musicBeatSync && library.musicEffects,"新开关默认值正确")
     library.keepVisibleOnExternalDisplay = false
     library.musicDance = false
     library.musicBeatSync = false
+    library.musicEffects = false
     library.setAppRule(AppRule(bundleID:"com.cclian.Evoto", name:"Evoto", mode:.hide))
     library.setAppRule(AppRule(bundleID:"com.youku.mac", name:"优酷", mode:.quiet))
     library = try Library(directory:folder, defaults:prefs)
-    try check(!library.keepVisibleOnExternalDisplay && !library.musicDance && !library.musicBeatSync,"新开关重启后保留")
+    try check(!library.keepVisibleOnExternalDisplay && !library.musicDance && !library.musicBeatSync && !library.musicEffects,"新开关重启后保留")
     try check(NetEaseMusicWatcher.matchesNetEaseBundleID("com.netease.163music"),"网易云主进程 BundleID 匹配")
     try check(NetEaseMusicWatcher.matchesNetEaseBundleID("com.netease.163music.helper"),"网易云 Helper 子进程 BundleID 匹配")
     try check(!NetEaseMusicWatcher.matchesNetEaseBundleID("com.apple.Music"),"其他音乐软件 BundleID 不误匹配")

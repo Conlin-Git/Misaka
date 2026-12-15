@@ -13,7 +13,7 @@ JOBS="${OTOHA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
 OBJ="$BUILD/cache/obj/Validation"
 mkdir -p "$OBJ"
 sources=()
-for f in Sources/{TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,MusicSync,Character,FlickEffect,PetView,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,SkirtPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
+for f in Sources/{TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,MusicSync,MusicEffect,Character,FlickEffect,PetView,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,SkirtPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
 {
     printf '{"":{"swift-dependencies":"%s/module.swiftdeps"}' "$OBJ"
     for f in "${sources[@]}"; do

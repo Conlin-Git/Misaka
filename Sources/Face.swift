@@ -73,8 +73,9 @@ struct FaceMotion {
     private var current: Expression
     init(initial: FaceMood = .neutral) { current=Expression(initial) }
     mutating func sample(_ mood: FaceMood, action: PetAction?, clipTime: Double?, at time: Double,
-                         blink: Double, opening: Double, speaking: Bool) -> Expression {
+                         blink: Double, opening: Double, speaking: Bool, music: MusicState? = nil) -> Expression {
         var target = Expression(mood)
+        let activeMusic = (!speaking && music?.rhythmActive == true) ? music : nil
         if !speaking, let t=clipTime, let action {
             let rate: Double
             switch action.category.id {
@@ -83,7 +84,12 @@ struct FaceMotion {
             case "sport": rate=1.38
             default: rate=1.60
             }
-            let beat = Float(0.5-0.5*cos(t*2*Double.pi*rate))
+            let beat: Float
+            if let m = activeMusic {
+                beat = Float(0.5 - 0.5 * cos(m.beatPhase * 2.0 * Double.pi))
+            } else {
+                beat = Float(0.5-0.5*cos(t*2*Double.pi*rate))
+            }
             switch action.rawValue {
             case "Jump", "Cheering":
                 // Peak lift is at frame 25. Start the smile before it so the
@@ -146,12 +152,26 @@ struct FaceMotion {
                 target.lips.z = 0.06*beat
             default:
                 if action.isDance {
-                    target.lips.x += 1.6*beat
-                    target.eyes.y += 0.08*beat
-                    if mood == .smile || mood == .delighted {
-                        target.lips.z = max(target.lips.z, 0.12+0.18*beat)
-                    } else if mood == .confident {
-                        target.lips.z = max(target.lips.z, 0.06+0.10*beat)
+                    if let m = activeMusic {
+                        let pulse = Float(min(1, max(0, m.beatPulse)))
+                        let drop = Float(min(1, max(0, m.dropPulse)))
+                        let hum = Float(min(0.48, max(0, (m.midLevel - 0.10) * 0.85)))
+                        // Smile brightens on strong beats & chorus drops; mouth softly hums along with vocal mids.
+                        target.lips.x += 1.8 * beat + 2.2 * pulse + 2.5 * drop
+                        target.eyes.y += 0.08 * beat + 0.11 * pulse + 0.12 * drop
+                        if m.energy == .hype || drop > 0.2 {
+                            target.eyes.w = max(target.eyes.w, 0.55 + 0.25 * drop)
+                        }
+                        let baseOpen: Float = (mood == .smile || mood == .delighted) ? (0.10 + 0.14 * beat) : (0.04 + 0.08 * beat)
+                        target.lips.z = max(target.lips.z, max(baseOpen, hum))
+                    } else {
+                        target.lips.x += 1.6*beat
+                        target.eyes.y += 0.08*beat
+                        if mood == .smile || mood == .delighted {
+                            target.lips.z = max(target.lips.z, 0.12+0.18*beat)
+                        } else if mood == .confident {
+                            target.lips.z = max(target.lips.z, 0.06+0.10*beat)
+                        }
                     }
                 }
             }
@@ -273,8 +293,8 @@ final class PaintedFace {
         }
     }
     func animate(_ mood: FaceMood, action: PetAction?, clipTime: Double?, at time: Double,
-                 blink: Double, opening: Double, speaking: Bool) {
-        set(motion.sample(mood,action:action,clipTime:clipTime,at:time,blink:blink,opening:opening,speaking:speaking))
+                 blink: Double, opening: Double, speaking: Bool, music: MusicState? = nil) {
+        set(motion.sample(mood,action:action,clipTime:clipTime,at:time,blink:blink,opening:opening,speaking:speaking,music:music))
     }
     func apply(_ mood: FaceMood, blink: Double, opening: Double) {
         var still = FaceMotion(initial:mood)

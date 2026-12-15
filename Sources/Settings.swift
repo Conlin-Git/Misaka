@@ -386,7 +386,8 @@ struct SettingsView:View {
             Section("音乐伴舞") {
                 Toggle("网易云音乐播放时自动伴舞", isOn:$library.musicDance)
                 if library.musicDance {
-                    Toggle("跟随音乐节奏调整舞速", isOn:$library.musicBeatSync)
+                    Toggle("跟随音乐节奏卡点与选舞", isOn:$library.musicBeatSync)
+                    Toggle("显示节拍光环与音符特效", isOn:$library.musicEffects)
                     if !library.musicStatusText.isEmpty {
                         Label(library.musicStatusText, systemImage:"music.note")
                             .font(.caption).foregroundStyle(.secondary)

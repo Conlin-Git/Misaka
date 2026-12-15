@@ -4,6 +4,13 @@ import CoreAudio
 import Foundation
 import os
 
+/// Perceived energy tier of the currently playing song.
+enum MusicEnergy: Int, Equatable {
+    case calm = 0
+    case groove = 1
+    case hype = 2
+}
+
 /// Snapshot of NetEase Cloud Music playback and live rhythm tracking.
 struct MusicState: Equatable {
     var isPlaying = false
@@ -11,9 +18,20 @@ struct MusicState: Equatable {
     var bpm: Double = 0
     var tempoScale: Double = 1.0
     var beatPulse: Double = 0.0
+    /// Continuous 0...1 beat phase where 0.0 is the downbeat/kick impact.
+    var beatPhase: Double = 0.0
+    /// Monotonic beat counter (used for 4-beat bar-aligned transitions).
+    var beatCount: Int = 0
+    /// Normalized 0...1 band energies (low kick/bass, mid vocal/melody, high hi-hat/sparkle).
+    var bassLevel: Double = 0.0
+    var midLevel: Double = 0.0
+    var highLevel: Double = 0.0
+    var energy: MusicEnergy = .groove
+    /// Decaying 0...1 surge triggered on chorus/drop impacts.
+    var dropPulse: Double = 0.0
 }
 
-/// Real-time low-frequency onset and tempo estimator.
+/// Real-time multi-band onset, PLL beat phase, and tempo estimator.
 /// Designed to run lock-free / allocation-free inside an audio IO callback.
 struct MusicBeatTracker {
     /// Reference BPM of the bundled dance animations.
@@ -25,37 +43,70 @@ struct MusicBeatTracker {
 
     private var lowPass1: Double = 0
     private var lowPass2: Double = 0
+    private var midLowPass: Double = 0
+    private var midHighPass: Double = 0
     private var avgBassEnergy: Double = 0
+    private var avgMidEnergy: Double = 0
+    private var avgHighEnergy: Double = 0
     private var avgFullEnergy: Double = 0
+    private var slowFullEnergy: Double = 0
     private var lastBeatTime: Double = -10
+    private var lastDropTime: Double = -10
     private var lastActiveTime: Double = -10
+    private var phaseAnchorTime: Double = 0
+    private var hasPhaseAnchor = false
     private var intervals: [Double] = []
     private(set) var bpm: Double = 0
     private(set) var tempoScale: Double = 1.0
     private(set) var beatPulse: Double = 0
+    private(set) var beatCount: Int = 0
+    private(set) var bassLevel: Double = 0
+    private(set) var midLevel: Double = 0
+    private(set) var highLevel: Double = 0
+    private(set) var energy: MusicEnergy = .groove
 
     mutating func reset() {
         lowPass1 = 0
         lowPass2 = 0
+        midLowPass = 0
+        midHighPass = 0
         avgBassEnergy = 0
+        avgMidEnergy = 0
+        avgHighEnergy = 0
         avgFullEnergy = 0
+        slowFullEnergy = 0
         lastBeatTime = -10
+        lastDropTime = -10
         lastActiveTime = -10
+        phaseAnchorTime = 0
+        hasPhaseAnchor = false
         intervals.removeAll(keepingCapacity: true)
         bpm = 0
         tempoScale = 1.0
         beatPulse = 0
+        beatCount = 0
+        bassLevel = 0
+        midLevel = 0
+        highLevel = 0
+        energy = .groove
     }
 
     /// Processes a block of interleaved or mono Float32 PCM samples.
     mutating func process(samples: UnsafePointer<Float>, frames: Int, channels: Int, sampleRate: Double, at now: Double) {
         guard frames > 0, channels > 0, sampleRate > 0 else { return }
-        // Two-pole ~160 Hz low-pass filter to isolate kick drum and bass transients.
-        let rc = 1.0 / (2.0 * Double.pi * 160.0)
         let dt = 1.0 / sampleRate
-        let alpha = dt / (rc + dt)
+        // Two-pole ~160 Hz low-pass filter to isolate kick drum and bass transients.
+        let rcBass = 1.0 / (2.0 * Double.pi * 160.0)
+        let alphaBass = dt / (rcBass + dt)
+        // One-pole ~300 Hz and ~3200 Hz filters for mid (vocals/melody) and high (hi-hats/air).
+        let rcMidLo = 1.0 / (2.0 * Double.pi * 300.0)
+        let alphaMidLo = dt / (rcMidLo + dt)
+        let rcMidHi = 1.0 / (2.0 * Double.pi * 3200.0)
+        let alphaMidHi = dt / (rcMidHi + dt)
 
         var bassSum = 0.0
+        var midSum = 0.0
+        var highSum = 0.0
         var fullSum = 0.0
         let stride = max(1, channels)
         for i in 0..<frames {
@@ -66,40 +117,98 @@ struct MusicBeatTracker {
             }
             mono /= Double(stride)
             fullSum += mono * mono
-            lowPass1 += alpha * (mono - lowPass1)
-            lowPass2 += alpha * (lowPass1 - lowPass2)
+            lowPass1 += alphaBass * (mono - lowPass1)
+            lowPass2 += alphaBass * (lowPass1 - lowPass2)
             bassSum += lowPass2 * lowPass2
+
+            midLowPass += alphaMidLo * (mono - midLowPass)
+            midHighPass += alphaMidHi * (mono - midHighPass)
+            let mid = midHighPass - midLowPass
+            let high = mono - midHighPass
+            midSum += mid * mid
+            highSum += high * high
         }
 
-        let bassRMS = sqrt(bassSum / Double(frames))
-        let fullRMS = sqrt(fullSum / Double(frames))
-        feedEnergy(bass: bassRMS, full: fullRMS, at: now)
+        let inv = 1.0 / Double(frames)
+        feedBands(
+            bass: sqrt(bassSum * inv),
+            mid: sqrt(midSum * inv),
+            high: sqrt(highSum * inv),
+            full: sqrt(fullSum * inv),
+            at: now
+        )
     }
 
     /// Feeds one energy window (also used directly in unit tests).
     mutating func feedEnergy(bass: Double, full: Double, at now: Double) {
+        let mid = max(0, full - bass) * 0.65
+        let high = max(0, full - bass) * 0.35
+        feedBands(bass: bass, mid: mid, high: high, full: full, at: now)
+    }
+
+    /// Feeds one multi-band RMS energy window.
+    mutating func feedBands(bass: Double, mid: Double, high: Double, full: Double, at now: Double) {
         if full > 0.0025 {
             lastActiveTime = now
         }
-        // Exponential moving averages for adaptive onset threshold.
-        if avgBassEnergy == 0 {
+        // Exponential moving averages for adaptive onset threshold and band normalization.
+        if avgFullEnergy == 0 {
             avgBassEnergy = bass
+            avgMidEnergy = mid
+            avgHighEnergy = high
             avgFullEnergy = full
+            slowFullEnergy = full
         } else {
             avgBassEnergy = avgBassEnergy * 0.92 + bass * 0.08
+            avgMidEnergy = avgMidEnergy * 0.93 + mid * 0.07
+            avgHighEnergy = avgHighEnergy * 0.93 + high * 0.07
             avgFullEnergy = avgFullEnergy * 0.94 + full * 0.06
+            slowFullEnergy = slowFullEnergy * 0.985 + full * 0.015
         }
 
-        // Decay beat pulse over ~180 ms.
+        // Normalize all three bands against a shared loudness reference so relative band balance is preserved.
+        let sharedRef = max(0.035, avgFullEnergy * 1.45)
+        let rawBass = min(1.0, max(0.0, bass / sharedRef))
+        let rawMid = min(1.0, max(0.0, mid / (sharedRef * 0.92)))
+        let rawHigh = min(1.0, max(0.0, high / (sharedRef * 0.72)))
+        bassLevel = rawBass > bassLevel ? (bassLevel * 0.35 + rawBass * 0.65) : (bassLevel * 0.78 + rawBass * 0.22)
+        midLevel = rawMid > midLevel ? (midLevel * 0.40 + rawMid * 0.60) : (midLevel * 0.80 + rawMid * 0.20)
+        highLevel = rawHigh > highLevel ? (highLevel * 0.40 + rawHigh * 0.60) : (highLevel * 0.78 + rawHigh * 0.22)
+
+        // Decay beat pulse over ~190 ms.
         let sinceBeat = max(0, now - lastBeatTime)
-        beatPulse = sinceBeat < 0.18 ? (1.0 - sinceBeat / 0.18) : 0
+        beatPulse = sinceBeat < 0.19 ? (1.0 - sinceBeat / 0.19) : 0
 
         // Reset BPM gently after > 3 seconds of silence.
         if now - lastActiveTime > 3.0 {
             intervals.removeAll(keepingCapacity: true)
             bpm = 0
             tempoScale = tempoScale * 0.9 + 1.0 * 0.1
+            hasPhaseAnchor = false
+            bassLevel *= 0.8
+            midLevel *= 0.8
+            highLevel *= 0.8
+            energy = .calm
             return
+        }
+
+        // Drop / chorus surge detection.
+        if now - lastDropTime > 4.0,
+           full > max(0.035, slowFullEnergy * 1.72),
+           bass > max(0.022, avgBassEnergy * 1.60) {
+            lastDropTime = now
+        }
+
+        // Classify perceived energy tier with hysteresis.
+        let intensity = slowFullEnergy * 8.5 + (bpm > 0 ? max(0, (bpm - 90.0) / 80.0) * 0.45 : 0)
+        switch energy {
+        case .calm:
+            if intensity > 0.58 { energy = .groove }
+        case .groove:
+            if intensity < 0.36 { energy = .calm }
+            else if intensity > 1.15 || (bpm >= 126 && slowFullEnergy > 0.065) { energy = .hype }
+        case .hype:
+            if intensity < 0.88 { energy = .groove }
         }
 
         let minInterval = 60.0 / 200.0
@@ -108,10 +217,22 @@ struct MusicBeatTracker {
             let interval = now - lastBeatTime
             lastBeatTime = now
             beatPulse = 1.0
+            beatCount &+= 1
             if interval >= 0.28 && interval <= 1.6 {
                 intervals.append(interval)
                 if intervals.count > 12 { intervals.removeFirst() }
                 updateTempo()
+            }
+            // Phase-Locked Loop (PLL) alignment: nudge anchor gently toward observed kick impact.
+            if bpm > 0, hasPhaseAnchor {
+                let period = 60.0 / bpm
+                let rawPhase = ((now - phaseAnchorTime) / period).truncatingRemainder(dividingBy: 1.0)
+                let norm = rawPhase < 0 ? rawPhase + 1.0 : rawPhase
+                let err = norm > 0.5 ? norm - 1.0 : norm
+                phaseAnchorTime += err * period * 0.38
+            } else {
+                phaseAnchorTime = now
+                hasPhaseAnchor = true
             }
         }
     }
@@ -119,7 +240,27 @@ struct MusicBeatTracker {
     /// Reads the current beat pulse decayed to `now`.
     func pulse(at now: Double) -> Double {
         let sinceBeat = max(0, now - lastBeatTime)
-        return sinceBeat < 0.18 ? (1.0 - sinceBeat / 0.18) : 0
+        return sinceBeat < 0.19 ? (1.0 - sinceBeat / 0.19) : 0
+    }
+
+    /// Reads the current continuous 0...1 beat phase extrapolated to `now`.
+    func phase(at now: Double) -> Double {
+        guard hasPhaseAnchor else { return 0 }
+        let effectiveBPM = bpm > 0 ? bpm : Self.referenceBPM
+        let period = 60.0 / effectiveBPM
+        let raw = ((now - phaseAnchorTime) / period).truncatingRemainder(dividingBy: 1.0)
+        return raw < 0 ? raw + 1.0 : raw
+    }
+
+    /// Reads the decaying chorus/drop surge at `now`.
+    func drop(at now: Double) -> Double {
+        let sinceDrop = max(0, now - lastDropTime)
+        return sinceDrop < 0.9 ? (1.0 - sinceDrop / 0.9) : 0
+    }
+
+    /// Reads a full extrapolated rhythm snapshot at `now`.
+    func snapshot(at now: Double) -> (bpm: Double, scale: Double, pulse: Double, phase: Double, beatCount: Int, bass: Double, mid: Double, high: Double, energy: MusicEnergy, drop: Double) {
+        (bpm, tempoScale, pulse(at: now), phase(at: now), beatCount, bassLevel, midLevel, highLevel, energy, drop(at: now))
     }
 
     private mutating func updateTempo() {
@@ -171,10 +312,17 @@ final class NetEaseMusicWatcher {
         let now = ProcessInfo.processInfo.systemUptime
         var snapshot = stateLock.withLock { $0 }
         if snapshot.rhythmActive {
-            let tracker = trackerLock.withLock { (bpm: $0.bpm, scale: $0.tempoScale, pulse: $0.pulse(at: now)) }
-            snapshot.bpm = tracker.bpm
-            snapshot.tempoScale = tracker.scale
-            snapshot.beatPulse = tracker.pulse
+            let t = trackerLock.withLock { $0.snapshot(at: now) }
+            snapshot.bpm = t.bpm
+            snapshot.tempoScale = t.scale
+            snapshot.beatPulse = t.pulse
+            snapshot.beatPhase = t.phase
+            snapshot.beatCount = t.beatCount
+            snapshot.bassLevel = t.bass
+            snapshot.midLevel = t.mid
+            snapshot.highLevel = t.high
+            snapshot.energy = t.energy
+            snapshot.dropPulse = t.drop
         }
         return snapshot
     }
@@ -215,12 +363,11 @@ final class NetEaseMusicWatcher {
 
         let rhythmActive = (ioProcID != nil)
         stateLock.withLock { s in
-            s.isPlaying = isPlaying
-            s.rhythmActive = rhythmActive
             if !rhythmActive {
-                s.bpm = 0
-                s.tempoScale = 1.0
-                s.beatPulse = 0
+                s = MusicState(isPlaying: isPlaying, rhythmActive: false)
+            } else {
+                s.isPlaying = isPlaying
+                s.rhythmActive = true
             }
         }
     }

@@ -65,12 +65,25 @@ struct PetAction: RawRepresentable, Hashable {
     }()
     var category: Category { Self.categoryOf[rawValue] ?? Self.others }
     var isDance: Bool { Self.danceTitles[rawValue] != nil }
+    struct DanceRhythm: Decodable {
+        let bpm: Double
+        let offset: Double
+        let energy: Int
+        static let fallback = DanceRhythm(bpm: MusicBeatTracker.referenceBPM, offset: 0, energy: 2)
+    }
     static let danceShow: [Self] = {
         guard let url = Bundle.main.url(forResource:"dance-show",withExtension:"json"),
               let data = try? Data(contentsOf:url),
               let order = try? JSONDecoder().decode([String].self,from:data) else { return [] }
         return order.compactMap { Self(rawValue:$0) }
     }()
+    static let danceRhythm: [String: DanceRhythm] = {
+        guard let url = Bundle.main.url(forResource:"dance-rhythm",withExtension:"json"),
+              let data = try? Data(contentsOf:url),
+              let map = try? JSONDecoder().decode([String: DanceRhythm].self,from:data) else { return [:] }
+        return map
+    }()
+    var danceRhythm: DanceRhythm { Self.danceRhythm[rawValue] ?? .fallback }
     var title: String { Self.titles[rawValue] ?? rawValue }
     static func command(_ url: URL) -> Self? {
         guard PetCommand.accepts(url), url.host?.lowercased() == "action",
@@ -800,13 +813,20 @@ final class Player {
     private(set) var isDancing = false
     private var loopDance = false
     private var nextDanceIndex = 0
+    private var recentDances: [PetAction] = []
+    private var lastDropSwitchTime: Double = -10
     /// Live tempo multiplier while dancing (e.g. from NetEase Cloud Music beat sync).
     var danceTempoScale: Double = 1.0
     /// Decaying 0...1 pulse triggered on strong beats while dancing.
     var danceBeatPulse: Double = 0.0
+    /// Full live rhythm state from NetEase Cloud Music when beat sync is active.
+    var musicState: MusicState = MusicState()
     private var smoothTempoScale: Double = 1.0
     private var danceElapsed: Double = 0.0
     private var lastTickTime: Double?
+    private let hipsIndex: Int
+    private let neckIndex: Int?
+    private let headIndex: Int?
     private var from: [Transform]
     private var first: [Transform], last: [Transform], breathPose: [Transform]
     private let standing: [Transform]
@@ -844,6 +864,9 @@ final class Player {
             joint = character.info.bones[joint].parent
         }
         supportChain = chain
+        hipsIndex = character.info.bones.firstIndex { $0.name.hasSuffix(":Hips") } ?? 0
+        neckIndex = character.info.bones.firstIndex { $0.name.hasSuffix(":Neck") }
+        headIndex = character.info.bones.firstIndex { $0.name.hasSuffix(":Head") }
         applyPose()
     }
     func idle(_ time:Double)->[Transform] {
@@ -913,6 +936,7 @@ final class Player {
         smoothTempoScale=1.0
         danceTempoScale=1.0
         danceBeatPulse=0
+        musicState=MusicState()
         pose=idle(time)
         applyPose()
     }
@@ -921,6 +945,7 @@ final class Player {
         loopDance=false
         danceTempoScale=1.0
         danceBeatPulse=0
+        musicState=MusicState()
         tick(time)
         repeating=false
         guard action != nil else{return}
@@ -933,6 +958,7 @@ final class Player {
         loopDance=false
         danceTempoScale=1.0
         danceBeatPulse=0
+        musicState=MusicState()
         tick(time)
         _ = begin(next,at:time,repeating:repeating)
     }
@@ -946,9 +972,45 @@ final class Player {
         nextDanceIndex=0
         advanceDance(at:time)
     }
-    private func advanceDance(at time:Double) {
+    private func pickEnergyMatchedDance(forceHype: Bool = false) -> PetAction? {
+        let show = PetAction.danceShow
+        guard !show.isEmpty else { return nil }
+        let targetEnergy: ClosedRange<Int>
+        if forceHype {
+            targetEnergy = 3...3
+        } else {
+            switch musicState.energy {
+            case .calm: targetEnergy = 1...1
+            case .groove: targetEnergy = 1...2
+            case .hype: targetEnergy = 2...3
+            }
+        }
+        let recentSet = Set(recentDances.suffix(min(18, max(1, show.count / 3))))
+        let tier = show.filter { targetEnergy.contains($0.danceRhythm.energy) }
+        let freshTier = tier.filter { !recentSet.contains($0) && $0 != action }
+        if let picked = freshTier.randomElement() { return picked }
+        if let picked = tier.filter({ $0 != action }).randomElement() { return picked }
+        let freshAll = show.filter { !recentSet.contains($0) && $0 != action }
+        return freshAll.randomElement() ?? show.randomElement()
+    }
+
+    private func advanceDance(at time:Double, forceHype: Bool = false) {
         let show = PetAction.danceShow
         guard !show.isEmpty else { isDancing = false; loopDance = false; return }
+        if musicState.rhythmActive {
+            for _ in 0..<8 {
+                guard let next = pickEnergyMatchedDance(forceHype: forceHype) else { break }
+                if begin(next, at: time, repeating: false, dance: true) {
+                    isDancing = true
+                    recentDances.append(next)
+                    if recentDances.count > 40 { recentDances.removeFirst() }
+                    if let upcoming = pickEnergyMatchedDance() {
+                        character.prefetch(upcoming)
+                    }
+                    return
+                }
+            }
+        }
         if nextDanceIndex >= show.count, loopDance {
             nextDanceIndex = 0
         }
@@ -1010,8 +1072,30 @@ final class Player {
         breathe(time,into:&breathPose)
         let t: Double
         if isDancing {
-            let targetScale = min(MusicBeatTracker.maxScale, max(MusicBeatTracker.minScale, danceTempoScale))
-            smoothTempoScale += (targetScale - smoothTempoScale) * min(1, dt * 6.0)
+            let targetScale: Double
+            if musicState.rhythmActive && musicState.bpm > 0 {
+                let rhythm = a.danceRhythm
+                var baseRate = min(1.40, max(0.74, musicState.bpm / max(60.0, rhythm.bpm)))
+                // Gentle sway during quiet/drumless intros instead of frantic dancing.
+                if musicState.energy == .calm && musicState.bassLevel < 0.08 {
+                    baseRate = min(baseRate, 0.82)
+                }
+                // Phase-Locked Time Warping: nudge clip phase smoothly onto the musical beat phase.
+                var phaseAdj = 0.0
+                if danceElapsed >= enter {
+                    let clipBeats = (danceElapsed - enter - rhythm.offset) * rhythm.bpm / 60.0
+                    let rawClip = clipBeats.truncatingRemainder(dividingBy: 1.0)
+                    let clipPhase = rawClip < 0 ? rawClip + 1.0 : rawClip
+                    var err = musicState.beatPhase - clipPhase
+                    if err > 0.5 { err -= 1.0 }
+                    if err < -0.5 { err += 1.0 }
+                    phaseAdj = min(0.14, max(-0.14, err * 0.35))
+                }
+                targetScale = min(MusicBeatTracker.maxScale, max(MusicBeatTracker.minScale, baseRate * (1.0 + phaseAdj)))
+            } else {
+                targetScale = min(MusicBeatTracker.maxScale, max(MusicBeatTracker.minScale, danceTempoScale))
+            }
+            smoothTempoScale += (targetScale - smoothTempoScale) * min(1, dt * 6.5)
             let rate = danceElapsed >= enter ? smoothTempoScale : 1.0
             danceElapsed += dt * rate
             t = danceElapsed
@@ -1038,14 +1122,57 @@ final class Player {
             else {blend(last,first,(phase-duration)/seam)}
         } else if t<enter+length {
             let motion=t-enter
+            let remaining = (enter + length) - t
+            // Bar-aligned transition near the end of a clip, or high-energy drop switch on chorus impact.
+            if isDancing && musicState.rhythmActive {
+                let onBarDownbeat = musicState.beatCount > 0 && (musicState.beatCount % 4 == 0) && musicState.beatPhase < 0.16
+                if remaining < 0.45 && motion > 1.2 && onBarDownbeat {
+                    sample(a, motion, into: &pose)
+                    advanceDance(at: time)
+                    if !isDancing { start = time; enter = 0; length = 0 }
+                    applyPose()
+                    return
+                }
+                if musicState.dropPulse > 0.72 && motion > 2.2 && a.danceRhythm.energy < 3 && (time - lastDropSwitchTime > 6.0) {
+                    lastDropSwitchTime = time
+                    sample(a, motion, into: &pose)
+                    advanceDance(at: time, forceHype: true)
+                    if !isDancing { start = time; enter = 0; length = 0 }
+                    applyPose()
+                    return
+                }
+            }
             let local=a == .run ? motion.truncatingRemainder(dividingBy:character.duration(a)) : motion
             clipTime=local
             sample(a,local,into:&pose)
-            if isDancing, danceBeatPulse > 0.01 {
-                // Subtle rhythmic chest/spine accent locked to strong bass beats.
-                let pulse = Float(min(1, max(0, danceBeatPulse)))
-                let i = character.spineIndex
-                pose[i].rotation = pose[i].rotation * simd_quatf(angle: pulse * 0.032, axis: SIMD3(1, 0, 0))
+            if isDancing {
+                let pulse = Float(min(1, max(0, musicState.rhythmActive ? musicState.beatPulse : danceBeatPulse)))
+                if musicState.rhythmActive {
+                    let energyAmp: Float = musicState.energy == .hype ? 1.0 : (musicState.energy == .groove ? 0.72 : 0.45)
+                    let phaseRad = Float(musicState.beatPhase * 2.0 * Double.pi)
+                    let drop = Float(min(1, max(0, musicState.dropPulse)))
+                    // 1. Rhythmic head nod synchronized to the continuous beat phase + kick accent.
+                    let nod = (sin(phaseRad) * 0.032 + pulse * 0.038) * energyAmp
+                    if let neck = neckIndex {
+                        pose[neck].rotation = pose[neck].rotation * simd_quatf(angle: nod * 0.45, axis: SIMD3(1, 0, 0))
+                    }
+                    if let head = headIndex {
+                        pose[head].rotation = pose[head].rotation * simd_quatf(angle: nod * 0.55, axis: SIMD3(1, 0, 0))
+                    }
+                    // 2. Elastic chest/spine groove on kick and chorus drop.
+                    let spineAngle = (pulse * 0.058 + drop * 0.035) * energyAmp
+                    if spineAngle > 0.002 {
+                        let i = character.spineIndex
+                        pose[i].rotation = pose[i].rotation * simd_quatf(angle: spineAngle, axis: SIMD3(1, 0, 0))
+                    }
+                    // 3. Subtle grounded hip bounce on strong beats.
+                    if pulse > 0.01 {
+                        pose[hipsIndex].position.y -= pulse * 0.011 * energyAmp
+                    }
+                } else if pulse > 0.01 {
+                    let i = character.spineIndex
+                    pose[i].rotation = pose[i].rotation * simd_quatf(angle: pulse * 0.032, axis: SIMD3(1, 0, 0))
+                }
             }
         } else if isDancing {
             // Start the next clip from the final dance pose without an idle transition.

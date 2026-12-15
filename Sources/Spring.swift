@@ -161,7 +161,7 @@ final class SpringRig {
         }
     }
 
-    func update(_ time: Double) {
+    func update(_ time: Double, beatImpulse: Float = 0) {
         let elapsed = lastTime.map { time-$0 } ?? 0
         lastTime = time
         if elapsed < 0 || elapsed > 0.25 { for i in joints.indices { joints[i].ready = false } }
@@ -170,6 +170,7 @@ final class SpringRig {
         while leftover >= Self.step { leftover -= Self.step; steps += 1 }
         placeShapes()
         lastSwing = 0; extraDepth = 0
+        let impulse = min(1, max(0, beatImpulse))
         for i in joints.indices {
             var j = joints[i]
             guard let parentNode = j.node.parent, let local = animated(j.index) else { continue }
@@ -181,6 +182,13 @@ final class SpringRig {
             guard length > 0.0001 else { continue }
             let aim = (target-head)/length
             if !j.ready { j.tail = target; j.previous = target; j.ready = true }
+            if impulse > 0.01 && steps > 0 {
+                // Subtle outward + upward micro-flutter on strong bass hits (clamped below by maxAngle & capsules).
+                let radial = SIMD3<Float>(aim.x, 0, aim.z)
+                let radialDir = simd_length(radial) > 0.001 ? simd_normalize(radial) : SIMD3<Float>(0, 0, 1)
+                let kick = (radialDir * 0.0032 + SIMD3<Float>(0, 0.0022, 0)) * impulse * length
+                j.previous -= kick
+            }
             let s = j.settings
             let keep = pow(1-s.drag,Float(Self.step*60))
             for _ in 0..<steps {

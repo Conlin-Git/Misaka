@@ -12,6 +12,10 @@ final class PetView: NSView {
     private(set) var imported:ImportedModel?
     private var blink = Blink()
     private var flickEffect: FlickEffect?
+    private let musicEffect = MusicEffect()
+    private var rimLight: SCNLight?
+    private var lastSpringBeatCount: Int = -1
+    var musicEffectsEnabled = true
     var mouthOpening = 0.0
     var conversationMood: FaceMood?
     /// The cursor has rested on the character for a moment.
@@ -295,14 +299,33 @@ final class PetView: NSView {
             }
             player.character.face?.animate(mood,action:player.action,clipTime:player.clipTime,at:time,
                                            blink:blink.amount(at:time),opening:mouthOpening,
-                                           speaking:conversationMood != nil)
+                                           speaking:conversationMood != nil,
+                                           music:player.isDancing ? player.musicState : nil)
         }
         if imported == nil, player.action == .coinFlick, let time = player.clipTime {
             if flickEffect == nil { flickEffect=FlickEffect(character:player.character) }
             flickEffect?.update(clipTime:time,camera:cameraNode)
         } else { flickEffect?.hide() }
+        let showMusicFX = !preview && musicEffectsEnabled && player.isDancing && player.musicState.isPlaying
+        musicEffect.update(at: time, active: showMusicFX, music: player.musicState)
+        if let rimLight {
+            let rim = musicEffect.rimLightState(active: showMusicFX, music: player.musicState)
+            rimLight.intensity = rim.intensity
+            rimLight.color = rim.color
+        }
         imported?.apply(source:player.character)
-        springs?.update(time)
+        var beatImpulse: Float = 0
+        if player.isDancing && player.musicState.rhythmActive {
+            let bc = player.musicState.beatCount
+            if lastSpringBeatCount >= 0 && bc != lastSpringBeatCount {
+                let amp: Float = player.musicState.energy == .hype ? 1.0 : (player.musicState.energy == .groove ? 0.68 : 0.42)
+                beatImpulse = amp
+            }
+            lastSpringBeatCount = bc
+        } else {
+            lastSpringBeatCount = -1
+        }
+        springs?.update(time, beatImpulse: beatImpulse)
         needsDisplay=true
     }
     /// Secondary motion of the character shown now.
@@ -376,18 +399,21 @@ final class PetView: NSView {
         world.background.contents=NSColor.clear
         wantsLayer=true;layer?.isOpaque=false
         world.rootNode.addChildNode(character.root)
+        world.rootNode.addChildNode(musicEffect.node)
         cameraNode.camera=SCNCamera();cameraNode.camera?.usesOrthographicProjection=true
         cameraNode.camera?.zNear=0.01;cameraNode.camera?.zFar=20
         world.rootNode.addChildNode(cameraNode);pointOfView=cameraNode
-        func light(_ type:SCNLight.LightType,_ intensity:CGFloat,_ position:SCNVector3) {
+        @discardableResult
+        func light(_ type:SCNLight.LightType,_ intensity:CGFloat,_ position:SCNVector3) -> SCNLight {
             let node=SCNNode();let source=SCNLight();source.type=type;source.intensity=intensity
             node.light=source;node.position=position
             if type != .ambient {node.look(at:SCNVector3(0,0.55,0))}
             world.rootNode.addChildNode(node)
+            return source
         }
         light(.ambient,620,SCNVector3Zero)
         light(.directional,670,SCNVector3(-1.5,2.5,2.5))
-        light(.directional,410,SCNVector3(1.4,2.0,-2.0))
+        rimLight = light(.directional,410,SCNVector3(1.4,2.0,-2.0))
         resetView()
         registerForDraggedTypes([.string])
         setAccessibilityElement(true);setAccessibilityRole(.button)
