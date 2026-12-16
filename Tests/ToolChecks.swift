@@ -15,11 +15,42 @@ func checkTools(_ output: URL, online: Bool) async throws {
     let packages = center.packages
     try check(ToolRelease.newer("1.10.0",than:"1.9.12"),"数字版本排序")
     try check(!ToolRelease.valid("1.2.3-beta") && !ToolRelease.valid("../2"),"无效版本")
+    try check(ToolCenter.Destination.settings.arguments == ["--otoha-host","--otoha-settings"],"首次打开设置")
+    try check(!ToolCenter.Destination.actions.arguments.contains("--otoha-settings"),"菜单与设置分开")
+    try check(!ToolCenter.Destination.background.arguments.contains("--otoha-settings"),"后台启动不请求设置")
     for tool in OtohaTool.allCases {
         try check(!center[tool].enabled && center[tool].installed == nil,"不连接已安装的独立版")
         guard let seed = packages.builtIn(tool) else { throw PetError("缺少 \(tool.id) 内置包") }
-        try await packages.install(seed)
         let url = packages.app(tool)
+        // Optional previous-release fixtures let us exercise an in-place protocol-only upgrade.
+        let legacy = output.appendingPathComponent("Legacy/ToolArchives/").appendingPathComponent(seed.archive.lastPathComponent)
+        if fm.fileExists(atPath:legacy.path) {
+            try fm.createDirectory(at:packages.root,withIntermediateDirectories:true)
+            let unzip = Process()
+            unzip.executableURL = URL(fileURLWithPath:"/usr/bin/ditto")
+            unzip.arguments = ["-x","-k",legacy.path,packages.root.path]
+            try unzip.run()
+            unzip.waitUntilExit()
+            try check(unzip.terminationStatus == 0 && packages.metadata(tool)?.revision == 1,"读入旧版适配包")
+            try await packages.install(seed)
+            try check(packages.metadata(tool)?.revision == 2,"保留原版本号升级适配包")
+            print(tool.id,"内置设置升级通过")
+            try fm.removeItem(at:url)
+        }
+        let fresh = ToolCenter(directory:scratch,defaults:defaults)
+        fresh.setEnabled(tool,true)
+        for _ in 0..<300 {
+            if fresh[tool].busy == nil { break }
+            try await Task.sleep(nanoseconds:50_000_000)
+        }
+        try check(fresh[tool].installed == seed.version && !fresh[tool].running,"首次启用仅安装，不自动申请权限")
+        fresh.setEnabled(tool,false)
+        try check(packages.metadata(tool)?.revision == 2,"已安装可直达设置的内置副本")
+        let plist = try Data(contentsOf:url.appendingPathComponent("Contents/Info.plist"))
+        let info = try PropertyListSerialization.propertyList(from:plist,format:nil) as! [String:Any]
+        let keys = tool == .snip ? ["NSScreenCaptureUsageDescription","NSMicrophoneUsageDescription","NSAudioCaptureUsageDescription"] :
+            tool == .bar ? ["NSAccessibilityUsageDescription","NSScreenCaptureUsageDescription"] : []
+        for key in keys { try check((info[key] as? String)?.isEmpty == false,tool.id+" 权限说明 "+key) }
         try check(url.path.hasPrefix(scratch.path+"/") && packages.version(tool) == seed.version,"仅写入音羽私有目录")
         try packages.verify(tool,at:url,expected:seed.version)
         var rejected = false
@@ -55,8 +86,10 @@ func checkTools(_ output: URL, online: Bool) async throws {
             try check(restored[tool].enabled == (mask & (1 << index) != 0),"独立开关持久化 \(mask)")
         }
     }
-    let store = ToolCenter(directory:scratch,defaults:defaults)
-    let view = NSHostingView(rootView:ToolSettings(center:store).frame(width:680,height:470).background(Color(nsColor:.windowBackgroundColor)))
+    let offline = URLSessionConfiguration.ephemeral
+    offline.protocolClasses = [OfflineToolCheck.self]
+    let store = ToolCenter(directory:scratch,defaults:defaults,session:URLSession(configuration:offline))
+    let view = NSHostingView(rootView:ToolSettings(center:store).frame(width:680).background(Color(nsColor:.windowBackgroundColor)))
     view.appearance = NSAppearance(named:.aqua)
     view.frame = NSRect(x:0,y:0,width:680,height:470)
     view.layoutSubtreeIfNeeded()
@@ -64,10 +97,52 @@ func checkTools(_ output: URL, online: Bool) async throws {
         view.cacheDisplay(in:view.bounds,to:rep)
         try rep.representation(using:.png,properties:[:])?.write(to:output.appendingPathComponent("tools.png"))
     }
+    view.appearance = NSAppearance(named:.darkAqua)
+    func captureTools(_ name: String) throws -> [Int] {
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { throw PetError("设置渲染失败") }
+        view.cacheDisplay(in:view.bounds,to:rep)
+        try rep.representation(using:.png,properties:[:])?.write(to:output.appendingPathComponent(name+".png"))
+        // Compare the actual vertical positions of all three left-hand blue icons.
+        let factor = CGFloat(rep.pixelsWide) / view.bounds.width
+        var rows = [Int]()
+        for y in 0..<rep.pixelsHigh {
+            for x in Int(30*factor)..<Int(52*factor) {
+                guard let color = rep.colorAt(x:x,y:y)?.usingColorSpace(.sRGB) else { continue }
+                if color.blueComponent - color.redComponent > 0.28 { rows.append(y); break }
+            }
+        }
+        try check(rows.count > 15,"设置卡片图标可见")
+        return rows
+    }
+    try await Task.sleep(nanoseconds:100_000_000)
+    let original = view.fittingSize
+    let icons = try captureTools("tools-dark")
+    store.checkAll()
+    try check(try captureTools("tools-checking") == icons,"检查时所有卡片位置固定")
+    for _ in 0..<100 {
+        if !store.states.values.contains(where:{ $0.checking }) { break }
+        try await Task.sleep(nanoseconds:20_000_000)
+    }
+    try check(store.states.values.allSatisfy { $0.checkError != nil },"离线状态提示")
+    try check(try captureTools("tools-offline") == icons && view.fittingSize == original,"检查失败不改变卡片高度")
+    for tool in OtohaTool.allCases {
+        store.setEnabled(tool,false)
+        try await Task.sleep(nanoseconds:30_000_000)
+        try check(try captureTools("tools-off-"+tool.id) == icons && view.fittingSize == original,"开关不改变卡片位置")
+    }
+    print("深色模式工具页检查中、离线失败及各开关切换后，所有图标像素行一致")
     // A valid plist and a mismatched resource must not be enough to execute a helper.
     try Data("tampered".utf8).write(to:packages.app(.snip).appendingPathComponent("Contents/Resources/AppIcon.icns"))
     var failed = false
     do { try packages.verify(.snip,at:packages.app(.snip),expected:store[.snip].installed!) } catch { failed = true }
     try check(failed,"拒绝被篡改的工具")
     print("工具检查通过，覆盖三个私有安装包、签名、拒绝覆盖、正式版解析和八种开关组合")
+}
+
+private final class OfflineToolCheck: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self,didFailWithError:URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
 }

@@ -6,6 +6,8 @@ final class ToolCenter: ObservableObject {
         var installed: String?
         var remote: ToolRelease?
         var busy: String?
+        var checking = false
+        var checkError: String?
         var error: String?
         var running = false
         var autoStart = false
@@ -13,35 +15,45 @@ final class ToolCenter: ObservableObject {
 
     let packages: ToolPackages
     private let defaults: UserDefaults
+    private let session: URLSession
     @Published private(set) var states: [OtohaTool:State] = [:]
-    private var observer: NSObjectProtocol?
+    private var observers = [NSObjectProtocol]()
+    private let seeds: [OtohaTool:ToolRelease]
     private var shuttingDown = false
 
-    init(directory: URL, defaults: UserDefaults, resources: URL = Bundle.main.resourceURL!) {
+    init(directory: URL, defaults: UserDefaults, resources: URL = Bundle.main.resourceURL!, session: URLSession = .shared) {
+        self.session = session
         self.defaults = defaults
-        packages = ToolPackages(root:directory.appendingPathComponent("Tools.noindex"),
+        let packages = ToolPackages(root:directory.appendingPathComponent("Tools.noindex"),
                                 archives:resources.appendingPathComponent("ToolArchives"))
+        self.packages = packages
+        seeds = Dictionary(uniqueKeysWithValues: OtohaTool.allCases.compactMap { tool in
+            packages.builtIn(tool).map { (tool,$0) }
+        })
         for tool in OtohaTool.allCases {
             states[tool] = State(enabled:defaults.bool(forKey:"tools.enabled."+tool.id),
                                  installed:packages.version(tool),running:packages.isRunning(tool),
                                  autoStart:defaults.bool(forKey:"tools.start."+tool.id))
         }
-        observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName:NSWorkspace.didTerminateApplicationNotification,object:nil,queue:.main
-        ) { [weak self] note in
-            guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  let tool = OtohaTool.allCases.first(where:{ app.bundleURL?.path == self.packages.app($0).path })
-            else { return }
-            self.states[tool]?.running = self.packages.isRunning(tool)
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification,NSWorkspace.didTerminateApplicationNotification] {
+            observers.append(center.addObserver(forName:name,object:nil,queue:.main) { [weak self] note in
+                guard let self, let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let tool = OtohaTool.allCases.first(where:{ app.bundleURL?.path == packages.app($0).path })
+                else { return }
+                self.states[tool]?.running = packages.isRunning(tool)
+            })
         }
     }
-    deinit { if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) } }
+    deinit { observers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) } }
+
+    func bundled(_ tool: OtohaTool) -> ToolRelease? { seeds[tool] }
 
     subscript(tool: OtohaTool) -> State { states[tool] ?? State() }
 
     func pending(_ tool: OtohaTool) -> ToolRelease? {
         let state = self[tool]
-        let candidate = [packages.builtIn(tool),state.remote].compactMap { $0 }
+        let candidate = [seeds[tool],state.remote].compactMap { $0 }
             .max { ToolRelease.newer($1.version,than:$0.version) }
         guard let candidate, let installed = state.installed,
               ToolRelease.newer(candidate.version,than:installed) else { return nil }
@@ -63,7 +75,7 @@ final class ToolCenter: ObservableObject {
     func start() {
         for tool in OtohaTool.allCases where self[tool].enabled && tool.supported {
             if self[tool].autoStart && tool != .mark && self[tool].installed != nil {
-                open(tool,background:true)
+                open(tool,destination:.background)
             } else if due(tool) {
                 check(tool)
             }
@@ -86,10 +98,16 @@ final class ToolCenter: ObservableObject {
     }
 
     func check(_ tool: OtohaTool) {
-        perform(tool,"正在查询正式版…") {
-            let latest = try await ToolRelease.latest(tool)
-            self.states[tool]?.remote = latest
-            self.defaults.set(Date().timeIntervalSince1970,forKey:"tools.checked."+tool.id)
+        guard !self[tool].checking else { return }
+        states[tool]?.checking = true
+        states[tool]?.checkError = nil
+        Task { @MainActor in
+            defer { states[tool]?.checking = false }
+            do {
+                let latest = try await ToolRelease.latest(tool,session:session)
+                states[tool]?.remote = latest
+                defaults.set(Date().timeIntervalSince1970,forKey:"tools.checked."+tool.id)
+            } catch { states[tool]?.checkError = error.localizedDescription }
         }
     }
     func checkAll() { OtohaTool.allCases.forEach { check($0) } }
@@ -97,9 +115,8 @@ final class ToolCenter: ObservableObject {
     func install(_ tool: OtohaTool) {
         guard self[tool].enabled, tool.supported else { return }
         let packages = self.packages
-        let seed = packages.builtIn(tool)
-        let candidate = pending(tool) ?? [seed,self[tool].remote].compactMap { $0 }
-            .max { ToolRelease.newer($1.version,than:$0.version) }
+        // Always bootstrap from the signed copy that ships with this build, even after a network check.
+        let candidate = self[tool].installed == nil ? seeds[tool] : pending(tool)
         perform(tool,"正在安装并校验签名…") {
             guard !packages.isRunning(tool) else { throw PetError("请先退出这个工具，再更新。") }
             let release: ToolRelease
@@ -109,28 +126,69 @@ final class ToolCenter: ObservableObject {
         }
     }
 
-    func open(_ tool: OtohaTool, background: Bool = false) {
-        guard self[tool].enabled, tool.supported, let version = self[tool].installed else { return }
+    enum Destination {
+        case actions, settings, background
+        var arguments: [String] {
+            switch self {
+            case .settings: return ["--otoha-host","--otoha-settings"]
+            case .background: return ["--otoha-host","--otoha-background"]
+            case .actions: return ["--otoha-host"]
+            }
+        }
+    }
+
+    func needsSettingsRestart(_ tool: OtohaTool) -> Bool {
+        packages.metadata(tool)?.revision == 1 && packages.isRunning(tool)
+    }
+
+    func open(_ tool: OtohaTool, destination: Destination = .actions, restart: Bool = false) {
+        guard self[tool].enabled, tool.supported, let installed = self[tool].installed else { return }
         let packages = self.packages
-        perform(tool,"正在打开…") {
+        perform(tool,destination == .settings ? "正在打开设置…" : "正在打开…") {
             let app = packages.app(tool)
-            try await Task.detached { try packages.verify(tool,at:app,expected:version) }.value
+            var version = installed
+            if packages.metadata(tool)?.revision == 1 {
+                if destination == .settings, let old = packages.running(tool) {
+                    guard restart, old.terminate() else { throw PetError("请先退出旧版工具，再打开设置。") }
+                    for _ in 0..<100 {
+                        if old.isTerminated { break }
+                        try await Task.sleep(nanoseconds:100_000_000)
+                    }
+                    guard old.isTerminated else { throw PetError("旧版仍在运行，请保存工作后再试。") }
+                }
+                if !packages.isRunning(tool), let seed = self.seeds[tool] {
+                    try await packages.install(seed)
+                    version = seed.version
+                    self.states[tool]?.installed = version
+                }
+                if destination == .settings && packages.metadata(tool)?.revision != 2 {
+                    throw PetError("此工具需要更新后才能直接打开设置。")
+                }
+            }
+            let expected = version
+            try await Task.detached { try packages.verify(tool,at:app,expected:expected) }.value
             guard !self.shuttingDown else { return }
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = !background
-            // Force a separate instance only on first launch, even if a standalone copy is running.
             let existing = packages.running(tool)
+            if destination == .settings, let process = existing {
+                // Launch arguments are only delivered once. Address the running private copy by PID.
+                if #available(macOS 14.0, *) { NSApp.yieldActivation(to:process) }
+                DistributedNotificationCenter.default().postNotificationName(
+                    .init("local.misaka.tools.preferences.\(process.processIdentifier)"),
+                    object:nil,userInfo:nil,deliverImmediately:true)
+                self.states[tool]?.running = true
+                return
+            }
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = destination != .background
             if existing == nil {
                 config.createsNewApplicationInstance = true
-                config.arguments = ["--otoha-host"] + (background ? ["--otoha-background"] : [])
+                config.arguments = destination.arguments
             }
             let process = try await NSWorkspace.shared.openApplication(at:app,configuration:config)
             guard process.bundleURL?.path == app.path else { throw PetError("未打开音羽管理的副本。") }
             if self.shuttingDown && tool != .mark { process.terminate(); return }
             self.states[tool]?.running = true
-            if background && self.due(tool) {
-                Task { @MainActor in self.check(tool) }
-            }
+            if destination == .background && self.due(tool) { self.check(tool) }
         }
     }
 
@@ -147,62 +205,84 @@ final class ToolCenter: ObservableObject {
 
 struct ToolSettings: View {
     @ObservedObject var center: ToolCenter
+    @State private var restart: OtohaTool?
 
     var body: some View {
-        VStack(alignment:.leading,spacing:14) {
+        VStack(alignment:.leading,spacing:12) {
             HStack {
                 Text("音羽工具").font(.title2.bold())
                 Spacer()
                 Button("全部检查更新") { center.checkAll() }
-                    .disabled(center.states.values.contains { $0.busy != nil })
+                    .disabled(center.states.values.contains { $0.checking })
             }
-            Text("启用后从音羽菜单打开，各自保留设置和版本。无需另装应用。").foregroundStyle(.secondary)
-            ForEach(OtohaTool.allCases) { tool in
-                row(tool)
-            }
-            Text("已启用的工具在音羽启动时每天检查一次。更新前请保存工作并退出对应工具。")
+            Text("从音羽菜单打开工具，也可以在这里使用操作菜单或单独设置。").foregroundStyle(.secondary)
+            ForEach(OtohaTool.allCases) { tool in row(tool) }
+            Text("已启用的工具在音羽启动时每天检查一次更新。授权时请在系统设置中选择对应工具。")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer(minLength:0)
-        }.padding(22)
+        }.padding(20)
+        .alert(item:$restart) { tool in
+            Alert(title:Text("重新打开 \(tool.id)？"),
+                  message:Text("首次使用新设置窗口需要更新音羽内置的副本。请先保存文稿、结束录制。独立应用不受影响。"),
+                  primaryButton:.default(Text("重新打开设置")) { center.open(tool,destination:.settings,restart:true) },
+                  secondaryButton:.cancel(Text("取消")))
+        }
+    }
+
+    private func hint(_ tool: OtohaTool) -> String {
+        switch tool {
+        case .snip: return "截图和录屏需允许屏幕录制，麦克风按需授权。"
+        case .bar: return "图标管理需允许辅助功能，屏幕录制仅用于图标快照。"
+        case .mark: return "可在设置中调整外观和新文稿缩放。"
+        }
     }
 
     private func row(_ tool: OtohaTool) -> some View {
         let state = center[tool]
         let update = center.pending(tool)
-        let seed = center.packages.builtIn(tool)
+        let seed = center.bundled(tool)
+        let available = tool.supported && state.enabled && state.installed != nil
+        let error = state.error ?? state.checkError
+        let status = !tool.supported ? "需要 macOS \(tool.minimum) 或更高版本" :
+            state.busy ?? (state.checking ? "正在查询正式版…" : error ?? hint(tool))
         return GroupBox {
-            VStack(alignment:.leading,spacing:8) {
+            VStack(alignment:.leading,spacing:5) {
                 HStack {
                     Image(systemName:tool.icon).foregroundStyle(Color.accentColor).frame(width:22)
                     Text(tool.id).font(.headline)
                     Text(tool.label).foregroundStyle(.secondary)
                     Spacer()
-                    if state.enabled && tool != .mark {
+                    if tool != .mark {
                         Toggle("随音羽启动",isOn:Binding(get:{state.autoStart},set:{center.setAutoStart(tool,$0)}))
+                            .disabled(!state.enabled || !tool.supported)
                     }
                     Toggle("启用 "+tool.id,isOn:Binding(get:{state.enabled},set:{center.setEnabled(tool,$0)}))
                         .labelsHidden().toggleStyle(.switch).disabled(state.busy != nil || !tool.supported)
-                }
-                HStack {
+                }.frame(height:24)
+                HStack(spacing:8) {
                     Text(state.installed.map { "已安装 "+$0 } ?? seed.map { "内置 "+$0.version } ?? "按需下载")
-                    if let remote = state.remote {
-                        Text("正式版 "+remote.version).foregroundStyle(.secondary)
+                    if let remote = state.remote { Text("正式版 "+remote.version).foregroundStyle(.secondary) }
+                    Spacer(minLength:4)
+                    if state.installed == nil && state.enabled {
+                        Button("安装") { center.install(tool) }.disabled(state.busy != nil || !tool.supported)
+                    } else if let update, state.enabled {
+                        Button("更新至 "+update.version) { center.install(tool) }
+                            .disabled(state.running || state.busy != nil || !tool.supported)
                     }
-                    Spacer()
-                    Button("检查更新") { center.check(tool) }
-                    if state.enabled {
-                        if state.running { Button("退出") { center.quit(tool) } }
-                        if let update {
-                            Button("更新至 "+update.version) { center.install(tool) }.disabled(state.running)
-                        }
-                        if state.installed == nil { Button("安装") { center.install(tool) } }
-                        else { Button("操作与设置…") { center.open(tool) } }
-                    }
-                }.controlSize(.small).disabled(state.busy != nil)
-                if !tool.supported { Text("需要 macOS \(tool.minimum) 或更高版本").font(.caption) }
-                else if let busy = state.busy { Text(busy).font(.caption).foregroundStyle(.secondary) }
-                else if let error = state.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2).help(error) }
-            }.padding(6)
+                    Button("检查更新") { center.check(tool) }.disabled(state.checking)
+                    Button("退出") { center.quit(tool) }.disabled(!state.running || state.busy != nil)
+                    Button("操作…") { center.open(tool) }.disabled(!available || state.busy != nil)
+                    Button("设置…") {
+                        if center.needsSettingsRestart(tool) { restart = tool }
+                        else { center.open(tool,destination:.settings) }
+                    }.disabled(!available || state.busy != nil)
+                }.controlSize(.small).lineLimit(1).frame(height:23)
+                Text(status).font(.caption).lineLimit(1).truncationMode(.tail)
+                    .foregroundStyle(error != nil && state.busy == nil && !state.checking ? Color.red : Color.secondary)
+                    .frame(maxWidth:.infinity,alignment:.leading).frame(height:16).help(status)
+            }.padding(.horizontal,6).padding(.vertical,4)
         }
+        .frame(height:96)
+        .transaction { transaction in transaction.animation = nil }
     }
 }

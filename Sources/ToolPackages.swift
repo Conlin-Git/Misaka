@@ -114,15 +114,24 @@ struct ToolPackages {
             return ToolRelease(tool:tool,version:version,archive:url,size:0)
         }.max { ToolRelease.newer($1.version,than:$0.version) }
     }
+    struct Metadata {
+        let version: String
+        let revision: Int
+    }
+
     func version(_ tool: OtohaTool, at url: URL? = nil) -> String? {
+        metadata(tool,at:url)?.version
+    }
+
+    func metadata(_ tool: OtohaTool, at url: URL? = nil) -> Metadata? {
         let path = url ?? app(tool)
         guard let data = try? Data(contentsOf:path.appendingPathComponent("Contents/Info.plist")),
               let info = try? PropertyListSerialization.propertyList(from:data,format:nil) as? [String:Any],
               info["CFBundleIdentifier"] as? String == tool.identifier,
-              info["OtohaHostProtocol"] as? Int == 1,
+              let revision = info["OtohaHostProtocol"] as? Int, (1...2).contains(revision),
               let value = info["CFBundleShortVersionString"] as? String, ToolRelease.valid(value)
         else { return nil }
-        return value
+        return Metadata(version:value,revision:revision)
     }
 
     private func run(_ path: String, _ args: [String]) throws {
@@ -169,14 +178,20 @@ struct ToolPackages {
             try run("/usr/bin/ditto",["-x","-k",archive.path,work.path])
         }
         try verify(tool,at:staged,expected:release.version)
+        guard metadata(tool,at:staged)?.revision == 2 else {
+            throw PetError("安装包不支持直接打开设置，已保留原有工具。")
+        }
         try Task.checkCancellation()
         let destination = app(tool)
         let replacing = fm.fileExists(atPath:destination.path)
         if replacing {
-            guard let old = version(tool), ToolRelease.newer(release.version,than:old) else {
+            // Same upstream version may receive a newer, signed built-in adapter.
+            guard let old = metadata(tool),
+                  ToolRelease.newer(release.version,than:old.version) ||
+                  (release.archive.isFileURL && release.version == old.version && old.revision < 2) else {
                 throw PetError("原有目录冲突或版本没有提高，已保留原文件。")
             }
-            try verify(tool,at:destination,expected:old)
+            try verify(tool,at:destination,expected:old.version)
         }
         guard !isRunning(tool) else { throw PetError("请先保存工作并退出音羽中的 \(tool.id)，再更新。") }
         // Same-volume atomic swap. The previous verified copy moves to our private staging directory.

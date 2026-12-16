@@ -1,5 +1,5 @@
 diff --git a/Resources/Info.plist b/Resources/Info.plist
-index b3163f6..37e6224 100644
+index b3163f6..9fcef33 100644
 --- a/Resources/Info.plist
 +++ b/Resources/Info.plist
 @@ -2,6 +2,8 @@
@@ -7,12 +7,12 @@ index b3163f6..37e6224 100644
  <plist version="1.0">
  <dict>
 +	<key>OtohaHostProtocol</key>
-+	<integer>1</integer>
++	<integer>2</integer>
  	<key>SUPublicEDKey</key>
  	<string>5Z0Rlpaauw6OpEE3aRBM8fYilyAznqOa2kVOOoFatxI=</string>
  	<key>CFBundleDevelopmentRegion</key>
 diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.swift
-index be7492b..2c78fb8 100644
+index be7492b..22eb1c8 100644
 --- a/Sources/MarkPeak/MarkPeakApp.swift
 +++ b/Sources/MarkPeak/MarkPeakApp.swift
 @@ -1,6 +1,9 @@
@@ -34,9 +34,43 @@ index be7492b..2c78fb8 100644
              StatusMenu()
          } label: {
              Image(nsImage: StatusMenu.icon)
-@@ -32,14 +35,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+@@ -20,26 +23,79 @@ struct MarkPeakApp: App {
+     }
+ }
+ 
++@MainActor
+ final class AppDelegate: NSObject, NSApplicationDelegate {
+     func applicationWillFinishLaunching(_ notification: Notification) {
+         AppearanceMode.current.apply()
+         LaunchAtLogin.shared.detectLaunchSource()
+     }
+ 
++    private var preferences: NSWindow?
++
++    @objc private func hostedPreferences(_ notification: Notification? = nil) {
++        if preferences == nil {
++            let window = NSWindow(contentViewController: NSHostingController(rootView: HostedPreferences()))
++            window.title = "MarkPeak 设置"
++            window.styleMask = [.titled, .closable, .miniaturizable]
++            window.isReleasedWhenClosed = false
++            window.center()
++            preferences = window
++        }
++        if preferences?.isMiniaturized == true { preferences?.deminiaturize(nil) }
++        preferences?.makeKeyAndOrderFront(nil)
++        NSApp.activate()
++    }
++
+     func applicationDidFinishLaunching(_ notification: Notification) {
++        if hostedByOtoha { OtohaSettings.listen(self, action: #selector(hostedPreferences(_:))) }
+         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+             Self.closePristineUntitledDocuments()
              // 双击文件启动时只显示该文件；直接启动应用时弹出打开面板；开机自启动时静默
              DockPolicy.start()
++            if hostedByOtoha && OtohaSettings.requested {
++                self.hostedPreferences()
++                return
++            }
              if NSDocumentController.shared.documents.isEmpty, !LaunchAtLogin.shared.launchedAtLogin {
 -                NSApp.activate()
 -                NSDocumentController.shared.openDocument(nil)
@@ -82,7 +116,7 @@ index be7492b..2c78fb8 100644
      /// DocumentGroup 启动时总会新建一个空白「未命名」文档，这里把未编辑过的关掉
      private static func closePristineUntitledDocuments() {
          for document in NSDocumentController.shared.documents where document.fileURL == nil && !document.isDocumentEdited {
-@@ -49,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+@@ -49,6 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
      }
  
      func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -90,7 +124,35 @@ index be7492b..2c78fb8 100644
          if !flag {
              NSApp.activate()
              NSDocumentController.shared.openDocument(nil)
-@@ -64,11 +99,14 @@ struct MarkPeakCommands: Commands {
+@@ -57,6 +114,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+     }
+ }
+ 
++private struct HostedPreferences: View {
++    @AppStorage(AppearanceMode.storageKey) private var appearance = AppearanceMode.system.rawValue
++    @AppStorage(DocumentSession.zoomKey) private var zoom = 1.0
++
++    var body: some View {
++        Form {
++            Picker("外观", selection: Binding(get: { appearance }, set: {
++                AppearanceMode.set(AppearanceMode(rawValue: $0) ?? .system)
++            })) {
++                ForEach(AppearanceMode.allCases) { Text($0.title).tag($0.rawValue) }
++            }.pickerStyle(.segmented)
++            HStack {
++                Slider(value: $zoom, in: 0.75...2, step: 0.05) { Text("新文稿缩放") }
++                Text(zoom, format: .percent.precision(.fractionLength(0))).monospacedDigit().frame(width: 52)
++            }
++            Button("恢复默认缩放") { zoom = 1 }
++            Text("打开和保存文稿时可在文件选择窗口指定位置。").font(.caption).foregroundStyle(.secondary)
++        }.padding(24).frame(width: 420)
++    }
++}
++
+ struct MarkPeakCommands: Commands {
+     @FocusedObject private var session: DocumentSession?
+     @AppStorage(AppearanceMode.storageKey) private var appearance = AppearanceMode.system.rawValue
+@@ -64,11 +142,14 @@ struct MarkPeakCommands: Commands {
  
      var body: some Commands {
          CommandGroup(after: .appInfo) {

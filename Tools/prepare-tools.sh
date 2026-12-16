@@ -21,10 +21,13 @@ for tool in "$@"; do
         cd "$work"
         # Apply only to the disposable source copy, never to the standalone repositories.
         /usr/bin/patch -p1 -F 0 -f < "$patches/$tool.patch"
+        target=Sources
+        if [[ -d "Sources/$tool" ]]; then target="Sources/$tool"; fi
+        cp "$patches/OtohaSettings.swift" "$target/"
         source scripts/release.conf
         "${build_command[@]}"
         codesign --verify --strict --deep "-R=identifier \"$bundle_id\" and certificate leaf = H\"$identity\"" "$app"
-        [[ "$(plutil -extract OtohaHostProtocol raw "$app/Contents/Info.plist")" == 1 ]]
+        [[ "$(plutil -extract OtohaHostProtocol raw "$app/Contents/Info.plist")" == 2 ]]
         version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
         ditto -c -k --keepParent "$app" "$stage/archives/$tool-$version.zip"
     )
