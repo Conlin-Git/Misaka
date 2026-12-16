@@ -215,7 +215,6 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 guard let self else { return }
                 self.overlayFollower.cancelPending()
                 if self.codexBubble != nil { self.clearTransient() }
-                self.updateCodexCards()
             }
             library.codex.refresh()
             groundOrigin = panel.frame.origin
@@ -328,7 +327,6 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let previewing = settings?.occlusionState.contains(.visible) == true && studio?.tab == 0 && studio?.presentedPreview != nil
         if previewing { studio?.presentedPreview?.tick(now) }
         if bubbleSize != nil {placeBubble()}
-        if codexPanel != nil || !library.codex.activities.isEmpty { updateCodexCards() }
         updateCodexOverlay(at:now)
         adaptFrameRate(now:now,petVisible:petVisible,previewing:previewing)
         if previous != view.player.action {
@@ -1780,44 +1778,6 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
               let visible = panel.screen?.visibleFrame, let top = NSScreen.screens.first?.frame.maxY else { return }
         overlayFollower.tick(library.codex,pet:panel.frame,visible:visible,primaryTop:top,now:now)
     }
-    private var codexPanel: PetPanel?
-    private var visibleCards: [CodexActivity] = []
-    private func updateCodexCards() {
-        let codex = library.codex
-        guard shownOnDesktop, !quietActive, !poseMode, !carried, bubbleSize == nil,
-              codex.enabled, !codex.activities.isEmpty, let screen = panel.screen?.visibleFrame else {
-            if codexPanel?.isVisible == true { codexPanel?.orderOut(nil) }
-            if codex.activities.isEmpty, let window = codexPanel {
-                panel.removeChildWindow(window)
-                codexPanel = nil
-                visibleCards = []
-            }
-            return
-        }
-        let cards = Array(codex.activities.prefix(3))
-        let size = CGSize(width:218,height:cards.count*38-4)
-        if codexPanel == nil {
-            let window = PetPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
-            window.backgroundColor = .clear; window.isOpaque = false; window.hasShadow = false
-            window.hidesOnDeactivate = false; window.level = .floating
-            window.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
-            panel.addChildWindow(window,ordered:.above)
-            codexPanel = window
-        }
-        guard let window = codexPanel else { return }
-        if cards != visibleCards {
-            visibleCards = cards
-            window.contentView = NSHostingView(rootView:CodexCards(cards:cards,open:{ [weak self] in
-                self?.openCodex($0)
-            },dismiss:{ [weak self] in self?.library.codex.dismiss($0) }))
-        }
-        let pet = panel.frame, safe = screen.insetBy(dx:6,dy:6)
-        let x = min(safe.maxX-size.width,max(safe.minX,pet.midX-size.width/2))
-        let y = pet.maxY+3+size.height <= safe.maxY ? pet.maxY+3 : max(safe.minY,pet.minY-size.height-3)
-        let frame = NSRect(origin:CGPoint(x:round(x),y:round(y)),size:size)
-        if window.frame != frame { window.setFrame(frame,display:true) }
-        if !window.isVisible { window.orderFrontRegardless() }
-    }
 
     private func openCodex(_ card: CodexActivity) {
         if let link = card.link {
@@ -1882,7 +1842,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                     let item = menu.addItem(withTitle:card.summary,action:#selector(openActivity(_:)),keyEquivalent:"")
                     item.target = self; item.representedObject = card.id
                 }
-                addMenuItem("清空任务卡片",action:#selector(clearCodex),to:menu)
+                addMenuItem("清空任务列表",action:#selector(clearCodex),to:menu)
             }
             menu.addItem(.separator())
         }

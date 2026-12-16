@@ -381,8 +381,7 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     try check(companion.realign,"接入后快捷指令可重新对齐")
     try shortcut("start?thread=\(thread.uuidString)&title=Build%201")
     try shortcut("review")
-    let cards = NSHostingView(rootView:CodexCards(cards:companion.activities,open:{ _ in },dismiss:{ _ in }))
-    try check(cards.fittingSize.width == 218 && cards.fittingSize.height == 72,"双会话任务卡片尺寸")
+    try check(companion.activities.map(\.summary) == ["Codex · 等待检查", "Build 1 · 开始处理"],"菜单保留双会话任务摘要")
     let panel = NSHostingView(rootView:CodexSettings(codex:companion).frame(width:540))
     panel.layoutSubtreeIfNeeded()
     try check(panel.fittingSize.height>0,"独立接入设置能够渲染")
@@ -650,7 +649,7 @@ private func checkLocalFeed(_ scratch: URL) throws {
         """)
     wait(4) { !excerpts.isEmpty }
     try check(reactions == [.waiting,.working,.question] && excerpts == ["问题原文"] &&
-              !pet.activities[0].summary.contains("问题原文"),"权限提示与本机消息去重，气泡原文不进入卡片")
+              !pet.activities[0].summary.contains("问题原文"),"权限提示与本机消息去重，气泡原文不进入菜单摘要")
     pet.setEnabled(false)
     wait(1.8) { !pet.activities.isEmpty }
     try check(pet.activities.isEmpty && !pet.enabled && pet.installed.isEmpty,"断开后不再接收本机消息")

@@ -6,7 +6,7 @@ struct CodexSettings: View {
     var body: some View {
         Section("Codex") {
             Toggle("接入 Codex",isOn:Binding(get:{ codex.enabled },set:codex.setEnabled))
-            Text("开启后，浮栏跟随音羽，任务进度会触发气泡、动作和表情。气泡可显示最多 56 字的回复原文，点击气泡或卡片可返回会话。")
+            Text("开启后，浮栏跟随音羽，任务进度会触发气泡、动作和表情。气泡可显示最多 56 字的回复原文，点击气泡或菜单中的任务可返回会话。")
                 .font(.caption).foregroundStyle(.secondary)
             if codex.enabled {
                 if codex.paused { Button("已暂停，恢复接收") { codex.perform(.resume) } }
@@ -46,43 +46,5 @@ struct CodexSettings: View {
         }
         .onAppear { codex.refresh() }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in codex.refresh() }
-    }
-}
-
-struct CodexCards: View {
-    let cards: [CodexActivity]
-    let open: (CodexActivity)->Void
-    let dismiss: (String)->Void
-    private func color(_ event: CodexEvent) -> Color {
-        switch event {
-        case .start,.working: return .blue
-        case .waiting,.question,.review: return .orange
-        case .done: return .green
-        case .failed: return .red
-        case .interrupted: return .secondary
-        }
-    }
-    var body: some View {
-        VStack(spacing:4) {
-            ForEach(cards) { card in
-                HStack(spacing:4) {
-                    Button { open(card) } label: {
-                        HStack(spacing:7) {
-                            Image(systemName:card.event.symbol).foregroundStyle(color(card.event)).frame(width:16)
-                            Text(card.title).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength:0)
-                            Text(card.event.label).fontWeight(.semibold).fixedSize()
-                        }.contentShape(Rectangle())
-                    }.help(card.thread == nil ? "打开 Codex" : "返回此会话")
-                    Button { dismiss(card.id) } label: {
-                        Image(systemName:"xmark").font(.system(size:10,weight:.medium))
-                            .frame(width:20,height:24).contentShape(Rectangle())
-                    }.foregroundStyle(.secondary).help("收起此任务").accessibilityLabel("收起此任务")
-                }
-                .padding(.leading,11).padding(.trailing,5).frame(width:218,height:34)
-                .background(.regularMaterial,in:Capsule())
-                .overlay(Capsule().stroke(.primary.opacity(0.12)))
-            }
-        }.font(.system(size:12)).buttonStyle(.plain)
     }
 }

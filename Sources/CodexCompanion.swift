@@ -16,17 +16,6 @@ enum CodexEvent: String, CaseIterable {
         case .interrupted: return "已中断"
         }
     }
-    var symbol: String {
-        switch self {
-        case .start,.working: return "gearshape.2"
-        case .waiting: return "hand.raised.fill"
-        case .question: return "questionmark.bubble.fill"
-        case .review: return "doc.text.magnifyingglass"
-        case .done: return "checkmark.circle"
-        case .failed: return "exclamationmark.triangle.fill"
-        case .interrupted: return "pause.circle"
-        }
-    }
     var action: PetAction {
         switch self {
         case .start: return PetAction(rawValue:"Agreeing") ?? .peace
@@ -362,10 +351,6 @@ final class CodexCompanion: ObservableObject {
         if previous?.event != event || previous?.turn != card.turn || preview != nil || repeatNotice {
             onEvent?(card,preview)
         }
-    }
-    func dismiss(_ id: String) {
-        activities.removeAll { $0.id == id }
-        scheduleExpiry()
     }
     private func scheduleExpiry() {
         expiry?.invalidate()
