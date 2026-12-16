@@ -128,7 +128,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             NotificationCenter.default.addObserver(self,selector:#selector(screenLayoutChanged(_:)),name:NSApplication.didChangeScreenParametersNotification,object:nil)
             view.onAction = { [weak self] a in self?.play(a,recent:true) }
             view.onTap = { [weak self] part in self?.desktopTap(part) }
-            view.onLift = { [weak self] in self?.lifted() }
+            view.onLift = { [weak self] in
+                guard let self else { return }
+                if self.library.codex.dock == .feet { self.overlayFollower.cancelPending() }
+                self.lifted()
+            }
             view.onHorizontalDrag = { [weak self] dx in
                 guard let self, self.carried, self.view.player.action == .run else { return }
                 self.view.dragYaw = dx > 0 ? -1.15 : 1.15
@@ -138,6 +142,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 if self.resizeAfterDrag {
                     self.resizeAfterDrag=false
                     self.resizePet()
+                }
+                // Cross-screen drags may resize the pet on release. Use the final frame.
+                if self.library.codex.dock == .feet {
+                    self.updateCodexOverlay(at:ProcessInfo.processInfo.systemUptime)
                 }
                 self.groundOrigin=self.panel.frame.origin
                 self.savePosition()
@@ -307,10 +315,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if previewing { studio?.presentedPreview?.tick(now) }
         if bubbleSize != nil {placeBubble()}
         if codexPanel != nil || !library.codex.activities.isEmpty { updateCodexCards() }
-        if library.codex.dock != .off, shownOnDesktop, !quietActive, !poseMode,
-           let visible = panel.screen?.visibleFrame, let top = NSScreen.screens.first?.frame.maxY {
-            overlayFollower.tick(library.codex,pet:panel.frame,visible:visible,primaryTop:top,now:now)
-        }
+        updateCodexOverlay(at:now)
         adaptFrameRate(now:now,petVisible:petVisible,previewing:previewing)
         if previous != view.player.action {
             updateToolTip()
@@ -1492,6 +1497,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     // MARK: Optional independent Codex companion
 
     private lazy var overlayFollower = CodexOverlayFollower(home:library.codex.config.file.deletingLastPathComponent())
+    private func updateCodexOverlay(at now: Double) {
+        guard library.codex.dock.canFollow(dragging:view.movedWindow), shownOnDesktop, !quietActive, !poseMode,
+              let visible = panel.screen?.visibleFrame, let top = NSScreen.screens.first?.frame.maxY else { return }
+        overlayFollower.tick(library.codex,pet:panel.frame,visible:visible,primaryTop:top,now:now)
+    }
     private var codexPanel: PetPanel?
     private var visibleCards: [CodexActivity] = []
     private func updateCodexCards() {

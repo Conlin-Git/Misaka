@@ -28,7 +28,7 @@ struct CodexSettings: View {
                     }
                 }
                 Text(codex.dock == .feet
-                     ? "在 Codex「设置 → 迷你界面和智能伙伴」中选「无」，只保留脚下工具栏。点工具栏箭头可展开或收起活动。"
+                     ? "在 Codex「设置 → 迷你界面和智能伙伴」中选「无」。拖动人物时原生工具栏留在原处，松手后移到脚下。点箭头可展开或收起活动。"
                      : "只移动 Codex 自带的悬浮控件，无需开启任务同步。保留内置伙伴时建议放在人物侧边。")
                     .font(.caption).foregroundStyle(.secondary)
             }

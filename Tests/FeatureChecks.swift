@@ -326,6 +326,8 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     try check(!companion.enabled && !companion.automatic && CodexCompanion(defaults:prefs,config:config).dock == .side,
               "跟随单独持久化，不自动开任务接入")
     try checkCodexGeometry(scratch)
+    try checkCodexDrop(character)
+    try checkCodexSettling(companion)
     let thread = UUID(), turn = UUID()
     func shortcut(_ raw:String) throws {
         guard let url = URL(string:"otoha://codex/"+raw), case let .codex(command) = PetCommand.parse(url)
@@ -423,6 +425,82 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     companion.setEnabled(false)
     try check(!companion.enabled && companion.issue != nil,"配置被外部改坏也能立即关闭接收")
     print("Codex 通过：快捷指令、5 种自动通知、挂起与恢复、独立会话、配置保护。")
+}
+
+/// Use PetView's actual press/drag/release state without moving a running Codex window.
+private func checkCodexDrop(_ character: Character) throws {
+    let view = PetView(character:Character(sharing:character))
+    let panel = NSPanel(contentRect:CGRect(x:200,y:140,width:220,height:240),
+                        styleMask:.borderless,backing:.buffered,defer:false)
+    panel.contentView = view
+    defer { panel.contentView = nil }
+    let screen = CGRect(x:0,y:0,width:1920,height:1080)
+    var targets: [CGPoint] = []
+    func update() {
+        if CodexDock.feet.canFollow(dragging:view.movedWindow),
+           let point = CodexDock.feet.target(pet:panel.frame,visible:screen,primaryTop:1080) {
+            targets.append(point)
+        }
+    }
+    view.onMoved = { _ in
+        // Simulate the resize performed on release after a display change.
+        panel.setFrame(CGRect(x:470,y:320,width:256,height:279),display:false)
+        update()
+    }
+    view.beginDrag(at:NSPoint(x:250,y:240),time:0,secondary:false)
+    for i in 1...120 {
+        view.drag(to:NSPoint(x:250+i*4,y:240+i))
+        update()
+    }
+    for _ in 0..<60 { update() } // Held still, button still down.
+    try check(targets.isEmpty && CodexDock.side.canFollow(dragging:view.movedWindow),
+              "连续拖动及按住停顿都不移动脚下原生条，侧边仍可跟随")
+    view.mouseUp(with:NSEvent.mouseEvent(with:.leftMouseUp,location:.zero,modifierFlags:[],timestamp:3,
+                 windowNumber:panel.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:0)!)
+    try check(targets == [CGPoint(x:542,y:748)] && !CodexDock.off.canFollow(dragging:false),
+              "仅松手后按最终尺寸和落点定位脚下原生条")
+    print("原生脚下条通过：120 次拖动和按住停顿期间无移动目标，松手后只产生最终落点。")
+}
+
+private func checkCodexSettling(_ codex: CodexCompanion) throws {
+    let previous = codex.dock
+    defer { codex.dock = previous }
+    codex.dock = .feet
+    var requests: [CGPoint] = []
+    let follower = CodexOverlayFollower { target,verify,_ in
+        DispatchQueue.main.async { requests.append(target) }
+        // Previously a transient mismatch on verification could cause a second AX write.
+        return verify ? .rejected : .attached
+    }
+    let screen = CGRect(x:0,y:0,width:1920,height:1080)
+    let start = ProcessInfo.processInfo.systemUptime
+    func sample(_ seconds: Double,_ x: CGFloat) {
+        follower.tick(codex,pet:CGRect(x:x,y:320,width:256,height:279),
+                      visible:screen,primaryTop:1080,now:start+seconds)
+    }
+    sample(0,100)
+    sample(0.08,240)
+    sample(0.16,380)
+    sample(0.24,470)
+    sample(0.34,470)
+    wait(0.03) { !requests.isEmpty }
+    try check(requests.isEmpty,"落点未稳定时不发送中间坐标")
+    sample(0.38,470)
+    wait(1) { codex.overlayStatus == .attached }
+    try check(requests == [CGPoint(x:542,y:748)],"只移动到最后稳定的脚下坐标")
+    for t in [1.0,1.5,2.0,2.5,6.0] {
+        sample(t,t < 2 ? 470 : 471)
+        wait(0.02) { requests.count > 1 }
+    }
+    try check(requests.count == 1,"不因延迟复查或一点取整差重复移动")
+    follower.cancelPending()
+    sample(7,700)
+    follower.cancelPending()
+    sample(7.1,900)
+    sample(7.23,900)
+    wait(1) { requests.count >= 2 }
+    try check(requests == [CGPoint(x:542,y:748),CGPoint(x:972,y:748)],"快速连拖取消尚未提交的旧落点")
+    print("松手稳定性通过：合并跨屏尺寸变化、单次移动、取消补移、快速连拖。")
 }
 
 private func checkCodexGeometry(_ scratch: URL) throws {

@@ -14,6 +14,11 @@ enum CodexDock: String, CaseIterable {
         }
     }
 
+    /// A pause with the mouse still down is not a drop.
+    func canFollow(dragging: Bool) -> Bool {
+        self == .side || (self == .feet && !dragging)
+    }
+
     /// Convert AppKit (bottom left) to Accessibility (top left) in screen points.
     /// Side mode reserves the avatar and its controls. In bar-only mode the
     /// 40 pt row starts at the anchor, with no 121 pt sprite or 6 pt gap.
@@ -130,7 +135,7 @@ final class CodexOverlayWorker {
         return Link(window:window,anchor:anchor,frame:surface,lastOrigin:surface.origin,lastMove:0)
     }
 
-    func move(to target: CGPoint, verify: Bool = false) -> Status {
+    func move(to target: CGPoint, verify: Bool, request: Progress) -> Status {
         guard AXIsProcessTrusted() else { link = nil; return .permission }
         let now = ProcessInfo.processInfo.systemUptime
         // While being moved Codex offsets the entire window. After ~100ms of
@@ -145,6 +150,9 @@ final class CodexOverlayWorker {
         var origin = live.anchor.origin(of:live.frame,for:target)
         if origin == live.lastOrigin { return .attached }
         if verify { return .rejected }
+        // Looking up the dialog can take several AX round trips. A new drag
+        // may already have started while this worker was resolving the window.
+        guard !request.isCancelled else { return .off }
         guard let value = AXValueCreate(.cgPoint,&origin),
               AXUIElementSetAttributeValue(live.window,kAXPositionAttribute as CFString,value) == .success else {
             link = nil
@@ -157,27 +165,62 @@ final class CodexOverlayWorker {
     }
 }
 
-/// Called from App's existing frame clock. Coalesce drag events and re-read
-/// after release so a screen switch or Electron layout pass cannot lose the last point.
+/// Side mode tracks continuously. The feet tray gets a single settled target:
+/// moving its transparent surface again during Codex's relayout causes a bounce.
 final class CodexOverlayFollower {
     private let queue = DispatchQueue(label:"otoha.codex.overlay",qos:.userInitiated)
-    private let worker: CodexOverlayWorker
+    typealias Move = (CGPoint, Bool, Progress) -> CodexOverlayWorker.Status
+    private let move: Move
+    private var candidate: CGPoint?
+    private var stableAfter = 0.0
     private var last: CGPoint?
-    private var busy = false
+    private var pending: Progress?
     private var nextMove = 0.0
     private var nextCheck = 0.0
     private var sentAt = 0.0
     private var verify = false
     private var corrected = false
-    init(home: URL) { worker = CodexOverlayWorker(home:home) }
+    init(home: URL) { move = CodexOverlayWorker(home:home).move }
+    init(move: @escaping Move) { self.move = move }
+
+    /// Discard the previous drop's lookup or delayed verification. The next
+    /// eligible tick always aligns, even when dropped back on the same point.
+    func cancelPending() {
+        pending?.cancel()
+        pending = nil
+        candidate = nil
+        last = nil
+        verify = false
+        nextMove = 0
+        nextCheck = 0
+    }
 
     func tick(_ codex: CodexCompanion, pet: CGRect, visible: CGRect, primaryTop: CGFloat, now: Double) {
-        guard !busy else { return }
+        if codex.realign {
+            cancelPending()
+            codex.realign = false
+        }
+        guard pending == nil else { return }
         guard let target = codex.dock.target(pet:pet,visible:visible,primaryTop:primaryTop) else {
-            last = nil
+            cancelPending()
             return
         }
-        if codex.realign { last = nil; nextCheck = 0; codex.realign = false }
+        let dock = codex.dock
+        if dock == .feet {
+            // mouseUp, screen change and the final resize can span several frames.
+            // Never write intermediate points or chase a one-point rounding change.
+            if let last, abs(last.x-target.x) <= 1, abs(last.y-target.y) <= 1,
+               codex.overlayStatus == .attached {
+                candidate = nil
+                return
+            }
+            if candidate != target {
+                candidate = target
+                stableAfter = now + 0.12
+                return
+            }
+            guard now >= stableAfter else { return }
+        }
         let changed = target != last
         let checking = !changed && verify
         if changed {
@@ -191,14 +234,17 @@ final class CodexOverlayFollower {
         last = target
         nextMove = now + 1.0/30
         nextCheck = now + 3
-        busy = true
+        let request = Progress(totalUnitCount:1)
+        pending = request
         queue.async { [self] in
-            let result = worker.move(to:target,verify:checking)
+            guard !request.isCancelled else { return }
+            let result = move(target,checking,request)
             DispatchQueue.main.async { [self] in
-                busy = false
-                guard codex.dock != .off else { last = nil; return }
+                guard pending === request else { return }
+                pending = nil
+                guard codex.dock == dock else { last = nil; return }
                 sentAt = ProcessInfo.processInfo.systemUptime
-                verify = !checking && result == .attached
+                verify = dock == .side && !checking && result == .attached
                 if checking && !corrected && (result == .rejected || result == .unmatched) {
                     corrected = true
                     verify = false
