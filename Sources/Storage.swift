@@ -109,6 +109,7 @@ final class TaskDatabase {
 }
 
 final class Library:ObservableObject {
+    let codex: CodexCompanion
     /// The app's data folder. Data saved under the app's earlier name moves here on first launch;
     /// stored paths are relative to the folder, so imported characters and outfits keep working.
     static func supportFolder(in support: URL, files: FileManager = .default) -> URL {
@@ -209,6 +210,7 @@ final class Library:ObservableObject {
     var onSchedule:(()->Void)?, onChangeTask:((PetTask,Bool)->Void)?
     init(directory:URL,defaults:UserDefaults = .standard)throws {
         self.directory=directory;self.defaults=defaults
+        codex = CodexCompanion(defaults:defaults)
         try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
         database=try TaskDatabase(directory.appendingPathComponent("tasks.sqlite"))
         tasks=try database.load()

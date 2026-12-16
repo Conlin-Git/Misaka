@@ -16,14 +16,14 @@ current=$(plutil -extract CFBundleShortVersionString raw Info.plist)
 build=$(plutil -extract CFBundleVersion raw Info.plist)
 if [[ "$version" != "$current" ]]; then
     if [[ $(printf '%s\n%s\n' "$current" "$version" | sort -V | tail -1) != "$version" ]]; then
-        echo "新版本 $version 必须高于当前的 $current，否则已安装的用户收不到更新。" >&2; exit 1
+        echo "新版本 $version 必须高于当前的 ${current}，否则已安装的用户收不到更新。" >&2; exit 1
     fi
     build=$((build+1))
     plutil -replace CFBundleShortVersionString -string "$version" Info.plist
     plutil -replace CFBundleVersion -string "$build" Info.plist
-    echo "==> Info.plist：$current → $version，build $build"
+    echo "==> Info.plist：$current → ${version}，build $build"
 else
-    echo "==> Info.plist 已是 $version（build $build），不再改动"
+    echo "==> Info.plist 已是 ${version}（build ${build}），不再改动"
 fi
 out="$PWD/Build/Release-$version"
 
@@ -42,7 +42,7 @@ while true; do
     problems=()
     [[ -z "$(git status --porcelain -- Info.plist)" ]] || problems+=("Info.plist 的版本号还没提交")
     [[ $(git show HEAD:Info.plist | plutil -extract CFBundleShortVersionString raw -o - - 2>/dev/null) == "$version" ]] || problems+=("HEAD 里的 Info.plist 不是 $version")
-    [[ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ]] || problems+=("HEAD（$sha）还没推送到远端")
+    [[ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ]] || problems+=("HEAD（${sha}）还没推送到远端")
     (( ${#problems[@]} == 0 )) && break
     printf '  - %s\n' "${problems[@]}"
     echo "请自行提交并推送，例如："
@@ -77,7 +77,7 @@ sys.exit(0 if remote==local else 1)
 PY
     then
         echo "线上 appcast 与本地一致：版本号、length、edSignature 都已核对。"
-        echo "记得确认 dSYM 已留在 $out。"
+        echo "记得确认 dSYM 已留在 ${out}。"
         exit 0
     fi
     echo "线上 appcast 还不是新版本，10 秒后重试（$attempt/6）"

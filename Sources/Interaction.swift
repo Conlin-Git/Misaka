@@ -99,6 +99,7 @@ struct ActivityMonitor {
 /// `otoha://` commands from scripts and other apps.
 enum PetCommand: Equatable {
     case action(PetAction), auto, say(String, PetAction?)
+    case codex(CodexCommand)
     static let sayLimit = 120
     static let scheme = "otoha"
     /// Links written for the app's earlier name keep working.
@@ -111,6 +112,7 @@ enum PetCommand: Equatable {
     static func parse(_ url: URL) -> PetCommand? {
         guard accepts(url) else { return nil }
         switch url.host?.lowercased() {
+        case "codex": return CodexCommand(url).map(PetCommand.codex)
         case "action":
             if url.pathComponents.count == 2, url.lastPathComponent.lowercased() == "auto" { return .auto }
             return PetAction.command(url).map(PetCommand.action)

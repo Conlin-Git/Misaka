@@ -90,7 +90,7 @@ else
     sparkle="$old_app/Contents/Frameworks/Sparkle.framework"
     sparkle_size=$(stat -f %z "$sparkle/Versions/Current/Sparkle")
     sparkle_locales=$(cd "$sparkle/Versions/Current/Resources" && ls -d *.lproj 2>/dev/null | sed 's/\.lproj$//' | grep -vx -e en -e Base | head -7 | paste -sd, - || true)
-    echo "增量包 $delta：$(stat -f %z "$out/$delta") 字节（完整包 $(stat -f %z "$out/$name") 字节），从 $old_version（build $old_build）升级"
+    echo "增量包 ${delta}：$(stat -f %z "$out/$delta") 字节（完整包 $(stat -f %z "$out/$name") 字节），从 ${old_version}（build ${old_build}）升级"
     echo "$out/$delta" >> "$out/release-assets.txt"
 fi
 

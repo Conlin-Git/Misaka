@@ -497,6 +497,8 @@ final class PetView: NSView {
     }
     let cameraNode=SCNNode()
     private(set) var yaw: Float = 0
+    // Temporary camera angle while running with the pointer. Never save over the user's orbit.
+    var dragYaw: Float? { didSet { if dragYaw != oldValue { updateCamera() } } }
     private var gaze = SIMD2<Float>.zero
     private var gazeVelocity = SIMD2<Float>.zero
     private var lastGazeTime = ProcessInfo.processInfo.systemUptime
@@ -505,6 +507,8 @@ final class PetView: NSView {
     var onAction: ((PetAction) -> Void)?
     /// The window started to move with the pointer.
     var onLift: (() -> Void)?
+    var onHorizontalDrag: ((CGFloat)->Void)?
+    private var dragAnchorX: CGFloat = 0
     /// The window was released after a move; true when it was shaken hard.
     var onMoved: ((Bool) -> Void)?
     var onDropText: ((String) -> Void)?
@@ -560,6 +564,7 @@ final class PetView: NSView {
         updateCamera()
     }
     func updateCamera() {
+        let yaw = dragYaw ?? self.yaw
         let halfHeight=Self.desktopProjectionHeight/2
         let target=SIMD3<Float>(0,Float(min(0.66,halfHeight-0.035)),0)
         cameraNode.simdPosition=target+SIMD3(sin(yaw),0,cos(yaw))*3
@@ -578,6 +583,7 @@ final class PetView: NSView {
         shake.reset()
         pressTime=time
         firstPoint=point
+        dragAnchorX=point.x
         windowOriginAtPress=window?.frame.origin ?? .zero
     }
     func drag(to point:NSPoint) {
@@ -586,13 +592,17 @@ final class PetView: NSView {
         dragging=true
         if !secondary, !preview, let window {
             if !movedWindow { movedWindow=true; onLift?() }
+            if abs(point.x-dragAnchorX) > 3 {
+                onHorizontalDrag?(point.x-dragAnchorX)
+                dragAnchorX = point.x
+            }
             shake.add(point,at:ProcessInfo.processInfo.systemUptime)
             window.setFrameOrigin(NSPoint(x:windowOriginAtPress.x+dx,y:windowOriginAtPress.y+dy))
         }
     }
     private func endDrag(_ event:NSEvent) {
         isTracking=false
-        if movedWindow { movedWindow=false;onMoved?(shake.dizzy) }
+        if movedWindow { dragYaw=nil; movedWindow=false;onMoved?(shake.dizzy) }
         else if !dragging {
             if secondary {
                 if event.timestamp-pressTime < moveHoldDuration { onMenu?(event) }

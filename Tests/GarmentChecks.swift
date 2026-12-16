@@ -264,6 +264,10 @@ func checkGarments(_ view: PetView, library: Library, scratch: URL) throws {
         return report
     }
 
+    let uniformCount = bodyGeometry()?.elements.first?.primitiveCount
+    func hasFittedSkirt() -> Bool {
+        c.root.childNodes.contains { $0.name == "skirt-fitted" && !$0.isHidden && $0.geometry != nil }
+    }
     // Trousers replace the skirt and its lining, and hide the legs they cover.
     var outfit = Outfit()
     outfit.worn[WardrobeSlot.bottom.rawValue] = pants.id
@@ -281,9 +285,9 @@ func checkGarments(_ view: PetView, library: Library, scratch: URL) throws {
     // A top keeps the skirt and hides the torso and upper arms it covers.
     outfit = Outfit()
     outfit.worn[WardrobeSlot.top.rawValue] = top.id
-    try wear(outfit,nodes:1)
+    try wear(outfit,nodes:2)
     let topFit = GarmentLibrary.shared.fit(top,on:bodyKey)!
-    try check(topFit.follow == .limbs && !topFit.hidesLining && bodyGeometry()?.elements.count == 2,"上衣保留原来的裙子")
+    try check(topFit.follow == .limbs && !topFit.hidesLining && hasFittedSkirt() && bodyGeometry()?.elements.count == 1,"上衣保留原来的裙子")
     let topHidden = topFit.hidden[0] ?? []
     try check(!topHidden.isEmpty && skirtTriangles.allSatisfy { !topHidden.contains($0) },"上衣只隐藏盖住的躯干和上臂")
     let shirt = try measure(top,label:"短袖上衣",segments:topSegments)
@@ -293,11 +297,10 @@ func checkGarments(_ view: PetView, library: Library, scratch: URL) throws {
     try wear(outfit,nodes:2)
     let both = (bodyGeometry()?.elements.first?.primitiveCount ?? 0)
     try check(both == body.triangles.count/3-pantsHidden.union(topHidden).count,"同时穿上衣和裤子时合并隐藏")
-    try wear(Outfit(),nodes:0)
-    let restoreDeadline = Date().addingTimeInterval(30)
-    while bodyGeometry()?.elements.count != 2 && Date() < restoreDeadline { RunLoop.main.run(until:Date().addingTimeInterval(0.05)) }
-    try check(bodyGeometry()?.elements.first?.primitiveCount == body.triangles.count/3 && bodyGeometry()?.elements.count == 2,
-              "脱下服装后恢复完整身体和裙子")
+    try wear(Outfit(),nodes:1)
+    try check(uniformCount != nil && bodyGeometry()?.elements.first?.primitiveCount == uniformCount &&
+              hasFittedSkirt() && Array(view.garmentStatus.keys) == [BuiltinClothing.pleatedSkirt],
+              "脱下服装后恢复校服身体和百褶裙")
     try check(trousers.edge < 2 && shirt.edge < 2,"全部动作中腰头、裤脚、袖口、领口离开最近皮肤不超过 2 cm")
     try check(trousers.holes < 0.005 && shirt.holes < 0.005,"全部动作中被隐藏的身体始终有衣服盖着")
     try check(trousers.inside < 0.02 && shirt.inside < 0.02,"全部动作中皮肤穿出衣服少于 2%")

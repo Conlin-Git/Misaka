@@ -44,6 +44,12 @@ fi
 cp "$CACHE/tools/import-fbx" "$CONTENTS/MacOS/import-fbx"
 ditto Vendor/Sparkle/Sparkle.framework "$CONTENTS/Frameworks/Sparkle.framework"
 
+# Small, non-GUI hook process. Never launch the desktop app for background events.
+if stale "$CACHE/tools/otoha-codex" Native/CodexRelay.swift; then
+    swiftc -O -target arm64-apple-macos13.0 -module-cache-path "$BUILD/swift-cache" Native/CodexRelay.swift -o "$CACHE/tools/otoha-codex"
+fi
+cp "$CACHE/tools/otoha-codex" "$CONTENTS/MacOS/otoha-codex"
+
 # The app, compiled incrementally: each source keeps its object and dependency record between builds.
 OBJ="$CACHE/obj/ShiomiOtoha"
 mkdir -p "$OBJ"
@@ -173,5 +179,6 @@ if [[ "$SIGN_IDENTITY" != - ]]; then
     done
 fi
 codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/MacOS/import-fbx"
+codesign --force --sign "$SIGN_IDENTITY" "$CONTENTS/MacOS/otoha-codex"
 codesign --force --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"

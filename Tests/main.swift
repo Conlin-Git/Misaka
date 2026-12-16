@@ -14,12 +14,19 @@ func capture(_ view:PetView,_ file:URL)throws {
 }
 do {
     let args=CommandLine.arguments
+    if args.count == 2 && args[1] == "--codex" {
+        _=NSApplication.shared
+        try checkCodexCompanion(Character(resources:Bundle.main.resourceURL!),scratch:FileManager.default.temporaryDirectory)
+        print("PASS")
+        exit(0)
+    }
     guard args.count==5 else {throw PetError("参数：标准角色缓存、异名缓存、静态缓存、验证输出目录")}
     let dirs=args.dropFirst().map{URL(fileURLWithPath:$0)}
     let out=dirs[3]
     try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
     _=NSApplication.shared
     let c=try Character(resources:Bundle.main.resourceURL!)
+    try checkCodexCompanion(c,scratch:out)
     let view=PetView(character:c)
     let pelvis=c.bones.first{$0.name=="mixamorig:Hips"}!
     let crown=c.bones.first{$0.name=="mixamorig:HeadTop_End"}!
@@ -216,7 +223,10 @@ do {
     let danceShow=PetAction.danceShow
     let originals=["Arms_Hip_Hop_Dance","Bboy_Hip_Hop_Move","Belly_Dance","Chicken_Dance"]
     let danceKeys=danceShow.map(\.rawValue)
-    let expectedDances=Set(originals).union(PetAction.danceTitles.keys)
+    // The expansion also includes everyday actions. Only dances in the
+    // rhythm manifest belong in the choreographed sequence.
+    let expectedDances=Set(PetAction.danceRhythm.keys).intersection(PetAction.titles.keys)
+    try check(Set(originals).isSubset(of:expectedDances),"基础舞蹈均有节拍配置")
     try check(danceKeys.count==expectedDances.count && Set(danceKeys)==expectedDances,"固定舞序覆盖内置舞蹈，每个只出现一次")
     if !PetAction.danceTitles.isEmpty {
         for sequence in [["Flair_2","Flair","Flair_3"], ["Headspin_Start","Head_Spinning","Headspin_End"],
@@ -230,8 +240,17 @@ do {
     var danceTime=1.0
     dancePlayer.startDancing(at:danceTime)
     try check(dancePlayer.action==danceShow.first && dancePlayer.isDancing,"跳舞可接管固定动作")
-    danceTime+=dancePlayer.entryDuration+c.duration(danceShow[0])+0.43
-    dancePlayer.tick(danceTime)
+    // The rhythm clock caps each frame at 100 ms. Drive it in small steps
+    // and stop at the first transition so a short clip cannot be skipped.
+    func finishDance(_ action: PetAction) throws {
+        let deadline = danceTime + dancePlayer.entryDuration + max(0.42,c.duration(action)) + 0.5
+        while dancePlayer.isDancing && dancePlayer.action == action && danceTime < deadline {
+            danceTime += 1.0/30
+            dancePlayer.tick(danceTime)
+        }
+        try check(!dancePlayer.isDancing || dancePlayer.action != action,"舞段按时结束 "+action.title)
+    }
+    try finishDance(danceShow[0])
     dancePlayer.returnToIdle(at:danceTime+0.01)
     danceTime+=1
     dancePlayer.tick(danceTime)
@@ -239,8 +258,7 @@ do {
     dancePlayer.startDancing(at:danceTime)
     for action in danceShow {
         try check(dancePlayer.isDancing && !dancePlayer.repeating && dancePlayer.action==action,"按固定舞序播放 "+action.title)
-        danceTime+=dancePlayer.entryDuration+c.duration(action)+0.43
-        dancePlayer.tick(danceTime)
+        try finishDance(action)
     }
     danceTime+=1
     dancePlayer.tick(danceTime)
@@ -283,21 +301,21 @@ do {
     legacy.reminder=4
     prefs.set(try JSONEncoder().encode([legacy]),forKey:"profiles")
     let migrated=try Library(directory:db,defaults:prefs).profile(legacy.id)
-    try check(migrated.slots == legacy.slots+Array(repeating:"",count:7) && migrated.reminderAction == .clap,"旧八槽按原顺序升级、保留提醒")
+    try check(migrated.slots == legacy.slots+Array(repeating:"",count:Profile.slotCount-legacy.slots.count) && migrated.reminderAction == .clap,"旧八槽按原顺序升级、保留提醒")
     var sparse=migrated
-    sparse.slots[4]=""; sparse.slots[14]="CrossPeace"; sparse.reminder=14
+    sparse.slots[4]=""; sparse.slots[Profile.slotCount-1]="CrossPeace"; sparse.reminder=Profile.slotCount-1
     view.show(nil,profile:sparse)
-    try check(sparse.reminderAction == .peace && view.slots.last == .peace,"中间留空时第15槽仍能播放和提醒")
+    try check(sparse.reminderAction == .peace && view.slots.last == .peace,"中间留空时最后一槽仍能播放和提醒")
     lib.save(sparse)
-    try check(try Library(directory:db,defaults:prefs).profile(sparse.id).reminderAction == .peace,"第15槽及提醒重启后保留")
-    sparse.slots[14]=""; view.show(nil,profile:sparse)
+    try check(try Library(directory:db,defaults:prefs).profile(sparse.id).reminderAction == .peace,"最后一槽及提醒重启后保留")
+    sparse.slots[Profile.slotCount-1]=""; view.show(nil,profile:sparse)
     try check(sparse.reminderAction == nil && !view.slots.contains(.peace),"清空动作后从桌面动作中移除")
     lib.save(sparse)
-    try check(try Library(directory:db,defaults:prefs).profile(sparse.id).slots == sparse.slots,"空槽和第15槽的位置持久化")
+    try check(try Library(directory:db,defaults:prefs).profile(sparse.id).slots == sparse.slots,"空槽和最后一槽的位置持久化")
     var p=Profile(id:"qa",name:"样本");p.yaw=1.27;p.zoom=0.9;p.reminder=4;p.pinnedAction="Run";p.slots[1]="Air_Squat"
     lib.save(p);lib.select(p.id)
     let again=try Library(directory:db,defaults:prefs)
-    try check(again.profile(again.active).slots.count==15 && again.profile(again.active).yaw==p.yaw && again.profile(again.active).reminder==4 && again.profile(again.active).pinnedAction=="Run","角色设置持久化")
+    try check(again.profile(again.active).slots.count==Profile.slotCount && again.profile(again.active).yaw==p.yaw && again.profile(again.active).reminder==4 && again.profile(again.active).pinnedAction=="Run","角色设置持久化")
     try check(PetAction.command(URL(string:"misakapet://action/HairBrush")!) == .hair,"改名前的旧版指令")
     lib.select("original")
     let native=Studio(library:lib,character:c,tab:1)
@@ -369,7 +387,7 @@ do {
     w.contentView=NSHostingView(rootView:settings)
     w.contentView?.layoutSubtreeIfNeeded()
     try check(w.contentView!.fittingSize.width>=650,"设置窗口布局")
-    print("第二阶段通过：\(PetAction.allCases.count) 个可采样动作、15 个槽位、视角和旧版指令。")
+    print("第二阶段通过：\(PetAction.allCases.count) 个可采样动作、\(Profile.slotCount) 个槽位、视角和旧版指令。")
     print("编排播放通过：\(danceShow.count) 个动作按固定顺序各播一次，验证系列衔接、停止、重新开场和收尾。")
     let reminder=Reminders(lib)
     var events:[[PetTask]]=[];reminder.onFire={tasks,_ in events.append(tasks)}

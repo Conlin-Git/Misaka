@@ -379,6 +379,7 @@ struct SettingsView:View {
                 Toggle("每 15 分钟聊一句", isOn:$library.chatter)
                 Toggle("点击时回应", isOn:$library.clickReplies)
             }
+            CodexSettings(codex:library.codex)
             Section("画面") {
                 Picker("帧率", selection:$library.frameRate.fixed) {
                     Text("自适应").tag(false)

@@ -1,6 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
 import OSLog
+import SwiftUI
+import SQLite3
 
 /// Waits on the main run loop until `done` or the deadline.
 private func wait(_ seconds: Double, until done: () -> Bool) {
@@ -310,4 +312,155 @@ private func checkMusicBeatTracker() throws {
     }
     try check(abs(tracker.bpm - 90.0) < 6.0,"90 BPM 合成节拍识别准确（实测 \(tracker.bpm)）")
     try check(tracker.tempoScale < 0.92 && tracker.tempoScale >= MusicBeatTracker.minScale,"90 BPM 对应舞速放慢")
+}
+
+func checkCodexCompanion(_ character: Character, scratch: URL) throws {
+    let folder = scratch.appendingPathComponent("codex-\(UUID())")
+    let config = CodexHooks(home:folder,relay:CodexHooks.current.relay)
+    let suite = "local.shiomi-otoha.codex-tests."+UUID().uuidString
+    let prefs = UserDefaults(suiteName:suite)!
+    defer { prefs.removePersistentDomain(forName:suite); try? FileManager.default.removeItem(at:folder) }
+    let companion = CodexCompanion(defaults:prefs,config:config)
+    try check(companion.dock == .off,"原生跟随默认关闭")
+    companion.dock = .side
+    try check(!companion.enabled && !companion.automatic && CodexCompanion(defaults:prefs,config:config).dock == .side,
+              "跟随单独持久化，不自动开任务接入")
+    try checkCodexGeometry(scratch)
+    let thread = UUID(), turn = UUID()
+    func shortcut(_ raw:String) throws {
+        guard let url = URL(string:"otoha://codex/"+raw), case let .codex(command) = PetCommand.parse(url)
+        else { throw PetError("快捷指令未识别 "+raw) }
+        companion.perform(command)
+    }
+    companion.realign = false
+    try shortcut("align")
+    try check(companion.realign && !companion.enabled,"单独跟随时快捷指令可以重新对齐")
+    companion.dock = .off
+    companion.realign = false
+    try shortcut("align")
+    try check(!companion.realign && companion.dock == .off,"快捷指令不能开启已关闭的跟随")
+    try shortcut("start")
+    try check(!companion.enabled && companion.activities.isEmpty,"默认不接收")
+    companion.setEnabled(true)
+    try shortcut("start?thread=\(thread.uuidString)&title=Build%201")
+    try shortcut("review")
+    let cards = NSHostingView(rootView:CodexCards(cards:companion.activities,open:{ _ in },dismiss:{ _ in }))
+    try check(cards.fittingSize.width == 218 && cards.fittingSize.height == 72,"双会话任务卡片尺寸")
+    let panel = NSHostingView(rootView:CodexSettings(codex:companion).frame(width:540))
+    panel.layoutSubtreeIfNeeded()
+    try check(panel.fittingSize.height>0,"独立接入设置能够渲染")
+    try check(companion.activities.count == 2 && companion.activities[1].title == "Build 1" &&
+              companion.activities[1].link?.absoluteString == "codex://threads/"+thread.uuidString.lowercased(),"独立会话与回跳链接")
+    try check(PetCommand.parse(URL(string:"otoha://codex/start?thread=bad")!) == nil &&
+              PetCommand.parse(URL(string:"otoha://codex/install")!) == nil,"链接不能修改接入配置或嵌入任意跳转")
+    try shortcut("pause")
+    try shortcut("done")
+    try check(companion.paused && companion.activities.isEmpty,"暂停清空且忽略消息")
+    try shortcut("resume")
+    for event in CodexEvent.allCases {
+        try shortcut(event.rawValue)
+        try character.prepare(event.action)
+        try check(companion.activities.first?.event == event && character.duration(event.action)>0,"可用动作 "+event.rawValue)
+    }
+    let newTurn = UUID()
+    companion.receive(.start,thread:thread,turn:newTurn)
+    companion.receive(.resumed,thread:thread,turn:newTurn)
+    companion.receive(.stop,thread:thread,turn:turn)
+    try check(companion.activities.first?.event == .working,"首次工具调用后显示处理中，旧回合不能结束新回合")
+    try shortcut("clear")
+    try check(companion.issue == nil && companion.activities.isEmpty && !FileManager.default.fileExists(atPath:folder.path),
+              "只用快捷指令时不创建 Codex 配置")
+    try config.setEnabled(true)
+    let initial = try Data(contentsOf:config.file)
+    try config.setEnabled(true)
+    try check(try Data(contentsOf:config.file) == initial,"重复接入不追加相同命令")
+    let existing = #"{"hooks":{"SessionStart":[],"Stop":[{"hooks":[{"type":"command","command":"echo preserved"}]}]},"custom":true}"#
+    try Data(existing.utf8).write(to:config.file)
+    companion.configure(true)
+    try check(companion.issue == nil && companion.installed == Set(CodexHook.allCases),"接入全部 Codex 事件")
+    let parsed = try JSONSerialization.jsonObject(with:Data(contentsOf:config.file)) as! [String:Any]
+    let hooks = parsed["hooks"] as! [String:[[String:Any]]]
+    var events: [CodexEvent] = []
+    companion.onEvent = { events.append($0) }
+    for hook in [CodexHook.start,.waiting,.resumed,.stop,.start,.interrupted] {
+        let handlers = hooks[hook.rawValue]?.last?["hooks"] as? [[String:Any]]
+        let handler = handlers?.first
+        let command = handler?["command"] as? String
+        try check(handler?["async"] as? Bool == true && command?.hasSuffix("otoha-codex'") == true,"后台通知")
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath:"/bin/sh")
+        process.arguments = ["-c",command!]
+        process.standardInput = pipe
+        let payload = ["session_id":thread.uuidString,"turn_id":turn.uuidString,
+                       "hook_event_name":hook.rawValue,"prompt":"private","last_assistant_message":"private"]
+        try process.run()
+        pipe.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject:payload))
+        pipe.fileHandleForWriting.closeFile()
+        process.waitUntilExit()
+        wait(2) { events.last == hook.event }
+        try check(process.terminationStatus == 0 && events.last == hook.event && companion.activities.first?.thread == thread &&
+                  !companion.activities[0].summary.contains("private"),"Codex 事件送达 "+hook.rawValue)
+    }
+    companion.receive(.resumed,thread:thread,turn:turn)
+    companion.receive(.stop,thread:thread,turn:UUID())
+    try check(events == [.start,.waiting,.working,.done,.start,.interrupted],"迟到的事件不会覆盖结束状态")
+    companion.setEnabled(false)
+    let restored = try JSONSerialization.jsonObject(with:Data(contentsOf:config.file)) as! NSDictionary
+    try check(restored.isEqual(try JSONSerialization.jsonObject(with:Data(existing.utf8))) && companion.installed.isEmpty &&
+              !companion.enabled && companion.activities.isEmpty,"停用仅删除本应用的条目")
+    companion.setEnabled(true)
+    for invalid in ["{",#"{"hooks":{"Stop":42}}"#] {
+        try Data(invalid.utf8).write(to:config.file)
+        companion.configure(true)
+        let untouched = try Data(contentsOf:config.file)
+        try check(companion.issue != nil && untouched == Data(invalid.utf8),"异常配置原样保留")
+    }
+    try initial.write(to:config.file)
+    companion.refresh()
+    try check(companion.installed.isEmpty && !companion.automatic,"快捷指令模式不擅自接收文件中已有的命令")
+    companion.configure(true)
+    try Data("{".utf8).write(to:config.file)
+    companion.setEnabled(false)
+    try check(!companion.enabled && companion.issue != nil,"配置被外部改坏也能立即关闭接收")
+    print("Codex 通过：快捷指令、5 种自动通知、挂起与恢复、独立会话、配置保护。")
+}
+
+private func checkCodexGeometry(_ scratch: URL) throws {
+    let file = scratch.appendingPathComponent("mock-overlay-\(UUID()).sqlite")
+    var db: OpaquePointer?
+    defer { sqlite3_close(db); try? FileManager.default.removeItem(at:file) }
+    try check(CodexAnchor.read(file) == nil && !FileManager.default.fileExists(atPath:file.path),"缺少状态库时只读退出")
+    let seed = """
+    CREATE TABLE settings(scope TEXT,key TEXT,value TEXT);
+    INSERT INTO settings VALUES('global','electron-avatar-overlay-open','false');
+    INSERT INTO settings VALUES('global','electron-avatar-overlay-bounds',
+      '{"x":-380,"y":934,"displayBounds":{"x":-1728,"y":126,"width":1728,"height":1117}}');
+    """
+    try check(sqlite3_open(file.path,&db) == SQLITE_OK && sqlite3_exec(db,seed,nil,nil,nil) == SQLITE_OK,"模拟本机浮栏状态")
+    try check(CodexAnchor.read(file) == nil,"不移动关闭的浮层")
+    try check(sqlite3_exec(db,"UPDATE settings SET value='true' WHERE key='electron-avatar-overlay-open'",nil,nil,nil) == SQLITE_OK,"打开模拟浮栏")
+    guard let anchor = CodexAnchor.read(file) else { throw PetError("读取浮栏位置") }
+    let surface = CGRect(x:-1728,y:126,width:1728,height:1117)
+    let visible = CGRect(x:-1728,y:-163,width:1728,height:1085)
+    let pet = CGRect(x:-805,y:154,width:256,height:279)
+    try check(anchor.accepts(surface) && !anchor.accepts(CGRect(x:278,y:153,width:1392,height:820)) &&
+              !anchor.accepts(CGRect(x:0,y:0,width:1920,height:1080)),"排除主窗口及另一屏上的窗口")
+    func target(_ mode: CodexDock, _ frame: CGRect) -> CGPoint? {
+        mode.target(pet:frame,visible:visible,primaryTop:1080)
+    }
+    try check(target(.off,pet) == nil && target(.side,pet) == CGPoint(x:-493,y:702),
+              "副屏负坐标与原生浮栏的坐标系一致")
+    let next = target(.side,pet.offsetBy(dx:31,dy:47))!
+    try check(next == CGPoint(x:-462,y:655) && anchor.origin(of:surface,for:next) == CGPoint(x:-1810,y:-153),
+              "连续拖动只应用一次相对位移")
+    try check(target(.feet,pet)?.x == pet.midX-56 && target(.side,pet.offsetBy(dx:500,dy:0))!.x < pet.midX+500,
+              "脚下居中，靠右时换边")
+    let desktop = CGRect(x:-718,y:24,width:256,height:279)
+    try check(target(.feet,desktop) == CGPoint(x:-646,y:1044) &&
+              target(.feet,desktop.offsetBy(dx:-64,dy:36)) == CGPoint(x:-710,y:1008),
+              "仅工具栏时不为已隐藏的角色预留 127 点，移动后仍在脚下")
+    let main = CodexDock.feet.target(pet:CGRect(x:1700,y:90,width:220,height:240),
+                                     visible:CGRect(x:0,y:90,width:1920,height:960),primaryTop:1080)!
+    try check(main.x+56 == 1810 && main.y+40 <= 990,"跨屏时仅工具栏居中并避开 Dock")
+    print("原生浮栏通过：只读状态、关停、窗口排除、连续位移、负坐标、跨屏和边界。")
 }

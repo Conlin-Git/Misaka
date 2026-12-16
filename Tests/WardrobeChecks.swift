@@ -59,8 +59,10 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     try JSONEncoder().encode(escape).write(to:escapeFolder.appendingPathComponent("item.json"))
     try check((try? library.importWardrobe(escapeFolder,as:.folder,profile:profile)) == nil,"服饰文件名不能指向文件夹外")
     let items = library.wardrobe(profile)
-    try check(items.filter(\.isBuiltin).map(\.id) == [BuiltinClothing.tee,BuiltinClothing.jeans,BuiltinClothing.maryJanes,BuiltinClothing.socks,BuiltinClothing.bareLegs]
-              && library.wardrobe("custom").allSatisfy { !$0.isBuiltin },"内置套装与袜子选项只列在音羽的衣橱")
+    let clothing = [BuiltinClothing.tee,BuiltinClothing.jeans,BuiltinClothing.maryJanes,BuiltinClothing.socks,BuiltinClothing.bareLegs]
+    let accessories = CompanionMilestone.unlockedAccessories(for:library.companionStats,unlockAll:library.unlockAllAccessories)
+    try check(items.filter(\.isBuiltin).map(\.id) == clothing + accessories.map(\.rawValue)
+              && library.wardrobe("custom").allSatisfy { !$0.isBuiltin },"内置套装、袜子和已解锁的饰品只列在音羽的衣橱")
     try check(items.filter { !$0.isBuiltin }.map(\.id) == [top.id,shoes.id,charm.id],"服饰按导入顺序列出")
     try check(items.first { $0.id == top.id }?.spec == top.spec,"服饰调整写回 item.json")
 
@@ -387,9 +389,12 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
         view.dress(single,items:items)
         let until = Date().addingTimeInterval(10)
         while !view.outfitSettled && Date()<until { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) }
-        try check(view.outfitSettled && view.garmentStatus.keys.sorted() == [item.id] &&
-                  view.springs?.names.contains("SkirtFollow_Hips") == (item.id != BuiltinClothing.jeans),
-                  "单穿时只替换对应部件，按下装切换原版裙摆弹簧")
+        let jeans = item.id == BuiltinClothing.jeans
+        let expected = jeans ? [item.id] : [item.id, BuiltinClothing.pleatedSkirt]
+        try check(view.outfitSettled && Set(view.garmentStatus.keys) == Set(expected) &&
+                  view.springs?.names.contains("SkirtFollow_Hips") == false &&
+                  character.root.childNodes.filter { $0.name == "skirt-fitted" && !$0.isHidden }.count == (jeans ? 0 : 1),
+                  "单穿时保留默认百褶裙，裤装移除裙摆，两者均停用旧裙摆弹簧 "+item.id)
         try check(hasWaistExtension() == (item.id == BuiltinClothing.tee),"白 T 搭原版短裙时保留腰部衔接面")
         try check((fittedPants() != nil) == (item.id == BuiltinClothing.jeans),"换装同步移除动作裤型")
         if item.id == BuiltinClothing.jeans {
@@ -405,8 +410,10 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     while !view.outfitSettled && Date()<restored { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) }
     try check(skirt.allSatisfy { character.bones[$0].parent === character.bones[character.info.bones[$0].parent] },
               "换回校服后恢复每支裙骨的父节点")
-    try check(fittedPants() == nil && character.root.childNodes.allSatisfy { $0.name != "garment" } &&
-              character.bodyNode?.geometry?.elements.count == 2 && view.springs?.names.contains("SkirtFollow_Hips") == true,"脱下牛仔套装还原原版裙摆和内衬")
+    let restoredSkirt = character.root.childNodes.first { $0.name == "skirt-fitted" && !$0.isHidden }
+    try check(view.outfitSettled && fittedPants() == nil && Array(view.garmentStatus.keys) == [BuiltinClothing.pleatedSkirt] &&
+              restoredSkirt?.geometry?.materials.contains { $0.name == "skirtLiner" } == true &&
+              character.bodyNode?.geometry?.elements.count == 1,"脱下牛仔套装还原百褶裙和内衬")
     try seatedDetails("校服坐姿")
     try checkInitialStudioOutfit(character,library:library)
     try files.removeItem(at:library.wardrobeFolder(profile))
@@ -436,7 +443,9 @@ private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at sta
                     view.dress(worn,items:items)
                     let timeout=Date().addingTimeInterval(12)
                     while !view.outfitSettled && Date()<timeout { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
-                    try check(view.outfitSettled && Set(worn.worn.values)==Set(view.garmentStatus.keys),
+                    var expectedItems = Set(worn.worn.values)
+                    if !pants { expectedItems.insert(BuiltinClothing.pleatedSkirt) }
+                    try check(view.outfitSettled && expectedItems == Set(view.garmentStatus.keys),
                               "内置服装自由搭配全部生效")
                     let liveSkirt=character.bodyNode?.skinner?.bones.contains { GarmentFitter.isSkirtBone($0.name) } ?? false
                     try check(liveSkirt != pants,"裙摆只跟随当前下装")
@@ -587,7 +596,7 @@ func checkInitialStudioOutfit(_ character:Character,library:Library) throws {
     let studio=Studio(library:library,character:character,tab:0)
     func awaitOutfit(_ ids:Set<String>) throws {
         let deadline=Date().addingTimeInterval(15)
-        while studio.presentedPreview == nil && Date()<deadline {
+        while studio.presentedPreview?.outfitSettled != true && Date()<deadline {
             RunLoop.main.run(until:Date().addingTimeInterval(0.01))
         }
         guard let visible=studio.presentedPreview else {throw PetError("首次展示角色超时")}
@@ -596,15 +605,20 @@ func checkInitialStudioOutfit(_ character:Character,library:Library) throws {
                   Set(visible.garmentStatus.keys)==ids && nodes.count==ids.count,
                   "角色首次出现时已穿好当前搭配")
     }
-    try check(studio.presentedPreview==nil,"初次打开不提前展示默认校服")
+    try check(studio.presentedPreview == nil || studio.presentedPreview?.outfitSettled == true,"初次打开只展示已就绪的搭配")
     try awaitOutfit(Set(outfit.worn.values))
     studio.wear(nil,in:.bottom)
     try check(studio.presentedPreview != nil,"切换一件衣物时保留上一套完整画面")
     studio.choose(.original)
     studio.choose(saved)
     studio.wear(nil,in:.shoes)
-    try check(studio.presentedPreview==nil,"快速切换角色时不展示过期的换装结果")
+    // A cached outfit can appear immediately. While the shoe edit is pending
+    // the preview must still show the complete saved look, never the uniform.
+    if let visible = studio.presentedPreview {
+        let expected = visible.outfitSettled ? [BuiltinClothing.tee,BuiltinClothing.jeans] : Array(outfit.worn.values)
+        try check(Set(visible.garmentStatus.keys) == Set(expected),"快速切换角色时不展示过期的换装结果")
+    }
     try awaitOutfit([BuiltinClothing.tee,BuiltinClothing.jeans])
     studio.choose(.original)
-    try awaitOutfit([])
+    try awaitOutfit([BuiltinClothing.pleatedSkirt])
 }

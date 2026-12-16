@@ -129,6 +129,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             view.onAction = { [weak self] a in self?.play(a,recent:true) }
             view.onTap = { [weak self] part in self?.desktopTap(part) }
             view.onLift = { [weak self] in self?.lifted() }
+            view.onHorizontalDrag = { [weak self] dx in
+                guard let self, self.carried, self.view.player.action == .run else { return }
+                self.view.dragYaw = dx > 0 ? -1.15 : 1.15
+            }
             view.onMoved = { [weak self] shaken in
                 guard let self else { return }
                 if self.resizeAfterDrag {
@@ -194,6 +198,16 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             }
             session.changed = { [weak self] _,greet in self?.refreshVisibility(greet:greet) }
             shownOnDesktop = session.available
+            library.codex.onEvent = { [weak self] event in
+                guard let self, self.shownOnDesktop, !self.poseMode, !self.carried, self.shownTasks.isEmpty,
+                      self.trip == nil, self.perch == nil else { return }
+                if self.library.codex.showCards {
+                    self.play(event.action)
+                } else {
+                    self.announce("Codex · "+event.label,action:event.action,seconds:event == .waiting ? 12 : 6)
+                }
+            }
+            library.codex.refresh()
             groundOrigin = panel.frame.origin
             activity.reset(now:ProcessInfo.processInfo.systemUptime)
             library.onActivityChange = { [weak self] in self?.activity.reset(now:ProcessInfo.processInfo.systemUptime) }
@@ -245,6 +259,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     private func handle(_ command:PetCommand) {
         switch command {
+        case .codex(let command): library.codex.perform(command)
         case .action(let action): pin(action)
         case .auto: resumeAutomatic()
         case .say(let text,let action): announce(text,action:action,seconds:min(20,max(5,Double(text.count)*0.35+3)))
@@ -291,13 +306,21 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let previewing = settings?.occlusionState.contains(.visible) == true && studio?.tab == 0 && studio?.presentedPreview != nil
         if previewing { studio?.presentedPreview?.tick(now) }
         if bubbleSize != nil {placeBubble()}
+        if codexPanel != nil || !library.codex.activities.isEmpty { updateCodexCards() }
+        if library.codex.dock != .off, shownOnDesktop, !quietActive, !poseMode,
+           let visible = panel.screen?.visibleFrame, let top = NSScreen.screens.first?.frame.maxY {
+            overlayFollower.tick(library.codex,pet:panel.frame,visible:visible,primaryTop:top,now:now)
+        }
         adaptFrameRate(now:now,petVisible:petVisible,previewing:previewing)
         if previous != view.player.action {
             updateToolTip()
         }
         if !quietActive, !poseMode, !musicDancing, now >= autoSince+Double(library.autoPlaySeconds), view.player.action == nil, view.animated, trip == nil, !view.isTracking {
             autoSince=now
-            if !wander(now) {
+            if let task = library.codex.activities.first(where:{ !$0.event.finished }), shownTasks.isEmpty,
+               shownOnDesktop, occasion == nil, perch == nil {
+                play(task.event == .start ? CodexEvent.working.action : task.event.action)
+            } else if !wander(now) {
                 let all = PetAction.allCases.filter { $0.rawValue != "Breathing_Idle" }
                 let pool = all.isEmpty ? PetAction.allCases : all
                 if let action = autoPlayBag.next(from: pool) { play(action) }
@@ -376,6 +399,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         menu.delegate=self
         addPlaybackItems(to:menu)
         addOutfitPresetMenu(to:menu)
+        addCodexMenu(to:menu)
         menu.addItem(.separator())
         let poseItem = menu.addItem(withTitle:"摆拍 / 录屏模式",action:#selector(togglePoseMode),keyEquivalent:"")
         poseItem.target=self; poseItem.tag=85; poseItem.state = poseMode ? .on : .off
@@ -407,6 +431,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         menu.addItem(.separator())
         addPlaybackItems(to:menu)
         addOutfitPresetMenu(to:menu)
+        addCodexMenu(to:menu)
         menu.addItem(.separator())
         let poseItem = menu.addItem(withTitle:"摆拍 / 录屏模式",action:#selector(togglePoseMode),keyEquivalent:"")
         poseItem.target=self; poseItem.tag=85
@@ -423,6 +448,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         return menu
     }
     func menuNeedsUpdate(_ menu:NSMenu) {
+        if menu.title == "Codex 智能伙伴" { populateCodexMenu(menu); return }
         let active=view?.player.action
         let mode = poseMode ? "摆拍模式" : (musicDancing ? "音乐伴舞" : (view.player.isDancing ? "随机跳舞" : (view.player.repeating ? "固定播放" : "正在播放")))
         menu.item(withTag:78)?.state=(!poseMode && !view.player.repeating && !view.player.isDancing) ? .on:.off
@@ -1352,6 +1378,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         guard !quietActive, shownOnDesktop, library.touchReactions, view.animated, !view.player.repeating, !view.player.isDancing,
               let cheer = PetAction(rawValue:"Cheering") else { return }
         carried = true
+        if library.codex.enabled && !library.codex.paused {
+            play(.run,repeating:true)
+            return
+        }
         play(cheer,repeating:true)
         if library.clickReplies, let line = book.pick(scene:"carry") { showLine(line,occasion:.click) }
     }
@@ -1457,6 +1487,108 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             view.player.returnToIdle(at:now)
             autoSince=now
         }
+    }
+
+    // MARK: Optional independent Codex companion
+
+    private lazy var overlayFollower = CodexOverlayFollower(home:library.codex.config.file.deletingLastPathComponent())
+    private var codexPanel: PetPanel?
+    private var visibleCards: [CodexActivity] = []
+    private func updateCodexCards() {
+        let codex = library.codex
+        guard shownOnDesktop, !quietActive, !poseMode, !carried, bubbleSize == nil,
+              codex.showCards, !codex.activities.isEmpty, let screen = panel.screen?.visibleFrame else {
+            if codexPanel?.isVisible == true { codexPanel?.orderOut(nil) }
+            if codex.activities.isEmpty, let window = codexPanel {
+                panel.removeChildWindow(window)
+                codexPanel = nil
+                visibleCards = []
+            }
+            return
+        }
+        let cards = Array(codex.activities.prefix(3))
+        let size = CGSize(width:218,height:cards.count*38-4)
+        if codexPanel == nil {
+            let window = PetPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+            window.backgroundColor = .clear; window.isOpaque = false; window.hasShadow = false
+            window.hidesOnDeactivate = false; window.level = .floating
+            window.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle]
+            panel.addChildWindow(window,ordered:.above)
+            codexPanel = window
+        }
+        guard let window = codexPanel else { return }
+        if cards != visibleCards {
+            visibleCards = cards
+            window.contentView = NSHostingView(rootView:CodexCards(cards:cards,open:{ [weak self] in
+                self?.openCodex($0)
+            },dismiss:{ [weak self] in self?.library.codex.dismiss($0) }))
+        }
+        let pet = panel.frame, safe = screen.insetBy(dx:6,dy:6)
+        let x = min(safe.maxX-size.width,max(safe.minX,pet.midX-size.width/2))
+        let y = pet.maxY+3+size.height <= safe.maxY ? pet.maxY+3 : max(safe.minY,pet.minY-size.height-3)
+        let frame = NSRect(origin:CGPoint(x:round(x),y:round(y)),size:size)
+        if window.frame != frame { window.setFrame(frame,display:true) }
+        if !window.isVisible { window.orderFrontRegardless() }
+    }
+
+    private func openCodex(_ card: CodexActivity) {
+        if let link = card.link {
+            if !NSWorkspace.shared.open(link) { library.error = "无法打开 Codex 会话。" }
+        } else if let url = NSWorkspace.shared.urlForApplication(toOpen:URL(string:"codex://threads/new")!) {
+            NSWorkspace.shared.openApplication(at:url,configuration:.init())
+        } else { library.error = "未找到 Codex 客户端。" }
+    }
+    private func addCodexMenu(to menu: NSMenu) {
+        let sub = NSMenu(title:"Codex 智能伙伴")
+        sub.delegate = self
+        let row = menu.addItem(withTitle:sub.title,action:nil,keyEquivalent:"")
+        row.submenu = sub
+        sub.addItem(withTitle:"设置…",action:#selector(codexSettings),keyEquivalent:"").target = self
+    }
+    private func populateCodexMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let codex = library.codex
+        for dock in CodexDock.allCases {
+            let row = menu.addItem(withTitle:"原生浮栏 · "+dock.title,action:#selector(selectCodexDock(_:)),keyEquivalent:"")
+            row.target = self; row.representedObject = dock.rawValue
+            row.state = dock == codex.dock ? .on : .off
+        }
+        if codex.dock != .off {
+            addMenuItem(codex.overlayStatus == .permission ? "需要辅助功能权限…" : "重新对齐原生浮栏",
+                        action:#selector(alignCodex),to:menu)
+        }
+        menu.addItem(.separator())
+        if codex.enabled {
+            addMenuItem(codex.paused ? "恢复接收" : "暂停接收",action:#selector(pauseCodex),to:menu)
+            addMenuItem(codex.showCards ? "隐藏任务卡片" : "显示任务卡片",action:#selector(toggleCodexCards),to:menu)
+            addMenuItem("新建 Codex 对话",action:#selector(newCodexThread),to:menu)
+            if !codex.activities.isEmpty {
+                menu.addItem(.separator())
+                for card in codex.activities {
+                    let item = menu.addItem(withTitle:card.summary,action:#selector(openActivity(_:)),keyEquivalent:"")
+                    item.target = self; item.representedObject = card.id
+                }
+                addMenuItem("清空任务卡片",action:#selector(clearCodex),to:menu)
+            }
+            menu.addItem(.separator())
+        }
+        addMenuItem(codex.enabled ? "接入设置…" : "设置接入方式…",action:#selector(codexSettings),to:menu)
+    }
+    @objc private func selectCodexDock(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let dock = CodexDock(rawValue:raw) else { return }
+        library.codex.dock = dock
+    }
+    @objc private func alignCodex() {
+        if library.codex.overlayStatus == .permission { openSettings(2) }
+        library.codex.realign = true
+    }
+    @objc private func codexSettings() { openSettings(2) }
+    @objc private func newCodexThread() { NSWorkspace.shared.open(URL(string:"codex://threads/new")!) }
+    @objc private func clearCodex() { library.codex.perform(.clear) }
+    @objc private func pauseCodex() { library.codex.perform(library.codex.paused ? .resume : .pause) }
+    @objc private func toggleCodexCards() { library.codex.showCards.toggle() }
+    @objc private func openActivity(_ item: NSMenuItem) {
+        if let card = library.codex.activities.first(where:{ $0.id == item.representedObject as? String }) { openCodex(card) }
     }
 
     // MARK: Messages from other sources
