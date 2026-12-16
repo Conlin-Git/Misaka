@@ -4,7 +4,7 @@ import ApplicationServices
 struct CodexSettings: View {
     @ObservedObject var codex: CodexCompanion
     var body: some View {
-        Section("智能伙伴") {
+        Section("Codex") {
             Toggle("接入 Codex",isOn:Binding(get:{ codex.enabled },set:codex.setEnabled))
             Text("开启后，浮栏跟随音羽，任务进度会触发气泡、动作和表情。气泡可显示最多 56 字的回复原文，点击气泡或卡片可返回会话。")
                 .font(.caption).foregroundStyle(.secondary)

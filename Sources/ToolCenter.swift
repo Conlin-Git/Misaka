@@ -205,22 +205,29 @@ final class ToolCenter: ObservableObject {
 
 struct ToolSettings: View {
     @ObservedObject var center: ToolCenter
+    @Binding var selection: OtohaTool
     @State private var restart: OtohaTool?
 
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Text("音羽工具").font(.title2.bold())
-                Spacer()
-                Button("全部检查更新") { center.checkAll() }
-                    .disabled(center.states.values.contains { $0.checking })
+        SettingsSplit(selection: $selection, title: selection.id + " · " + selection.label) {
+            Section("音羽工具") {
+                ForEach(OtohaTool.allCases) { tool in
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(tool.id)
+                            Text(summary(tool)).font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 4)
+                    } icon: {
+                        Image(systemName: tool.icon)
+                    }.tag(tool)
+                }
             }
-            Text("从音羽菜单打开工具，也可以在这里使用操作菜单或单独设置。").foregroundStyle(.secondary)
-            ForEach(OtohaTool.allCases) { tool in row(tool) }
-            Text("已启用的工具在音羽启动时每天检查一次更新。授权时请在系统设置中选择对应工具。")
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer(minLength:0)
-        }.padding(20)
+        } detail: {
+            toolDetails(selection).id(selection)
+        } actions: {
+            Button("全部检查更新") { center.checkAll() }
+                .disabled(center.states.values.contains { $0.checking })
+        }
         .alert(item:$restart) { tool in
             Alert(title:Text("重新打开 \(tool.id)？"),
                   message:Text(tool == .bar
@@ -239,52 +246,73 @@ struct ToolSettings: View {
         }
     }
 
-    private func row(_ tool: OtohaTool) -> some View {
+    private func summary(_ tool: OtohaTool) -> String {
+        let state = center[tool]
+        if !tool.supported { return "系统版本过低" }
+        if state.busy != nil { return "处理中…" }
+        if state.checking { return "检查更新中…" }
+        if state.error != nil || state.checkError != nil { return "需要处理" }
+        if center.pending(tool) != nil { return "有更新" }
+        if state.running { return "运行中" }
+        return state.enabled ? "已启用" : "未启用"
+    }
+
+    private func toolDetails(_ tool: OtohaTool) -> some View {
         let state = center[tool]
         let update = center.pending(tool)
         let seed = center.bundled(tool)
         let available = tool.supported && state.enabled && state.installed != nil
-        let error = state.error ?? state.checkError
-        let status = !tool.supported ? "需要 macOS \(tool.minimum) 或更高版本" :
-            state.busy ?? (state.checking ? "正在查询正式版…" : error ?? hint(tool))
-        return GroupBox {
-            VStack(alignment:.leading,spacing:5) {
+        return Form {
+            Section("使用与启动") {
+                Toggle("启用 " + tool.id, isOn: Binding(get: { center[tool].enabled }, set: { center.setEnabled(tool, $0) }))
+                    .disabled(state.busy != nil || !tool.supported)
+                if tool != .mark {
+                    Toggle("随音羽启动", isOn: Binding(get: { center[tool].autoStart }, set: { center.setAutoStart(tool, $0) }))
+                        .disabled(!state.enabled || !tool.supported)
+                }
+                if state.enabled || state.running {
+                    HStack {
+                        Button("操作…") { center.open(tool) }.disabled(!available)
+                        Button("设置…") {
+                            if center.needsSettingsRestart(tool) { restart = tool }
+                            else { center.open(tool, destination: .settings) }
+                        }.disabled(!available)
+                        Spacer()
+                        Button("退出") { center.quit(tool) }.disabled(!state.running)
+                    }.disabled(state.busy != nil)
+                }
+                if !tool.supported {
+                    Text("需要 macOS \(tool.minimum) 或更高版本").foregroundStyle(.orange)
+                } else if let busy = state.busy {
+                    Text(busy).foregroundStyle(.secondary)
+                } else if let error = state.error {
+                    Text(error).foregroundStyle(.red)
+                }
+                Text(hint(tool)).font(.caption).foregroundStyle(.secondary)
+            }
+            Section("版本与更新") {
+                LabeledContent("当前版本") {
+                    Text(state.installed.map { "已安装 " + $0 } ?? seed.map { "内置 " + $0.version } ?? "按需下载")
+                }
+                if let remote = state.remote {
+                    LabeledContent("最新正式版", value: remote.version)
+                }
                 HStack {
-                    Image(systemName:tool.icon).foregroundStyle(Color.accentColor).frame(width:22)
-                    Text(tool.id).font(.headline)
-                    Text(tool.label).foregroundStyle(.secondary)
-                    Spacer()
-                    if tool != .mark {
-                        Toggle("随音羽启动",isOn:Binding(get:{state.autoStart},set:{center.setAutoStart(tool,$0)}))
-                            .disabled(!state.enabled || !tool.supported)
-                    }
-                    Toggle("启用 "+tool.id,isOn:Binding(get:{state.enabled},set:{center.setEnabled(tool,$0)}))
-                        .labelsHidden().toggleStyle(.switch).disabled(state.busy != nil || !tool.supported)
-                }.frame(height:24)
-                HStack(spacing:8) {
-                    Text(state.installed.map { "已安装 "+$0 } ?? seed.map { "内置 "+$0.version } ?? "按需下载")
-                    if let remote = state.remote { Text("正式版 "+remote.version).foregroundStyle(.secondary) }
-                    Spacer(minLength:4)
+                    Button(state.checking ? "检查中…" : "检查更新") { center.check(tool) }.disabled(state.checking)
                     if state.installed == nil && state.enabled {
                         Button("安装") { center.install(tool) }.disabled(state.busy != nil || !tool.supported)
                     } else if let update, state.enabled {
-                        Button("更新至 "+update.version) { center.install(tool) }
+                        Button("更新至 " + update.version) { center.install(tool) }
                             .disabled(state.running || state.busy != nil || !tool.supported)
+                        if state.running { Text("请先退出工具").font(.caption).foregroundStyle(.secondary) }
                     }
-                    Button("检查更新") { center.check(tool) }.disabled(state.checking)
-                    Button("退出") { center.quit(tool) }.disabled(!state.running || state.busy != nil)
-                    Button("操作…") { center.open(tool) }.disabled(!available || state.busy != nil)
-                    Button("设置…") {
-                        if center.needsSettingsRestart(tool) { restart = tool }
-                        else { center.open(tool,destination:.settings) }
-                    }.disabled(!available || state.busy != nil)
-                }.controlSize(.small).lineLimit(1).frame(height:23)
-                Text(status).font(.caption).lineLimit(1).truncationMode(.tail)
-                    .foregroundStyle(error != nil && state.busy == nil && !state.checking ? Color.red : Color.secondary)
-                    .frame(maxWidth:.infinity,alignment:.leading).frame(height:16).help(status)
-            }.padding(.horizontal,6).padding(.vertical,4)
-        }
-        .frame(height:96)
-        .transaction { transaction in transaction.animation = nil }
+                }
+                if let error = state.checkError, !state.checking {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+                Text("启用后可从「音羽工具」菜单打开。音羽启动时每天检查一次更新。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
     }
 }

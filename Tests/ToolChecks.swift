@@ -96,47 +96,52 @@ func checkTools(_ output: URL, online: Bool) async throws {
     let offline = URLSessionConfiguration.ephemeral
     offline.protocolClasses = [OfflineToolCheck.self]
     let store = ToolCenter(directory:scratch,defaults:defaults,session:URLSession(configuration:offline))
-    let view = NSHostingView(rootView:ToolSettings(center:store).frame(width:680).background(Color(nsColor:.windowBackgroundColor)))
-    view.appearance = NSAppearance(named:.aqua)
-    view.frame = NSRect(x:0,y:0,width:680,height:470)
+    let view = NSHostingView(rootView:ToolSettings(center:store,selection:.constant(.snip)).frame(width:680).background(Color(nsColor:.windowBackgroundColor)))
+    // The native sidebar creates its rows only once the hosting view has a window.
+    let window = NSWindow(contentRect: NSRect(x:0,y:0,width:680,height:470),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = view
+    window.appearance = NSAppearance(named:.aqua)
+    try await Task.sleep(nanoseconds:100_000_000)
     view.layoutSubtreeIfNeeded()
     if let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) {
         view.cacheDisplay(in:view.bounds,to:rep)
         try rep.representation(using:.png,properties:[:])?.write(to:output.appendingPathComponent("tools.png"))
     }
-    view.appearance = NSAppearance(named:.darkAqua)
+    window.appearance = NSAppearance(named:.darkAqua)
     func captureTools(_ name: String) throws -> [Int] {
         view.layoutSubtreeIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { throw PetError("设置渲染失败") }
         view.cacheDisplay(in:view.bounds,to:rep)
         try rep.representation(using:.png,properties:[:])?.write(to:output.appendingPathComponent(name+".png"))
-        // Compare the actual vertical positions of all three left-hand blue icons.
+        // Compare the actual vertical positions of all three sidebar icons.
         let factor = CGFloat(rep.pixelsWide) / view.bounds.width
         var rows = [Int]()
         for y in 0..<rep.pixelsHigh {
-            for x in Int(30*factor)..<Int(52*factor) {
+            for x in Int(18*factor)..<Int(42*factor) {
                 guard let color = rep.colorAt(x:x,y:y)?.usingColorSpace(.sRGB) else { continue }
-                if color.blueComponent - color.redComponent > 0.28 { rows.append(y); break }
+                if max(color.blueComponent, color.greenComponent, color.redComponent) > 0.7 { rows.append(y); break }
             }
         }
-        try check(rows.count > 15,"设置卡片图标可见")
+        let bands = zip(rows, rows.dropFirst()).filter { $1 - $0 > Int(8*factor) }.count
+        try check(rows.count > 15 && bands == 2, "三个工具的侧栏图标可见")
         return rows
     }
     try await Task.sleep(nanoseconds:100_000_000)
-    let original = view.fittingSize
+    let original = view.frame.size
     let icons = try captureTools("tools-dark")
     store.checkAll()
-    try check(try captureTools("tools-checking") == icons,"检查时所有卡片位置固定")
+    try check(try captureTools("tools-checking") == icons,"检查时侧栏图标位置固定")
     for _ in 0..<100 {
         if !store.states.values.contains(where:{ $0.checking }) { break }
         try await Task.sleep(nanoseconds:20_000_000)
     }
     try check(store.states.values.allSatisfy { $0.checkError != nil },"离线状态提示")
-    try check(try captureTools("tools-offline") == icons && view.fittingSize == original,"检查失败不改变卡片高度")
+    try check(try captureTools("tools-offline") == icons && view.frame.size == original,"检查失败不改变侧栏位置")
     for tool in OtohaTool.allCases {
         store.setEnabled(tool,false)
         try await Task.sleep(nanoseconds:30_000_000)
-        try check(try captureTools("tools-off-"+tool.id) == icons && view.fittingSize == original,"开关不改变卡片位置")
+        try check(try captureTools("tools-off-"+tool.id) == icons && view.frame.size == original,"开关不改变侧栏位置")
     }
     print("深色模式工具页检查中、离线失败及各开关切换后，所有图标像素行一致")
     // A valid plist and a mismatched resource must not be enough to execute a helper.

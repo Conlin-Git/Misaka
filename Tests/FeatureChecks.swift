@@ -667,3 +667,61 @@ private func checkCodexGeometry(_ scratch: URL) throws {
     try check(main.x+56 == 1810 && main.y+40 <= 990,"跨屏时仅工具栏居中并避开 Dock")
     print("原生浮栏通过：只读状态、关停、窗口排除、连续位移、负坐标、跨屏和边界。")
 }
+
+/// Exercise every module in one offscreen window with isolated preferences and reminders.
+@MainActor
+func checkSettings(_ output: URL) throws {
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let domain = "local.otoha.tests.settings." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: domain)!
+    defer {
+        defaults.removePersistentDomain(forName: domain)
+        try? FileManager.default.removeItem(at: scratch)
+    }
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    let library = try Library(directory: scratch, defaults: defaults)
+    let character = try Character(resources: Bundle.main.resourceURL!)
+    let studio = Studio(library: library, character: character, tab: 1)
+    let view = NSHostingView(rootView: SettingsView(studio: studio, library: library, notify: {}, update: {}).background(Color(nsColor: .windowBackgroundColor)))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 540),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.contentView = view
+    window.appearance = NSAppearance(named: .darkAqua)
+    func capturePage(_ name: String) throws {
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        view.layoutSubtreeIfNeeded()
+        try check(window.contentMinSize.width <= 720 && window.contentMinSize.height <= 540,
+                  "模块应适配最小窗口 " + name)
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw PetError("设置渲染失败") }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent(name + ".png"))
+    }
+    try capturePage("空清单")
+    var done = PetTask(title: "整理笔记", due: nil)
+    done.done = true
+    library.set(done)
+    library.set(PetTask(title: "准备周会材料", due: Date().addingTimeInterval(3600)))
+    library.set(PetTask(title: "归档照片", due: nil))
+    try check(library.addAlarm(ReminderPlan(hour: 15, minute: 30, weekdays: [2,3,4,5,6]), title: "起来走走"), "添加测试提醒")
+    let tasks = library.tasks
+    for page in TaskPage.allCases {
+        studio.taskPage = page
+        try capturePage(page.rawValue)
+    }
+    studio.tab = 2
+    for page in GeneralPage.allCases {
+        studio.generalPage = page
+        try capturePage(page.rawValue)
+    }
+    studio.tab = 4
+    for tool in OtohaTool.allCases {
+        studio.selectedTool = tool
+        try capturePage(tool.id)
+    }
+    window.appearance = NSAppearance(named: .aqua)
+    studio.tab = 2
+    try capturePage("浅色")
+    try check(studio.generalPage == .codex && studio.taskPage == .wellness && studio.selectedTool == .mark,
+              "在标签页间切换保留模块选择")
+    try check(library.tasks == tasks && studio.preview == nil, "浏览设置不改变待办或加载角色预览")
+}

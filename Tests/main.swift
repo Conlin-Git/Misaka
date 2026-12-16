@@ -25,6 +25,12 @@ do {
         }
         RunLoop.main.run()
     }
+    if args.count == 3 && args[1] == "--settings" {
+        _ = NSApplication.shared
+        try MainActor.assumeIsolated { try checkSettings(URL(fileURLWithPath: args[2])) }
+        print("PASS")
+        exit(0)
+    }
     if args.count == 3 && args[1] == "--life" {
         _ = NSApplication.shared
         try MainActor.assumeIsolated { try checkLife(URL(fileURLWithPath:args[2])) }

@@ -281,7 +281,7 @@ struct LifeSettings: View {
     @ObservedObject var life: LifePreferences
     @State private var query = ""
     var body: some View {
-        Section("音羽的日常") {
+        Section("作息与设备") {
             Toggle("按本地时间自主生活", isOn: $life.routine)
             if life.routine {
                 HStack {
@@ -297,6 +297,8 @@ struct LifeSettings: View {
             }
             Toggle("电量低至 20% 时犯困，接上电源时打起精神", isOn: $life.battery)
             Toggle("连接 AirPods 时戴上律动头戴耳机", isOn: $life.airPods)
+        }
+        Section("天气") {
             HStack {
                 Toggle("天气互动与风力效果", isOn: $life.enabled)
                 Spacer()

@@ -28,6 +28,9 @@ final class Studio:ObservableObject {
     @Published var action="Waving"
     /// 0 shows the action library, 1 the wardrobe.
     @Published var pane=0
+    @Published var generalPage: GeneralPage = .startup
+    @Published var taskPage: TaskPage = .pending
+    @Published var selectedTool: OtohaTool = .snip
     @Published private(set) var wardrobe:[WardrobeItem]=[]
     /// How the preview fitted each worn garment.
     @Published private(set) var garmentStatus:[String:String]=[:]
@@ -280,6 +283,65 @@ private struct PreviewSurface:NSViewRepresentable {
     func makeNSView(context:Context)->PetView {surface}
     func updateNSView(_ nsView:PetView,context:Context){}
 }
+enum GeneralPage: String, CaseIterable {
+    case startup = "启动与快捷键", display = "大小与画面", quiet = "勿扰模式"
+    case interaction = "陪伴与互动", life = "音羽的日常", music = "音乐伴舞"
+    case milestones = "陪伴里程碑", codex = "智能伙伴"
+}
+
+private struct SettingsLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6))
+            configuration.title.foregroundStyle(.primary)
+        }
+    }
+}
+
+struct SettingsSplit<Page: Hashable, Sidebar: View, Detail: View, Actions: View>: View {
+    @Binding var selection: Page
+    let title: String
+    let sidebar: Sidebar
+    let detail: Detail
+    let actions: Actions
+
+    init(selection: Binding<Page>, title: String, @ViewBuilder sidebar: () -> Sidebar,
+         @ViewBuilder detail: () -> Detail, @ViewBuilder actions: () -> Actions = { EmptyView() }) {
+        _selection = selection
+        self.title = title
+        self.sidebar = sidebar()
+        self.detail = detail()
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            List(selection: Binding<Page?>(get: { selection }, set: { if let page = $0 { selection = page } })) {
+                sidebar
+            }
+            .listStyle(.sidebar)
+            .labelStyle(SettingsLabelStyle())
+            .scrollContentBackground(.hidden)
+            .frame(width: 184)
+            .background(Color.primary.opacity(0.035))
+            Divider()
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(title).font(.title2.bold())
+                    Spacer()
+                    actions
+                }.padding(.horizontal, 20).frame(height: 52)
+                Divider()
+                detail
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+    }
+}
+
 struct SettingsView:View {
     @ObservedObject var studio:Studio
     @ObservedObject var library:Library
@@ -303,9 +365,9 @@ struct SettingsView:View {
                     }.disabled(studio.loading).overlay {if studio.loading {ProgressView("正在载入角色…")}}
                 } else {Color.clear}
             }.padding(18).tabItem{Label("角色与动作",systemImage:"figure.stand")}.tag(0)
-            TasksView(library:library).tabItem{Label("待办提醒",systemImage:"checklist")}.tag(1)
+            TasksView(library:library,selection:$studio.taskPage,notify:notify).tabItem{Label("待办提醒",systemImage:"checklist")}.tag(1)
             generalForm.tabItem{Label("通用",systemImage:"gearshape")}.tag(2)
-            ToolSettings(center:library.tools).tabItem{Label("工具",systemImage:"wrench.and.screwdriver")}.tag(4)
+            ToolSettings(center:library.tools,selection:$studio.selectedTool).tabItem{Label("工具",systemImage:"wrench.and.screwdriver")}.tag(4)
             AboutView(library:library,update:update).tabItem{Label("关于",systemImage:"info.circle")}.tag(3)
         }.frame(minWidth:720,minHeight:540)
         .sheet(isPresented:$showMap){MappingView(studio:studio)}
@@ -354,175 +416,199 @@ struct SettingsView:View {
         }
     }
 
-    private var generalForm:some View {
-        Form {
-            Section("启动") {
-                Toggle("登录 Mac 时启动汐见音羽",isOn:Binding(get:{login == .enabled || login == .requiresApproval},set:{on in
-                    do{if on {try SMAppService.mainApp.register()} else {try SMAppService.mainApp.unregister()}}catch{library.error=error.localizedDescription}
-                    login=SMAppService.mainApp.status
-                }))
-                if login == .requiresApproval {Button("打开系统登录项设置"){SMAppService.openSystemSettingsLoginItems()}}
+    private var generalForm: some View {
+        SettingsSplit(selection: $studio.generalPage, title: studio.generalPage.rawValue) {
+            Section("基础设置") {
+                generalLink(.startup, "power")
+                generalLink(.display, "display")
+                generalLink(.quiet, "moon")
             }
-            Section("桌宠大小") {
-                Slider(value:Binding(get:{ library.desktopSize },set:library.setDesktopSize),
-                       in:DesktopSize.minimum...DesktopSize.maximum) {
-                    Text("人物高度")
-                } minimumValueLabel: {
-                    Text("10%")
-                } maximumValueLabel: {
-                    Text("1/3 屏高")
+            Section("桌宠陪伴") {
+                generalLink(.interaction, "hand.tap")
+                generalLink(.life, "sun.max")
+                generalLink(.music, "music.note")
+                generalLink(.milestones, "medal")
+            }
+            Section("应用联动") {
+                generalLink(.codex, "terminal")
+            }
+        } detail: {
+            Form {
+                switch studio.generalPage {
+                case .startup: startupSettings
+                case .display: displaySettings
+                case .quiet: quietSettings
+                case .interaction: interactionSettings
+                case .life: LifeSettings(life: library.life)
+                case .music: musicSettings
+                case .milestones: milestoneSettings
+                case .codex: CodexSettings(codex: library.codex)
                 }
-                Text("当前占屏高 \(library.desktopSize.formatted(.percent.precision(.fractionLength(1))))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("陪伴") {
-                Toggle("开机登录和解锁时欢迎我", isOn:$library.greetings)
-                Toggle("每 15 分钟聊一句", isOn:$library.chatter)
-                Toggle("点击时回应", isOn:$library.clickReplies)
-            }
-            LifeSettings(life: library.life)
-            CodexSettings(codex:library.codex)
-            Section("画面") {
-                Picker("帧率", selection:$library.frameRate.fixed) {
-                    Text("自适应").tag(false)
-                    Text("固定").tag(true)
-                }.pickerStyle(.segmented)
-                Picker(library.frameRate.fixed ? "固定为" : "动作时最高", selection:$library.frameRate.top) {
-                    ForEach(FrameRatePolicy.choices, id:\.self) { Text("\($0) 帧").tag($0) }
+            }.formStyle(.grouped).id(studio.generalPage)
+        }
+    }
+
+    private func generalLink(_ page: GeneralPage, _ icon: String) -> some View {
+        Label(page.rawValue, systemImage: icon).tag(page)
+    }
+
+    @ViewBuilder private var startupSettings: some View {
+        Section("启动") {
+            Toggle("登录 Mac 时启动汐见音羽",isOn:Binding(get:{login == .enabled || login == .requiresApproval},set:{on in
+                do{if on {try SMAppService.mainApp.register()} else {try SMAppService.mainApp.unregister()}}catch{library.error=error.localizedDescription}
+                login=SMAppService.mainApp.status
+            }))
+            if login == .requiresApproval {Button("打开系统登录项设置"){SMAppService.openSystemSettingsLoginItems()}}
+        }
+        Section("快捷键") {
+            Toggle("启用全局快捷键", isOn:$library.hotKeys)
+            ForEach(HotKeyAction.allCases) {action in
+                LabeledContent(action.title) {ShortcutRecorder(library:library,action:action)}
+                if library.hotKeys,let problem=library.hotKeyProblems[action] {
+                    Label(problem,systemImage:"exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                 }
+            }.disabled(!library.hotKeys)
+            Text("点按右侧按钮后按下新的组合键，需包含 ⌘、⌃ 或 ⌥；按 Esc 取消。").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var displaySettings: some View {
+        Section("桌宠大小") {
+            Slider(value:Binding(get:{ library.desktopSize },set:library.setDesktopSize),
+                   in:DesktopSize.minimum...DesktopSize.maximum) {
+                Text("屏高占比 · \(library.desktopSize.formatted(.percent.precision(.fractionLength(1))))")
+                    .monospacedDigit()
+            } minimumValueLabel: {
+                Text("10%")
+            } maximumValueLabel: {
+                Text("1/3 屏高")
+            }
+        }
+        Section("画面") {
+            Picker("帧率", selection:$library.frameRate.fixed) {
+                Text("自适应").tag(false)
+                Text("固定").tag(true)
+            }.pickerStyle(.segmented)
+            Picker(library.frameRate.fixed ? "固定为" : "动作时最高", selection:$library.frameRate.top) {
+                ForEach(FrameRatePolicy.choices, id:\.self) { Text("\($0) 帧").tag($0) }
+            }
+            VStack(alignment: .leading, spacing: 4) {
                 Text(library.frameRate.fixed
-                     ? "人物显示时始终按这个帧率刷新，最流畅，也最耗电。"
-                     : "做动作、走动和说话时用最高帧率，只有视线跟随鼠标时 30 帧，静止时 15 帧。")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("实际帧率不会超过人物所在显示器的刷新率。").font(.caption).foregroundStyle(.secondary)
-                Text("低电量模式或机器过热时，动作最高 30 帧。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("互动") {
-                Toggle("摸头、握手、拖动时有反应", isOn:$library.touchReactions)
-                Toggle("偶尔跳到当前窗口上坐一会儿", isOn:$library.perch)
-                Text("把文字拖到人物身上，每行会记成一条待办。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("健康") {
-                Toggle("久坐提醒", isOn:$library.sedentary)
-                if library.sedentary {
-                    Picker("连续使用", selection:$library.sedentaryMinutes) {
-                        ForEach(Library.sedentaryChoices, id:\.self) { Text("\($0) 分钟").tag($0) }
-                    }
+                     ? "显示时保持固定帧率，耗电量较高。"
+                     : "动作时使用最高帧率，仅视线跟随时为 30 帧，静止时为 15 帧。")
+                Text("帧率受显示器刷新率限制。低电量模式或设备过热时，动作最高 30 帧。")
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+        Section("光影与氛围") {
+            Picker("场景光影", selection: $library.lightingMode) {
+                ForEach(LightingMode.allCases) { mode in
+                    Text(mode.title).tag(mode)
                 }
             }
-            Section("勿扰") {
-                Toggle("全屏应用时隐藏", isOn:$library.hideInFullScreen)
-                Toggle("通话或开会时隐藏并保持安静", isOn:$library.quietInCalls)
-                Toggle("外接显示器时不自动隐藏", isOn:$library.keepVisibleOnExternalDisplay)
-                Text("任何应用全屏、检测到摄像头或麦克风正在使用时会自动隐藏；人物位于外接显示器时不隐藏，通话期间保持站立待机。")
-                    .font(.caption).foregroundStyle(.secondary)
-                AppRulesEditor(library:library)
-            }
-            Section("光影与氛围") {
-                Picker("场景光影", selection: $library.lightingMode) {
-                    ForEach(LightingMode.allCases) { mode in
+            Toggle("脚底柔和接触阴影", isOn: $library.footShadow)
+            Text("「跟随昼夜与外观」会在清晨呈暖光、白天呈自然光、黄昏呈暖橙、深夜切为柔和台灯光，并随 macOS 深浅色微调明暗。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var quietSettings: some View {
+        Section("自动隐藏") {
+            Toggle("全屏应用时隐藏", isOn:$library.hideInFullScreen)
+            Toggle("通话或开会时隐藏并保持安静", isOn:$library.quietInCalls)
+            Toggle("外接显示器时不自动隐藏", isOn:$library.keepVisibleOnExternalDisplay)
+            Text("任何应用全屏、检测到摄像头或麦克风正在使用时会自动隐藏；人物位于外接显示器时不隐藏，通话期间保持站立待机。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Section("应用规则") {
+            AppRulesEditor(library:library)
+        }
+    }
+
+    @ViewBuilder private var interactionSettings: some View {
+        Section("陪伴") {
+            Toggle("开机登录和解锁时欢迎我", isOn:$library.greetings)
+            Toggle("每 15 分钟聊一句", isOn:$library.chatter)
+            Toggle("点击时回应", isOn:$library.clickReplies)
+        }
+        Section("互动") {
+            Toggle("摸头、握手、拖动时有反应", isOn:$library.touchReactions)
+            Toggle("偶尔跳到当前窗口上坐一会儿", isOn:$library.perch)
+            Text("把文字拖到人物身上，每行会记成一条待办。").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var musicSettings: some View {
+        Section("自动伴舞") {
+            Toggle("音乐播放时自动伴舞", isOn:$library.musicDance)
+            if library.musicDance {
+                Picker("音频来源", selection: $library.musicSourceMode) {
+                    ForEach(MusicSourceMode.allCases) { mode in
                         Text(mode.title).tag(mode)
                     }
                 }
-                Toggle("脚底柔和接触阴影", isOn: $library.footShadow)
-                Toggle("深夜打哈欠与催睡提醒（23:00–04:00）", isOn: $library.lateNightReminder)
-                Text("「跟随昼夜与外观」会在清晨呈暖光、白天呈自然光、黄昏呈暖橙、深夜切为柔和台灯光，并随 macOS 深浅色微调明暗。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("音乐伴舞") {
-                Toggle("音乐播放时自动伴舞", isOn:$library.musicDance)
-                if library.musicDance {
-                    Picker("音频来源", selection: $library.musicSourceMode) {
-                        ForEach(MusicSourceMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
-                        }
+                Picker("舞风锁定", selection: $library.danceStyleFilter) {
+                    ForEach(DanceStyleFilter.allCases) { style in
+                        Text(style.title).tag(style)
                     }
-                    Picker("舞风锁定", selection: $library.danceStyleFilter) {
-                        ForEach(DanceStyleFilter.allCases) { style in
-                            Text(style.title).tag(style)
-                        }
+                }
+                Toggle("跟随音乐节奏卡点与选舞", isOn:$library.musicBeatSync)
+                Toggle("显示节拍光环与音符特效", isOn:$library.musicEffects)
+                Toggle("听歌时自动戴上耳机", isOn:$library.musicAutoHeadphones)
+                Toggle("切歌时气泡提示歌名", isOn:$library.musicTrackBubble)
+                Picker("伴舞自动换装", selection: $library.musicOutfitPresetID) {
+                    Text("保持当前穿搭").tag("")
+                    ForEach(library.outfitPresets(for: library.active)) { preset in
+                        Text(preset.name).tag(preset.id)
                     }
-                    Toggle("跟随音乐节奏卡点与选舞", isOn:$library.musicBeatSync)
-                    Toggle("显示节拍光环与音符特效", isOn:$library.musicEffects)
-                    Toggle("听歌时自动戴上耳机", isOn:$library.musicAutoHeadphones)
-                    Toggle("切歌时气泡提示歌名", isOn:$library.musicTrackBubble)
-                    Picker("伴舞自动换装", selection: $library.musicOutfitPresetID) {
-                        Text("保持当前穿搭").tag("")
-                        ForEach(library.outfitPresets(for: library.active)) { preset in
-                            Text(preset.name).tag(preset.id)
-                        }
-                    }
-                    if !library.musicStatusText.isEmpty {
-                        Label(library.musicStatusText, systemImage:"music.note")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text("支持网易云音乐、Apple Music、Spotify、QQ 音乐及浏览器网页播放；节奏分析仅在本机实时完成，不录音、不保存。")
+                }
+                if !library.musicStatusText.isEmpty {
+                    Label(library.musicStatusText, systemImage:"music.note")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Text("支持网易云音乐、Apple Music、Spotify、QQ 音乐及浏览器网页播放；节奏分析仅在本机实时完成，不录音、不保存。")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Section("陪伴里程碑") {
-                let stats = library.companionStats
-                HStack(spacing: 18) {
-                    VStack(alignment: .leading) {
-                        Text("\(stats.dayCount) 天").font(.headline).monospacedDigit()
-                        Text("陪伴天数").font(.caption).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading) {
-                        Text("\(stats.musicMinutes) 分钟").font(.headline).monospacedDigit()
-                        Text("听歌伴舞").font(.caption).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading) {
-                        Text("\(stats.completedTasks) 条").font(.headline).monospacedDigit()
-                        Text("完成待办").font(.caption).foregroundStyle(.secondary)
-                    }
-                    VStack(alignment: .leading) {
-                        Text("\(stats.totalPhotosTaken) 张").font(.headline).monospacedDigit()
-                        Text("4K 明信片").font(.caption).foregroundStyle(.secondary)
-                    }
+        }
+    }
+
+    @ViewBuilder private var milestoneSettings: some View {
+        let stats = library.companionStats
+        Section("累计记录") {
+            HStack(spacing: 18) {
+                VStack(alignment: .leading) {
+                    Text("\(stats.dayCount) 天").font(.headline).monospacedDigit()
+                    Text("陪伴天数").font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(CompanionMilestone.evaluate(stats)) { m in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Image(systemName: m.unlocked ? "checkmark.seal.fill" : "lock.fill")
-                                .foregroundStyle(m.unlocked ? Color.accentColor : Color.secondary)
-                            Text(m.title).fontWeight(.medium)
-                            Spacer()
-                            Text(m.currentText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                        }
-                        ProgressView(value: m.progress)
-                        Text("\(m.detail) · \(m.rewardTitle)")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }.padding(.vertical, 2)
+                VStack(alignment: .leading) {
+                    Text("\(stats.musicMinutes) 分钟").font(.headline).monospacedDigit()
+                    Text("听歌伴舞").font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading) {
+                    Text("\(stats.completedTasks) 条").font(.headline).monospacedDigit()
+                    Text("完成待办").font(.caption).foregroundStyle(.secondary)
+                }
+                VStack(alignment: .leading) {
+                    Text("\(stats.totalPhotosTaken) 张").font(.headline).monospacedDigit()
+                    Text("4K 明信片").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Section("日历") {
-                Toggle("日程开始前提醒", isOn:$library.calendarAlerts)
-                if library.calendarAlerts {
-                    Picker("提前", selection:$library.calendarLead) {
-                        ForEach(Library.calendarLeadChoices, id:\.self) { Text("\($0) 分钟").tag($0) }
+        }
+        Section("成就进度") {
+            ForEach(CompanionMilestone.evaluate(stats)) { m in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Image(systemName: m.unlocked ? "checkmark.seal.fill" : "lock.fill")
+                            .foregroundStyle(m.unlocked ? Color.accentColor : Color.secondary)
+                        Text(m.title).fontWeight(.medium)
+                        Spacer()
+                        Text(m.currentText).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                     }
-                }
+                    ProgressView(value: m.progress)
+                    Text("\(m.detail) · \(m.rewardTitle)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.padding(.vertical, 2)
             }
-            Section("快捷键") {
-                Toggle("启用全局快捷键", isOn:$library.hotKeys)
-                ForEach(HotKeyAction.allCases) {action in
-                    LabeledContent(action.title) {ShortcutRecorder(library:library,action:action)}
-                    if library.hotKeys,let problem=library.hotKeyProblems[action] {
-                        Label(problem,systemImage:"exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
-                    }
-                }.disabled(!library.hotKeys)
-                Text("点按右侧按钮后按下新的组合键，需包含 ⌘、⌃ 或 ⌥；按 Esc 取消。").font(.caption).foregroundStyle(.secondary)
-            }
-            Section("提醒") {
-                Toggle("每小时整点提醒",isOn:$library.hourly)
-                if library.hourly {
-                    TextField("整点提醒文案",text:$library.hourlyText)
-                }
-                LabeledContent("系统通知") {
-                    Button("允许退出后通知…",action:notify)
-                }
-            }
-        }.formStyle(.grouped)
+        }
     }
 }
 
@@ -954,57 +1040,126 @@ private struct MappingView:View {
         }
     }
 }
-private struct TasksView:View {
-    @ObservedObject var library:Library
-    @State private var title=""
-    @State private var edit:PetTask?
-    @State private var reminderEdit:ReminderRequest?
-    @State private var completedExpanded=false
+enum TaskPage: String, CaseIterable {
+    case pending = "未完成", completed = "已完成", alarms = "定时提醒"
+    case notifications = "提醒与通知", wellness = "日历与健康"
+}
 
-    var body:some View {
-        let alarms=library.tasks.filter(\.isAlarm)
-        let pending=library.tasks.filter{!$0.isAlarm && !$0.done}
-        let completed=library.tasks.filter{!$0.isAlarm && $0.done}
-        VStack(alignment:.leading,spacing:14) {
-            HStack(spacing:10) {
-                TextField("添加待办…",text:$title).textFieldStyle(.roundedBorder).onSubmit(addTask)
-                    .accessibilityLabel("新待办内容")
-                Button("添加",action:addTask).buttonStyle(.borderedProminent)
-                    .disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-            }.controlSize(.large)
-            Divider()
+private struct TasksView: View {
+    @ObservedObject var library: Library
+    @Binding var selection: TaskPage
+    let notify: () -> Void
+    @State private var title = ""
+    @State private var edit: PetTask?
+    @State private var reminderEdit: ReminderRequest?
+
+    var body: some View {
+        let alarms = library.tasks.filter(\.isAlarm)
+        let pending = library.tasks.filter { !$0.isAlarm && !$0.done }
+        let completed = library.tasks.filter { !$0.isAlarm && $0.done }
+        SettingsSplit(selection: $selection, title: selection.rawValue) {
+            Section("待办清单") {
+                Label("未完成", systemImage: "circle").badge(pending.count).tag(TaskPage.pending)
+                Label("已完成", systemImage: "checkmark.circle").badge(completed.count).tag(TaskPage.completed)
+            }
+            Section("提醒") {
+                Label("定时提醒", systemImage: "alarm").badge(alarms.count).tag(TaskPage.alarms)
+                Label("提醒与通知", systemImage: "bell").tag(TaskPage.notifications)
+                Label("日历与健康", systemImage: "calendar").tag(TaskPage.wellness)
+            }
+        } detail: {
+            switch selection {
+            case .pending:
+                HStack(spacing: 10) {
+                    TextField("添加待办…", text: $title).textFieldStyle(.roundedBorder).onSubmit(addTask)
+                        .accessibilityLabel("新待办内容")
+                    Button("添加", action: addTask).buttonStyle(.borderedProminent)
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }.controlSize(.large).padding(.horizontal, 20).padding(.top, 14)
+                taskList(pending, icon: "checklist", empty: "暂无待办", hint: "输入内容后按回车，或把文字拖到桌宠上。")
+            case .completed:
+                taskList(completed, icon: "checkmark.circle", empty: "暂无已完成的待办", hint: "完成的待办会出现在这里。")
+            case .alarms:
+                taskList(alarms, icon: "alarm", empty: "暂无定时提醒", hint: "添加单次提醒，或按星期重复提醒。")
+            case .notifications:
+                notificationSettings
+            case .wellness:
+                wellnessSettings
+            }
+        } actions: {
+            if selection == .alarms {
+                Button { reminderEdit = ReminderRequest(task: nil) } label: {
+                    Label("添加提醒…", systemImage: "plus")
+                }.buttonStyle(.borderedProminent)
+            }
+        }
+        .sheet(item: $edit) { task in TaskEditor(library: library, original: task, task: task) }
+        .sheet(item: $reminderEdit) { request in ReminderEditor(library: library, target: request.task) }
+    }
+
+    @ViewBuilder private func taskList(_ tasks: [PetTask], icon: String, empty: String, hint: String) -> some View {
+        if tasks.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: icon).font(.system(size: 30)).foregroundStyle(.secondary)
+                Text(empty).font(.headline)
+                Text(hint).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
             ScrollView {
-                LazyVStack(alignment:.leading,spacing:0) {
-                    if !alarms.isEmpty {
-                        Text("定时提醒").font(.headline).frame(maxWidth:.infinity,alignment:.leading)
-                        ForEach(alarms) {alarm in alarmRow(alarm); Divider()}
-                    }
-                    if pending.isEmpty && alarms.isEmpty {
-                        Text(completed.isEmpty ? "暂无待办" : "没有未完成的待办")
-                            .foregroundStyle(.secondary).frame(maxWidth:.infinity).padding(.vertical,26)
-                    }
-                    ForEach(pending) {task in
-                        row(task)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(tasks) { task in
+                        if task.isAlarm { alarmRow(task) } else { row(task) }
                         Divider()
                     }
-                    if !completed.isEmpty {
-                        DisclosureGroup("已完成（\(completed.count)）",isExpanded:$completedExpanded) {
-                            ForEach(completed,content:row)
-                        }.padding(.vertical,12)
+                }.padding(.horizontal, 20).padding(.vertical, 6)
+            }.id(selection)
+        }
+    }
+
+    private var notificationSettings: some View {
+        Form {
+            Section("提醒动作") {
+                LabeledContent("默认提醒动作") {
+                    ActionPicker(selection: $library.reminderAction, label: "默认提醒动作", emptyTitle: "不做动作")
+                        .frame(width: 170)
+                }
+                Text("整点提醒和未单独指定动作的待办、定时提醒会使用这个动作。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("整点提醒") {
+                Toggle("每小时整点提醒",isOn:$library.hourly)
+                if library.hourly {
+                    TextField("整点提醒文案",text:$library.hourlyText)
+                }
+            }
+            Section("系统通知") {
+                LabeledContent("macOS 通知") {
+                    Button("允许退出后通知…",action:notify)
+                }
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var wellnessSettings: some View {
+        Form {
+            Section("日历") {
+                Toggle("日程开始前提醒", isOn:$library.calendarAlerts)
+                if library.calendarAlerts {
+                    Picker("提前", selection:$library.calendarLead) {
+                        ForEach(Library.calendarLeadChoices, id:\.self) { Text("\($0) 分钟").tag($0) }
                     }
                 }
-            }.frame(maxHeight:.infinity)
-            Divider()
-            HStack(spacing:8) {
-                Text("默认提醒动作")
-                ActionPicker(selection:$library.reminderAction,label:"默认提醒动作",emptyTitle:"不做动作").frame(width:170)
-                    .help("待办或提醒没有单独设置动作时使用，整点提醒也用它")
-                Spacer()
-                Button {reminderEdit=ReminderRequest(task:nil)} label: {Label("添加提醒…",systemImage:"plus")}
-                    .buttonStyle(.borderedProminent)
             }
-        }.padding(20).sheet(item:$edit){task in TaskEditor(library:library,original:task,task:task)}
-            .sheet(item:$reminderEdit){request in ReminderEditor(library:library,target:request.task)}
+            Section("健康") {
+                Toggle("久坐提醒", isOn:$library.sedentary)
+                if library.sedentary {
+                    Picker("连续使用", selection:$library.sedentaryMinutes) {
+                        ForEach(Library.sedentaryChoices, id:\.self) { Text("\($0) 分钟").tag($0) }
+                    }
+                }
+                Toggle("深夜打哈欠与催睡提醒（23:00–04:00）", isOn: $library.lateNightReminder)
+            }
+        }.formStyle(.grouped)
     }
 
     private func addTask() {

@@ -1848,7 +1848,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     @objc private func launchTool(_ sender:NSMenuItem) {
         guard let id = sender.representedObject as? String, let tool = OtohaTool(rawValue:id) else { return }
-        if library.tools[tool].installed == nil { openSettings(4) }
+        if library.tools[tool].installed == nil {
+            openSettings(4)
+            studio?.selectedTool = tool
+        }
         else { library.tools.open(tool) }
     }
     @objc private func toolSettings() { openSettings(4) }
@@ -1888,13 +1891,16 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     @objc private func toggleCodex() {
         let codex = library.codex
         codex.setEnabled(!codex.enabled)
-        if codex.issue != nil { openSettings(2) }
+        if codex.issue != nil { codexSettings() }
     }
     @objc private func alignCodex() {
-        if library.codex.overlayStatus == .permission { openSettings(2) }
+        if library.codex.overlayStatus == .permission { codexSettings() }
         library.codex.realign = true
     }
-    @objc private func codexSettings() { openSettings(2) }
+    @objc private func codexSettings() {
+        openSettings(2)
+        studio?.generalPage = .codex
+    }
     @objc private func newCodexThread() { NSWorkspace.shared.open(URL(string:"codex://threads/new")!) }
     @objc private func clearCodex() { library.codex.perform(.clear) }
     @objc private func pauseCodex() { library.codex.perform(library.codex.paused ? .resume : .pause) }
