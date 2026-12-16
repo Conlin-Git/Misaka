@@ -117,6 +117,11 @@ struct ToolPackages {
     struct Metadata {
         let version: String
         let revision: Int
+        let nativeStatusItem: Bool
+
+        func needsAdapterUpdate(for tool: OtohaTool) -> Bool {
+            revision < 2 || (tool == .bar && !nativeStatusItem)
+        }
     }
 
     func version(_ tool: OtohaTool, at url: URL? = nil) -> String? {
@@ -131,7 +136,8 @@ struct ToolPackages {
               let revision = info["OtohaHostProtocol"] as? Int, (1...2).contains(revision),
               let value = info["CFBundleShortVersionString"] as? String, ToolRelease.valid(value)
         else { return nil }
-        return Metadata(version:value,revision:revision)
+        return Metadata(version:value,revision:revision,
+                        nativeStatusItem:info["OtohaNativeStatusItem"] as? Bool == true)
     }
 
     private func run(_ path: String, _ args: [String]) throws {
@@ -148,7 +154,7 @@ struct ToolPackages {
         guard try url.resourceValues(forKeys:[.isDirectoryKey,.isSymbolicLinkKey]).isDirectory == true,
               try url.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink == false,
               version(tool,at:url) == expected else {
-            throw PetError("版本不符或暂不支持单图标模式，已停止安装和启动。")
+            throw PetError("版本不符或暂不支持音羽集成，已停止安装和启动。")
         }
         try run("/usr/bin/codesign",["--verify","--deep","--strict",
             "-R=identifier \"\(tool.identifier)\" and certificate leaf = H\"\(tool.fingerprint)\"",url.path])
@@ -178,8 +184,8 @@ struct ToolPackages {
             try run("/usr/bin/ditto",["-x","-k",archive.path,work.path])
         }
         try verify(tool,at:staged,expected:release.version)
-        guard metadata(tool,at:staged)?.revision == 2 else {
-            throw PetError("安装包不支持直接打开设置，已保留原有工具。")
+        guard metadata(tool,at:staged)?.needsAdapterUpdate(for:tool) == false else {
+            throw PetError("安装包缺少当前工具所需的音羽适配，已保留原有工具。")
         }
         try Task.checkCancellation()
         let destination = app(tool)
@@ -188,7 +194,7 @@ struct ToolPackages {
             // Same upstream version may receive a newer, signed built-in adapter.
             guard let old = metadata(tool),
                   ToolRelease.newer(release.version,than:old.version) ||
-                  (release.archive.isFileURL && release.version == old.version && old.revision < 2) else {
+                  (release.archive.isFileURL && release.version == old.version && old.needsAdapterUpdate(for:tool)) else {
                 throw PetError("原有目录冲突或版本没有提高，已保留原文件。")
             }
             try verify(tool,at:destination,expected:old.version)

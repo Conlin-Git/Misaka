@@ -28,6 +28,9 @@ for tool in "$@"; do
         "${build_command[@]}"
         codesign --verify --strict --deep "-R=identifier \"$bundle_id\" and certificate leaf = H\"$identity\"" "$app"
         [[ "$(plutil -extract OtohaHostProtocol raw "$app/Contents/Info.plist")" == 2 ]]
+        if [[ "$tool" == BarFold ]]; then
+            [[ "$(plutil -extract OtohaNativeStatusItem raw "$app/Contents/Info.plist")" == true ]]
+        fi
         version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
         ditto -c -k --keepParent "$app" "$stage/archives/$tool-$version.zip"
     )

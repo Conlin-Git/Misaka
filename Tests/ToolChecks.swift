@@ -22,7 +22,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
         try check(!center[tool].enabled && center[tool].installed == nil,"不连接已安装的独立版")
         guard let seed = packages.builtIn(tool) else { throw PetError("缺少 \(tool.id) 内置包") }
         let url = packages.app(tool)
-        // Optional previous-release fixtures let us exercise an in-place protocol-only upgrade.
+        // Exercise both legacy settings and the 2.0.39 BarFold copy with hidden boundaries.
         let legacy = output.appendingPathComponent("Legacy/ToolArchives/").appendingPathComponent(seed.archive.lastPathComponent)
         if fm.fileExists(atPath:legacy.path) {
             try fm.createDirectory(at:packages.root,withIntermediateDirectories:true)
@@ -31,10 +31,16 @@ func checkTools(_ output: URL, online: Bool) async throws {
             unzip.arguments = ["-x","-k",legacy.path,packages.root.path]
             try unzip.run()
             unzip.waitUntilExit()
-            try check(unzip.terminationStatus == 0 && packages.metadata(tool)?.revision == 1,"读入旧版适配包")
+            try check(unzip.terminationStatus == 0 && packages.metadata(tool)?.needsAdapterUpdate(for:tool) == true,
+                      "识别旧版适配包")
+            let previous = packages.metadata(tool)?.revision
+            if tool == .bar && previous == 2 {
+                try check(packages.metadata(tool)?.nativeStatusItem == false,"识别隐藏图标的 BarFold")
+            }
             try await packages.install(seed)
             try check(packages.metadata(tool)?.revision == 2,"保留原版本号升级适配包")
-            print(tool.id,"内置设置升级通过")
+            try check(packages.metadata(tool)?.needsAdapterUpdate(for:tool) == false,"升级后不再重复替换")
+            print(tool.id,"从旧适配包升级通过",previous ?? 0)
             try fm.removeItem(at:url)
         }
         let fresh = ToolCenter(directory:scratch,defaults:defaults)
@@ -46,6 +52,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
         try check(fresh[tool].installed == seed.version && !fresh[tool].running,"首次启用仅安装，不自动申请权限")
         fresh.setEnabled(tool,false)
         try check(packages.metadata(tool)?.revision == 2,"已安装可直达设置的内置副本")
+        try check(packages.metadata(tool)?.nativeStatusItem == (tool == .bar),"仅 BarFold 保留原生菜单栏图标")
         let plist = try Data(contentsOf:url.appendingPathComponent("Contents/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from:plist,format:nil) as! [String:Any]
         let keys = tool == .snip ? ["NSScreenCaptureUsageDescription","NSMicrophoneUsageDescription","NSAudioCaptureUsageDescription"] :

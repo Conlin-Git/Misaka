@@ -138,7 +138,7 @@ final class ToolCenter: ObservableObject {
     }
 
     func needsSettingsRestart(_ tool: OtohaTool) -> Bool {
-        packages.metadata(tool)?.revision == 1 && packages.isRunning(tool)
+        packages.metadata(tool)?.needsAdapterUpdate(for:tool) == true && packages.isRunning(tool)
     }
 
     func open(_ tool: OtohaTool, destination: Destination = .actions, restart: Bool = false) {
@@ -147,7 +147,7 @@ final class ToolCenter: ObservableObject {
         perform(tool,destination == .settings ? "正在打开设置…" : "正在打开…") {
             let app = packages.app(tool)
             var version = installed
-            if packages.metadata(tool)?.revision == 1 {
+            if packages.metadata(tool)?.needsAdapterUpdate(for:tool) == true {
                 if destination == .settings, let old = packages.running(tool) {
                     guard restart, old.terminate() else { throw PetError("请先退出旧版工具，再打开设置。") }
                     for _ in 0..<100 {
@@ -161,7 +161,7 @@ final class ToolCenter: ObservableObject {
                     version = seed.version
                     self.states[tool]?.installed = version
                 }
-                if destination == .settings && packages.metadata(tool)?.revision != 2 {
+                if destination == .settings && packages.metadata(tool)?.needsAdapterUpdate(for:tool) != false {
                     throw PetError("此工具需要更新后才能直接打开设置。")
                 }
             }
@@ -223,7 +223,9 @@ struct ToolSettings: View {
         }.padding(20)
         .alert(item:$restart) { tool in
             Alert(title:Text("重新打开 \(tool.id)？"),
-                  message:Text("首次使用新设置窗口需要更新音羽内置的副本。请先保存文稿、结束录制。独立应用不受影响。"),
+                  message:Text(tool == .bar
+                      ? "更新音羽内置的 BarFold 后，将恢复原有的菜单栏图标和折叠边界。现有分组和设置会保留。"
+                      : "首次使用新设置窗口需要更新音羽内置的副本。请先保存文稿、结束录制。独立应用不受影响。"),
                   primaryButton:.default(Text("重新打开设置")) { center.open(tool,destination:.settings,restart:true) },
                   secondaryButton:.cancel(Text("取消")))
         }
@@ -232,7 +234,7 @@ struct ToolSettings: View {
     private func hint(_ tool: OtohaTool) -> String {
         switch tool {
         case .snip: return "截图和录屏需允许屏幕录制，麦克风按需授权。"
-        case .bar: return "图标管理需允许辅助功能，屏幕录制仅用于图标快照。"
+        case .bar: return "保留 BarFold 菜单栏图标。图标管理需要辅助功能，快照需屏幕录制权限。"
         case .mark: return "可在设置中调整外观和新文稿缩放。"
         }
     }
