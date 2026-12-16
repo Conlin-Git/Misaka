@@ -565,7 +565,11 @@ struct SettingsView:View {
                     Label(library.musicStatusText, systemImage:"music.note")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("支持网易云音乐、Apple Music、Spotify、QQ 音乐及浏览器网页播放；节奏分析仅在本机实时完成，不录音、不保存。")
+                if library.musicSourceMode == .auto {
+                    Text("网页音乐需开启「跟随音乐节奏卡点与选舞」并允许音频访问。检测到持续节拍后才会伴舞。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Text("节奏分析仅在本机实时完成，不录音、不保存。")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }

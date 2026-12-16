@@ -107,6 +107,7 @@ struct MusicBeatTracker {
     private var lastBeatTime: Double = -10
     private var lastDropTime: Double = -10
     private var lastActiveTime: Double = -10
+    private var rhythmStartBeat = 0
     private var phaseAnchorTime: Double = 0
     private var hasPhaseAnchor = false
     private var intervals: [Double] = []
@@ -132,6 +133,7 @@ struct MusicBeatTracker {
         lastBeatTime = -10
         lastDropTime = -10
         lastActiveTime = -10
+        rhythmStartBeat = 0
         phaseAnchorTime = 0
         hasPhaseAnchor = false
         intervals.removeAll(keepingCapacity: true)
@@ -203,6 +205,7 @@ struct MusicBeatTracker {
     /// Feeds one multi-band RMS energy window.
     mutating func feedBands(bass: Double, mid: Double, high: Double, full: Double, at now: Double) {
         if full > 0.0025 {
+            if now - lastActiveTime > 0.85 { rhythmStartBeat = beatCount }
             lastActiveTime = now
         }
         // Exponential moving averages for adaptive onset threshold and band normalization.
@@ -269,6 +272,7 @@ struct MusicBeatTracker {
         let threshold = max(0.008, avgBassEnergy * 1.42)
         if bass > threshold && sinceBeat >= minInterval {
             let interval = now - lastBeatTime
+            if interval > 1.6 { rhythmStartBeat = beatCount }
             lastBeatTime = now
             beatPulse = 1.0
             beatCount &+= 1
@@ -289,6 +293,15 @@ struct MusicBeatTracker {
                 hasPhaseAnchor = true
             }
         }
+    }
+
+    func hasSustainedRhythm(at now: Double) -> Bool {
+        let window = 6
+        guard now - lastActiveTime < 0.5, now - lastBeatTime < 1.2,
+              beatCount - rhythmStartBeat > window, intervals.count >= window else { return false }
+        let recent = intervals.suffix(window)
+        let median = recent.sorted()[window / 2]
+        return recent.count(where: { abs($0 - median) <= median * 0.2 }) >= window - 1
     }
 
     /// Reads the current beat pulse decayed to `now`.
@@ -391,6 +404,10 @@ final class NetEaseMusicWatcher {
         return lower == Self.bundleID || lower.hasPrefix(Self.bundleID + ".")
     }
 
+    static func requiresRhythm(bundleID: String, mode: MusicSourceMode) -> Bool {
+        mode == .auto && browserPlayers.contains { matchesBundleID(bundleID, prefix: $0.bundleID) }
+    }
+
     static func matchesBundleID(_ candidate: String, prefix: String) -> Bool {
         let lower = candidate.lowercased()
         let p = prefix.lowercased()
@@ -467,22 +484,12 @@ final class NetEaseMusicWatcher {
     /// Runs off the main thread (called by the periodic surroundings probe).
     func poll(enabled: Bool, beatSync: Bool, sourceMode: MusicSourceMode = .auto) {
         guard enabled else {
-            stopTap()
-            cachedTrackTitle = ""
-            cachedSourceName = ""
-            stateLock.withLock { $0 = MusicState() }
+            stop()
             return
         }
         setBeatSync(beatSync)
-        let now = ProcessInfo.processInfo.systemUptime
         let detected = detectMusicAudio(sourceMode: sourceMode)
-        if detected.playing {
-            lastPlayingSeen = now
-            if !detected.sourceName.isEmpty { cachedSourceName = detected.sourceName }
-        }
-        let isPlaying = detected.playing || (now - lastPlayingSeen < Self.pauseGraceSeconds)
-
-        if isPlaying, beatSync, let procID = detected.processObject {
+        if detected.playing, beatSync, let procID = detected.processObject {
             if #available(macOS 14.2, *) {
                 ensureTap(for: procID)
             }
@@ -490,17 +497,25 @@ final class NetEaseMusicWatcher {
             stopTap()
         }
 
-        if isPlaying {
-            if now - lastTrackPoll >= Self.trackPollInterval {
+        let now = ProcessInfo.processInfo.systemUptime
+        let needsRhythm = Self.requiresRhythm(bundleID: detected.bundleID, mode: sourceMode)
+        let confirmed = detected.playing && (!needsRhythm ||
+            (ioProcID != nil && trackerLock.withLock { $0.hasSustainedRhythm(at: now) }))
+        if confirmed {
+            lastPlayingSeen = now
+            if cachedSourceName != detected.sourceName || now - lastTrackPoll >= Self.trackPollInterval {
+                cachedSourceName = detected.sourceName
                 lastTrackPoll = now
                 cachedTrackTitle = fetchTrackTitle(bundleID: detected.bundleID, pid: detected.pid)
             }
-        } else {
+        }
+        let isPlaying = confirmed || now - lastPlayingSeen < Self.pauseGraceSeconds
+        if !isPlaying {
             cachedTrackTitle = ""
             cachedSourceName = ""
         }
 
-        let rhythmActive = (ioProcID != nil)
+        let rhythmActive = confirmed && ioProcID != nil
         let srcName = cachedSourceName
         let track = cachedTrackTitle
         stateLock.withLock { s in
@@ -517,6 +532,7 @@ final class NetEaseMusicWatcher {
 
     func stop() {
         stopTap()
+        lastPlayingSeen = -10
         cachedTrackTitle = ""
         cachedSourceName = ""
         stateLock.withLock { $0 = MusicState() }

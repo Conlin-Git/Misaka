@@ -269,6 +269,11 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
     try check(NetEaseMusicWatcher.matchAudioSource(bundleID:"com.spotify.client", processName:"Spotify", mode:.auto)?.name == "Spotify","自动模式支持 Spotify")
     try check(NetEaseMusicWatcher.matchAudioSource(bundleID:"com.tencent.QQMusicMac", processName:"QQMusic", mode:.qqMusic)?.name == "QQ音乐","QQ 音乐模式匹配")
     try check(NetEaseMusicWatcher.matchAudioSource(bundleID:"com.google.Chrome", processName:"Google Chrome", mode:.auto)?.name == "Chrome","自动模式支持浏览器音频")
+    for browser in ["com.google.Chrome.helper", "com.apple.Safari", "org.mozilla.firefox", "com.microsoft.edgemac", "company.thebrowser.browser"] {
+        try check(NetEaseMusicWatcher.requiresRhythm(bundleID:browser, mode:.auto),"浏览器自动伴舞需确认节拍：" + browser)
+        try check(!NetEaseMusicWatcher.requiresRhythm(bundleID:browser, mode:.anyAudio),"任意出声应用不筛选浏览器节拍")
+    }
+    try check(!NetEaseMusicWatcher.requiresRhythm(bundleID:"com.netease.163music.helper", mode:.auto),"专用播放器直接跟随")
     try check(SceneLighting.resolve(mode:.morning) != SceneLighting.resolve(mode:.nightLamp),"清晨暖光与深夜台灯光参数区分明显")
     var stats = CompanionStats()
     _ = stats.recordToday()
@@ -290,18 +295,41 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
 }
 
 private func checkMusicBeatTracker() throws {
+    var browser = MusicBeatTracker()
+    for step in 0..<300 {
+        let level = (100..<115).contains(step) ? 0.2 : 0.0
+        let time = Double(step) * 0.02
+        browser.feedEnergy(bass:level, full:level, at:time)
+        try check(!browser.hasSustainedRhythm(at:time),"静音和短提示音不触发伴舞")
+    }
+    browser.reset()
+    for step in 0..<300 {
+        let hit = [20, 37, 83, 108, 146, 198, 215, 257, 288].contains(step)
+        let time = Double(step) * 0.02
+        browser.feedEnergy(bass:hit ? 0.25 : 0.02, full:hit ? 0.3 : 0.05, at:time)
+        try check(!browser.hasSustainedRhythm(at:time),"不规则脉冲不能仅凭 BPM 触发伴舞")
+    }
+    try check(browser.bpm > 0,"不规则脉冲样本已产生 BPM 估计")
+
     // Feed synthetic 120 BPM impulses (every 0.50 s) at 50 Hz energy windows.
     var tracker = MusicBeatTracker()
     for step in 0..<400 {
         let t = Double(step) * 0.02
         let isBeat = (step % 25 == 0)
         tracker.feedEnergy(bass: isBeat ? 0.25 : 0.02, full: isBeat ? 0.30 : 0.05, at: t)
+        if t < 1.8 { try check(!tracker.hasSustainedRhythm(at:t),"短暂节拍先等待确认") }
     }
     try check(abs(tracker.bpm - 120.0) < 6.0,"120 BPM 合成节拍识别准确（实测 \(tracker.bpm)）")
     try check(tracker.tempoScale > 1.0 && tracker.tempoScale <= MusicBeatTracker.maxScale,"120 BPM 对应舞速略快于基准")
+    try check(tracker.hasSustainedRhythm(at:8),"网页持续播放 120 BPM 可伴舞")
+    tracker.feedEnergy(bass:0, full:0, at:9)
+    try check(!tracker.hasSustainedRhythm(at:9),"静音后不沿用旧节拍")
+    tracker.feedEnergy(bass:0.25, full:0.3, at:9.1)
+    try check(!tracker.hasSustainedRhythm(at:9.1),"短暂停顿后单次提示音不能重启伴舞")
 
     // Feed synthetic 90 BPM impulses (every 0.667 s).
     tracker.reset()
+    try check(!tracker.hasSustainedRhythm(at:9.1),"切换音频源清空节拍")
     var t = 0.0
     var nextBeat = 0.0
     for _ in 0..<450 {
@@ -312,6 +340,7 @@ private func checkMusicBeatTracker() throws {
     }
     try check(abs(tracker.bpm - 90.0) < 6.0,"90 BPM 合成节拍识别准确（实测 \(tracker.bpm)）")
     try check(tracker.tempoScale < 0.92 && tracker.tempoScale >= MusicBeatTracker.minScale,"90 BPM 对应舞速放慢")
+    try check(tracker.hasSustainedRhythm(at:t),"网页持续播放 90 BPM 可伴舞")
 }
 
 func checkCodexCompanion(_ character: Character, scratch: URL) throws {
