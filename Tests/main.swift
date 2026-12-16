@@ -14,6 +14,23 @@ func capture(_ view:PetView,_ file:URL)throws {
 }
 do {
     let args=CommandLine.arguments
+    if args.count == 3 && ["--tools","--tools-live"].contains(args[1]) {
+        _ = NSApplication.shared
+        Task { @MainActor in
+            do {
+                try await checkTools(URL(fileURLWithPath:args[2]),online:args[1] == "--tools-live")
+                print("PASS")
+                exit(0)
+            } catch { print(error.localizedDescription); exit(1) }
+        }
+        RunLoop.main.run()
+    }
+    if args.count == 3 && args[1] == "--life" {
+        _ = NSApplication.shared
+        try MainActor.assumeIsolated { try checkLife(URL(fileURLWithPath:args[2])) }
+        print("PASS")
+        exit(0)
+    }
     if args.count == 2 && args[1] == "--codex" {
         _=NSApplication.shared
         try checkCodexCompanion(Character(resources:Bundle.main.resourceURL!),scratch:FileManager.default.temporaryDirectory)
@@ -26,6 +43,7 @@ do {
     try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
     _=NSApplication.shared
     let c=try Character(resources:Bundle.main.resourceURL!)
+    try checkLifeRules()
     try checkCodexCompanion(c,scratch:out)
     let view=PetView(character:c)
     let pelvis=c.bones.first{$0.name=="mixamorig:Hips"}!

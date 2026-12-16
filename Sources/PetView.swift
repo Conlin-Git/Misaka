@@ -9,6 +9,12 @@ import os
 /// it picks from `preferredFramesPerSecond`, which does not match the clock.
 final class PetView: NSView {
     let player: Player
+    let lifeScene = LifeScene()
+    private let weatherEffects = WeatherEffects()
+    private(set) var nightwear = false
+    var connectedHeadphones = false {
+        didSet { if oldValue != connectedHeadphones { syncTemporaryHeadphones() } }
+    }
     private(set) var imported:ImportedModel?
     private var blink = Blink()
     private var flickEffect: FlickEffect?
@@ -48,6 +54,7 @@ final class PetView: NSView {
     var animated:Bool {imported?.canAnimate ?? true}
     func show(_ model:ImportedModel?, profile:Profile) {
         let now=ProcessInfo.processInfo.systemUptime
+        lifeScene.reset()
         let sameBuiltin = (model == nil && imported == nil)
         if !sameBuiltin { drawer.expectNewContent() }
         flickEffect?.hide()
@@ -103,7 +110,7 @@ final class PetView: NSView {
         tempHeadphonesNode = nil
         let hpID = BuiltinAccessory.musicHeadphones.rawValue
         let conflicts = wornAccessoryIDs.contains { $0 == hpID || BuiltinAccessory.conflicts(hpID, $0) }
-        guard temporaryHeadphones, !conflicts,
+        guard temporaryHeadphones || connectedHeadphones, !conflicts,
               let joint = bone("Head") else {
             needsDisplay = true
             return
@@ -239,7 +246,8 @@ final class PetView: NSView {
         if let first=self.bodyParts.first,let parent=first.node.parent {
             for garment in prep.dressed where !garment.fit.parts.isEmpty {
                 let node=garment.fit.makeNode(bones:first.skin.bones,inverses:first.skin.boneInverseBindTransforms ?? [],compact:prep.jeans) {part in
-                    garment.materials[ObjectIdentifier(part.material)] ?? part.material
+                    let material = garment.materials[ObjectIdentifier(part.material)] ?? part.material
+                    return self.nightwear ? Nightwear.fabric(material) : material
                 }
                 if garment.item == BuiltinClothing.jeans {
                     self.seatedDenim = BuiltinClothing.seatCorrection(for:node,coveredWaist:prep.uniformTop)
@@ -265,7 +273,8 @@ final class PetView: NSView {
 
     var onDressed:(()->Void)?
     /// Puts on the outfit: accessories at once; cached garment combinations apply synchronously with zero delay.
-    func dress(_ outfit:Outfit?,items:[WardrobeItem]) {
+    func dress(_ outfit:Outfit?,items:[WardrobeItem], pajamas:Bool = false) {
+        nightwear = pajamas
         let worn=(outfit ?? Outfit()).resolve(items)
         accessoryNodes.forEach {$0.removeFromParentNode()};accessoryNodes=[]
         tempHeadphonesNode?.removeFromParentNode();tempHeadphonesNode=nil
@@ -308,7 +317,7 @@ final class PetView: NSView {
         let target=imported.map {"\(ObjectIdentifier($0))"} ?? "builtin"
         let layerKey=groups.keys.sorted().map {$0+":"+groups[$0]!.map(\.textureKey).joined(separator:",")}.joined(separator:";")
         let garmentKey=worn.garments.map {$0.fitKey+"/"+$0.lookKey}.joined(separator:";")
-        let key=target+"#"+layerKey+"#"+garmentKey
+        let key=target+"#"+layerKey+"#"+garmentKey+(pajamas ? "#night" : "")
         needsDisplay=true
         guard key != outfitKey else {return}
         outfitKey=key;dressedKey=nil;outfitJob+=1
@@ -404,6 +413,7 @@ final class PetView: NSView {
             shownHeading = abs(gap) < 0.002 ? heading : shownHeading+gap*(1-exp(-9*step))
             player.character.root.simdOrientation = simd_quatf(angle:shownHeading,axis:SIMD3(0,1,0))
         }
+        lifeScene.restore()
         if !poseFrozen {
             player.tick(time)
         }
@@ -411,7 +421,12 @@ final class PetView: NSView {
         updateFootShadow()
         hitCache = nil
         if !preview && !poseMode {followMouse(time:time)}
+        let hideWeather = imported != nil || quietInCall || poseMode || preview || poseFrozen
+        weatherEffects.update(sky:hideWeather ? nil : lifeScene.sky,wind:hideWeather ? .calm : lifeScene.wind,
+                              camera:cameraNode,time:time)
         if imported == nil {
+            let glasses = wornAccessoryIDs.contains { BuiltinAccessory(rawValue:$0)?.zone == .eyes }
+            lifeScene.update(player,time:time,eyesOccupied:glasses,blocked:hideWeather)
             var mood = overrideMood ?? conversationMood ?? (hovering && player.action == nil ? .smile : FaceMood(action:player.action))
             if overrideMood == nil, player.action == .coinFlick, let clipTime = player.clipTime,
                let release = player.character.clips[.coinFlick]?.releaseFrame,
@@ -419,7 +434,7 @@ final class PetView: NSView {
                 mood = .angry
             }
             player.character.face?.animate(mood,action:player.action,clipTime:player.clipTime,at:time,
-                                           blink:poseFrozen ? 0 : blink.amount(at:time),opening:mouthOpening,
+                                           blink:poseFrozen ? 0 : max(lifeScene.eyelids,blink.amount(at:time)),opening:max(mouthOpening,lifeScene.biteOpening),
                                            speaking:conversationMood != nil,
                                            music:player.isDancing ? player.musicState : nil,
                                            snap:poseFrozen)
@@ -453,7 +468,7 @@ final class PetView: NSView {
             } else {
                 lastSpringBeatCount = -1
             }
-            springs?.update(time, beatImpulse: beatImpulse)
+            springs?.update(time, beatImpulse: beatImpulse, wind: hideWeather ? .zero : lifeScene.air)
         }
         needsDisplay=true
     }

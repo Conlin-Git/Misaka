@@ -1,0 +1,152 @@
+diff --git a/Info.plist b/Info.plist
+index 49e2d12..b37a0e1 100644
+--- a/Info.plist
++++ b/Info.plist
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++	<key>OtohaHostProtocol</key>
++	<integer>1</integer>
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>zh_CN</string>
+ 	<key>CFBundleDisplayName</key>
+diff --git a/Sources/Coordinator.swift b/Sources/Coordinator.swift
+index 005d300..71ff036 100644
+--- a/Sources/Coordinator.swift
++++ b/Sources/Coordinator.swift
+@@ -55,6 +55,9 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+     "BarFold/layout.json")
+   let discovery = Discovery()
+   var window: NSWindow?, panel: StripPanel?
++  // The hosted menu is opened by Otoha. Keep three nonempty frames for layout discovery.
++  let hosted = CommandLine.arguments.contains("--otoha-host")
++    || Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == "Tools.noindex"
+   var a: NSStatusItem!, b: NSStatusItem!, entry: NSStatusItem!
+   var scanJob: Task<Void, Never>?, snapshotJob: Task<Void, Never>?, actionJob: Task<Void, Never>?,
+     rescanJob: Task<Void, Never>?
+@@ -138,7 +141,7 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+     }
+     defaults.set(timeout, forKey: "delay")
+     updates.prepare = { [weak self] in self?.expand() }
+-    updates.start()
++    if !hosted { updates.start() }
+     if FileManager.default.fileExists(atPath: storage.path)
+       || FileManager.default.fileExists(atPath: storage.appendingPathExtension("bak").path)
+     {
+@@ -211,21 +214,27 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+       DispatchQueue.main.async { [weak self] in
+         self?.show(0)
+       }
+-    } else if supported && state != .paused {
+-      rescanSoon(close: true)
++    } else {
++      if supported && state != .paused { rescanSoon(close: true) }
++      if hosted && !args.contains("--otoha-background") { DispatchQueue.main.async { self.openMenu() } }
+     }
+   }
+   private func make(_ id: String, _ name: String, _ symbol: String, _ action: Selector)
+     -> NSStatusItem
+   {
+     let item = NSStatusBar.system.statusItem(
+-      withLength: id.hasSuffix("Entry") ? NSStatusItem.squareLength : 16)
++      withLength: hosted ? 1 : (id.hasSuffix("Entry") ? NSStatusItem.squareLength : 16))
+     item.autosaveName = NSStatusItem.AutosaveName(id)
+     item.isVisible = true
+-    item.button?.image =
+-      NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+-      ?? NSImage(systemSymbolName: "minus", accessibilityDescription: name)
+-    item.button?.toolTip = name
++    if hosted {
++      item.button?.imagePosition = .noImage
++      item.button?.isEnabled = false
++    } else {
++      item.button?.image =
++        NSImage(systemSymbolName: symbol, accessibilityDescription: name)
++        ?? NSImage(systemSymbolName: "minus", accessibilityDescription: name)
++      item.button?.toolTip = name
++    }
+     item.button?.setAccessibilityIdentifier(id)
+     item.button?.target = self
+     item.button?.action = action
+@@ -237,6 +246,7 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+     return aggregationPending && symbolName == "transparent" ? "macwindow" : symbolName
+   }
+   func updateSymbol() {
++    guard !hosted else { return }
+     let choice = defaults.string(forKey: "symbol") ?? "macwindow"
+     if symbolName != choice { symbolName = choice }
+     let symbol = entrySymbol
+@@ -271,6 +281,7 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+   }
+   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool
+   {
++    if hosted { openMenu(); return false }
+     if let window, window.isVisible || window.isMiniaturized {
+       if window.isMiniaturized { window.deminiaturize(nil) }
+       window.makeKeyAndOrderFront(nil)
+@@ -412,6 +423,7 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+     for (index, name) in ["A · 始终隐藏区右边界", "B · 收纳区右边界", "BarFold"].enumerated() {
+       let status = ordered[index]
+       status.button?.setAccessibilityIdentifier(["BarFold.A", "BarFold.B", "BarFold.Entry"][index])
++      if hosted { status.length = 1; continue }
+       status.length = index == 2 ? NSStatusItem.squareLength : 16
+       status.button?.toolTip = name
+       status.button?.action = index == 0 ? #selector(layoutMenu) : #selector(toggle)
+@@ -469,6 +481,7 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+     if item.button?.imagePosition != .noImage { item.button?.imagePosition = .noImage }
+   }
+   func narrow(_ item: NSStatusItem) {
++    if hosted { item.length = 1; return }
+     if item.length != 16 { item.length = 16 }
+     if item.button?.imagePosition != .imageOnly { item.button?.imagePosition = .imageOnly }
+   }
+@@ -1025,8 +1038,9 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+       let row = (target ?? menu).addItem(withTitle: title, action: action, keyEquivalent: key)
+       row.target = self
+     }
+-    entry.button?.highlight(true)
+-    defer { entry.button?.highlight(false) }
++    if !hosted { entry.button?.highlight(true) }
++    defer { if !hosted { entry.button?.highlight(false) } }
++    if hosted && supported { add("展开或收起图标", #selector(hostedReveal)) }
+     add("偏好设置", #selector(settings), ",")
+     if supported {
+       let more = menu.addItem(withTitle: "菜单栏管理", action: nil, keyEquivalent: "")
+@@ -1046,7 +1060,7 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+     }
+     menu.addItem(.separator())
+     add("问题反馈", #selector(feedback))
+-    add(updates.available.map { "有新版本 " + $0 + "…" } ?? "检查更新…", #selector(updateMenu))
++    if !hosted { add(updates.available.map { "有新版本 " + $0 + "…" } ?? "检查更新…", #selector(updateMenu)) }
+     menu.addItem(.separator())
+     add("退出 BarFold", #selector(quit), "q")
+     if fromStrip, let view = panel?.contentView {
+@@ -1055,10 +1069,15 @@ final class Coordinator: NSObject, ObservableObject, NSApplicationDelegate, NSWi
+         at: NSPoint(
+           x: view.bounds.maxX - 36,
+           y: view.isFlipped ? view.bounds.maxY : 0), in: view)
++    } else if hosted {
++      menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+     } else if let button = entry.button {
+       menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 3), in: button)
+     }
+   }
++  @objc private func hostedReveal() {
++    DispatchQueue.main.async { self.useShortcut("global") }
++  }
+   @objc func refreshIcons() {
+     guard supported, state != .paused, !moving else { return }
+     if aggregationPending { show(2); return }
+diff --git a/Sources/Preferences.swift b/Sources/Preferences.swift
+index 326f0f6..ef1c3ec 100644
+--- a/Sources/Preferences.swift
++++ b/Sources/Preferences.swift
+@@ -439,6 +439,7 @@ private struct GeneralSettings: View {
+       ZStack(alignment: .topLeading) {
+         panel(210)
+         Toggle("开机自启动", isOn: Binding(get: { model.login }, set: model.setLogin))
++          .disabled(model.hosted)
+           .toggleStyle(.checkbox).offset(x: 186, y: 30)
+         caption("模式选择", y: 78)
+         SettingsRadios(titles: ["聚合模式", "普通模式"], spacing: 31, selection: normal ? 1 : 0) { index in

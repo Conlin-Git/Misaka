@@ -320,14 +320,17 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     let suite = "local.shiomi-otoha.codex-tests."+UUID().uuidString
     let prefs = UserDefaults(suiteName:suite)!
     defer { prefs.removePersistentDomain(forName:suite); try? FileManager.default.removeItem(at:folder) }
+    prefs.set("feet",forKey:"codex.overlayDock")
+    prefs.set(false,forKey:"codex.cards")
+    prefs.set(false,forKey:"codex.bubbles")
+    prefs.set(false,forKey:"codex.previews")
     let companion = CodexCompanion(defaults:prefs,config:config)
-    try check(companion.dock == .off,"原生跟随默认关闭")
-    companion.dock = .side
-    try check(!companion.enabled && !companion.automatic && CodexCompanion(defaults:prefs,config:config).dock == .side,
-              "跟随单独持久化，不自动开任务接入")
+    companion.refresh()
+    try check(companion.dock == .off && !companion.enabled && !FileManager.default.fileExists(atPath:folder.path),
+              "旧版单独跟随不会自动开启消息预览或写入 Hooks")
+    try checkLocalFeed(scratch)
     try checkCodexGeometry(scratch)
     try checkCodexDrop(character)
-    try checkCodexSettling(companion)
     let thread = UUID(), turn = UUID()
     func shortcut(_ raw:String) throws {
         guard let url = URL(string:"otoha://codex/"+raw), case let .codex(command) = PetCommand.parse(url)
@@ -336,14 +339,17 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     }
     companion.realign = false
     try shortcut("align")
-    try check(companion.realign && !companion.enabled,"单独跟随时快捷指令可以重新对齐")
-    companion.dock = .off
-    companion.realign = false
-    try shortcut("align")
     try check(!companion.realign && companion.dock == .off,"快捷指令不能开启已关闭的跟随")
     try shortcut("start")
     try check(!companion.enabled && companion.activities.isEmpty,"默认不接收")
     companion.setEnabled(true)
+    let restoredSwitch = CodexCompanion(defaults:prefs,config:config)
+    try check(companion.dock == .feet && restoredSwitch.enabled && restoredSwitch.dock == .feet &&
+              companion.installed == Set(CodexHook.allCases),"单次接入启用浮栏与全部通知，重启后保持")
+    try checkCodexSettling(companion)
+    companion.realign = false
+    try shortcut("align")
+    try check(companion.realign,"接入后快捷指令可重新对齐")
     try shortcut("start?thread=\(thread.uuidString)&title=Build%201")
     try shortcut("review")
     let cards = NSHostingView(rootView:CodexCards(cards:companion.activities,open:{ _ in },dismiss:{ _ in }))
@@ -364,26 +370,30 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
         try character.prepare(event.action)
         try check(companion.activities.first?.event == event && character.duration(event.action)>0,"可用动作 "+event.rawValue)
     }
+    try check(CodexEvent.question.action.rawValue == "Hand_Raising" && CodexEvent.question.needsAttention &&
+              CodexEvent.working.mood == .focused && CodexEvent.done.mood == .delighted &&
+              CodexEvent.failed.mood == .angry && Set(CodexEvent.allCases.map(\.line)).count == CodexEvent.allCases.count,
+              "各状态使用对应气泡、动作与表情")
     let newTurn = UUID()
     companion.receive(.start,thread:thread,turn:newTurn)
     companion.receive(.resumed,thread:thread,turn:newTurn)
     companion.receive(.stop,thread:thread,turn:turn)
     try check(companion.activities.first?.event == .working,"首次工具调用后显示处理中，旧回合不能结束新回合")
     try shortcut("clear")
-    try check(companion.issue == nil && companion.activities.isEmpty && !FileManager.default.fileExists(atPath:folder.path),
-              "只用快捷指令时不创建 Codex 配置")
-    try config.setEnabled(true)
+    try check(companion.issue == nil && companion.activities.isEmpty,"清空后保持接入")
     let initial = try Data(contentsOf:config.file)
-    try config.setEnabled(true)
+    companion.setEnabled(true)
     try check(try Data(contentsOf:config.file) == initial,"重复接入不追加相同命令")
     let existing = #"{"hooks":{"SessionStart":[],"Stop":[{"hooks":[{"type":"command","command":"echo preserved"}]}]},"custom":true}"#
     try Data(existing.utf8).write(to:config.file)
-    companion.configure(true)
+    companion.refresh()
+    try check(companion.issue != nil && companion.installed.isEmpty,"外部删除命令后显示修复提示")
+    companion.setEnabled(true)
     try check(companion.issue == nil && companion.installed == Set(CodexHook.allCases),"接入全部 Codex 事件")
     let parsed = try JSONSerialization.jsonObject(with:Data(contentsOf:config.file)) as! [String:Any]
     let hooks = parsed["hooks"] as! [String:[[String:Any]]]
     var events: [CodexEvent] = []
-    companion.onEvent = { events.append($0) }
+    companion.onEvent = { card,_ in events.append(card.event) }
     for hook in [CodexHook.start,.waiting,.resumed,.stop,.start,.interrupted] {
         let handlers = hooks[hook.rawValue]?.last?["hooks"] as? [[String:Any]]
         let handler = handlers?.first
@@ -406,25 +416,32 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     companion.receive(.resumed,thread:thread,turn:turn)
     companion.receive(.stop,thread:thread,turn:UUID())
     try check(events == [.start,.waiting,.working,.done,.start,.interrupted],"迟到的事件不会覆盖结束状态")
+    var disconnected = false
+    companion.onDisconnect = { disconnected = true }
     companion.setEnabled(false)
+    try check(disconnected && companion.dock == .off && !CodexCompanion(defaults:prefs,config:config).enabled,
+              "关闭时取消跟随、撤回气泡，重启后维持关闭")
     let restored = try JSONSerialization.jsonObject(with:Data(contentsOf:config.file)) as! NSDictionary
     try check(restored.isEqual(try JSONSerialization.jsonObject(with:Data(existing.utf8))) && companion.installed.isEmpty &&
               !companion.enabled && companion.activities.isEmpty,"停用仅删除本应用的条目")
-    companion.setEnabled(true)
     for invalid in ["{",#"{"hooks":{"Stop":42}}"#] {
         try Data(invalid.utf8).write(to:config.file)
-        companion.configure(true)
+        companion.setEnabled(true)
         let untouched = try Data(contentsOf:config.file)
         try check(companion.issue != nil && untouched == Data(invalid.utf8),"异常配置原样保留")
     }
     try initial.write(to:config.file)
     companion.refresh()
-    try check(companion.installed.isEmpty && !companion.automatic,"快捷指令模式不擅自接收文件中已有的命令")
-    companion.configure(true)
+    try check(companion.installed == Set(CodexHook.allCases) && companion.issue == nil,"配置恢复后重新接收")
     try Data("{".utf8).write(to:config.file)
     companion.setEnabled(false)
     try check(!companion.enabled && companion.issue != nil,"配置被外部改坏也能立即关闭接收")
-    print("Codex 通过：快捷指令、5 种自动通知、挂起与恢复、独立会话、配置保护。")
+    let relaunched = CodexCompanion(defaults:prefs,config:config)
+    try check(!relaunched.enabled && relaunched.issue != nil,"未清理的命令在重启后仍有提示")
+    try initial.write(to:config.file)
+    relaunched.setEnabled(false)
+    try check(relaunched.issue == nil && (try config.installed()).isEmpty,"修复后可重试清理")
+    print("Codex 通过：一键接入与断开、快捷指令、5 种自动通知、挂起与恢复、独立会话、配置保护。")
 }
 
 /// Use PetView's actual press/drag/release state without moving a running Codex window.
@@ -463,9 +480,6 @@ private func checkCodexDrop(_ character: Character) throws {
 }
 
 private func checkCodexSettling(_ codex: CodexCompanion) throws {
-    let previous = codex.dock
-    defer { codex.dock = previous }
-    codex.dock = .feet
     var requests: [CGPoint] = []
     let follower = CodexOverlayFollower { target,verify,_ in
         DispatchQueue.main.async { requests.append(target) }
@@ -501,6 +515,117 @@ private func checkCodexSettling(_ codex: CodexCompanion) throws {
     wait(1) { requests.count >= 2 }
     try check(requests == [CGPoint(x:542,y:748),CGPoint(x:972,y:748)],"快速连拖取消尚未提交的旧落点")
     print("松手稳定性通过：合并跨屏尺寸变化、单次移动、取消补移、快速连拖。")
+}
+
+private func checkLocalFeed(_ scratch: URL) throws {
+    let home = scratch.appendingPathComponent("codex feed #\(UUID())")
+    defer { try? FileManager.default.removeItem(at:home) }
+    let now = Date()
+    let start = Int64(now.timeIntervalSince1970)
+    var feed = CodexFeed(home:home,previews:true,now:now)
+    var redacted = CodexFeed(home:home,previews:false,now:now)
+    try check(feed.poll() == nil && !FileManager.default.fileExists(atPath:home.path),"缺库时不创建本机数据")
+    try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
+    let thread = UUID(), turn = UUID(), child = UUID()
+    let key = "'\(thread)','\(turn)'"
+    var db: OpaquePointer?
+    defer { sqlite3_close(db) }
+    func run(_ sql: String) throws {
+        try check(sqlite3_exec(db,sql,nil,nil,nil) == SQLITE_OK,"写入模拟任务记录")
+    }
+    try check(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path,&db) == SQLITE_OK,"模拟会话目录")
+    try run("""
+        CREATE TABLE threads(id TEXT,archived INTEGER,source TEXT,updated_at_ms INTEGER);
+        INSERT INTO threads VALUES('\(thread)',0,'vscode',2),('\(child)',0,'subagent',3);
+        """)
+    sqlite3_close(db)
+    db = nil
+    try check(sqlite3_open(home.appendingPathComponent("thread_history_1.sqlite").path,&db) == SQLITE_OK,"模拟回合")
+    try run("""
+        CREATE TABLE thread_turns(thread_id TEXT,turn_id TEXT,rollout_ordinal INTEGER,status TEXT,
+            started_at INTEGER,completed_at INTEGER,first_user_item_id TEXT);
+        CREATE TABLE thread_items(thread_id TEXT,turn_id TEXT,rollout_ordinal INTEGER,
+            item_type TEXT,completed_at_ms INTEGER,item_json TEXT);
+        INSERT INTO thread_turns VALUES('\(thread)','\(UUID())',1,'completed',10,12,'u'),
+            ('\(child)','\(UUID())',1,'inProgress',\(start),NULL,'u');
+        """)
+    try check(feed.poll()?.isEmpty == true,"不回放历史，不接收子代理")
+    try run("INSERT INTO thread_turns VALUES(\(key),2,'inProgress',\(start),NULL,'u')")
+    try check(feed.poll(now:now)?.first?.event == .start && feed.poll(now:now)?.isEmpty == true,"新回合只触发一次")
+    try check(feed.poll(now:now.addingTimeInterval(6))?.first?.event == .working,"长任务专注处理")
+    let ms = (start+2)*1000
+    try run("""
+        INSERT INTO thread_items VALUES(\(key),3,'agentMessage',\(ms),'{"text":"正在检查 [文件](file:///a)","phase":"commentary"}'),
+            (\(key),4,'reasoning',\(ms),'private'),(\(key),5,'commandExecution',\(ms),'private'),
+            (\(key),6,'agentMessage',NULL,'{"text":"未完成"}');
+        """)
+    let progress = feed.poll()?.first
+    try check(progress?.thread == thread && progress?.turn == turn && progress?.event == .working &&
+              progress?.preview == "正在检查 文件" && feed.poll()?.isEmpty == true,"只取已生成的助手进度，去除链接")
+    let safe = redacted.poll()?.first
+    try check(safe?.newMessage == true && safe?.preview == nil,"关闭原文时仅返回事件")
+    try run("""
+        INSERT INTO thread_items VALUES(\(key),7,'agentMessage',\(ms),
+            '{"delivery":"async","phase":"final_answer","questions":[{"title":"要继续吗？"}],"text":"详情"}')
+        """)
+    let question = feed.poll()?.first
+    try check(question?.event == .question && question?.preview == "要继续吗？","提问优先显示问题标题")
+    try run("INSERT INTO thread_items VALUES(\(key),8,'userMessage',\(ms),'private')")
+    try check(feed.poll()?.first?.event == .working,"回复后不再等待，不显示用户输入")
+    try run("""
+        INSERT INTO thread_items VALUES(\(key),9,'agentMessage',\(ms),'{"delivery":"async","text":"请检查"}');
+        """)
+    try check(feed.poll()?.first?.event == .review,"异步消息提示检查")
+    let reply = String(repeating:"好",count:90)
+    try run("""
+        INSERT INTO thread_items VALUES(\(key),10,'agentMessage',\(ms),'{"phase":"final_answer","text":"\(reply)"}');
+        UPDATE thread_turns SET status='completed',completed_at=\(start+3) WHERE turn_id='\(turn)';
+        """)
+    let done = feed.poll()?.first
+    try check(done?.event == .done && done?.preview?.count == 56 && done?.preview?.last == "…" &&
+              feed.poll()?.isEmpty == true,"结束只提示一次，限制消息长度")
+    for (state,event) in [("failed",CodexEvent.failed),("interrupted",.interrupted)] {
+        try run("UPDATE thread_turns SET status='\(state)' WHERE turn_id='\(turn)'")
+        let change = feed.poll()?.first
+        try check(change?.event == event && change?.preview == nil,"失败与中断不会沿用之前的回复")
+    }
+    let suite = "local.shiomi-otoha.feed-tests."+UUID().uuidString
+    let prefs = UserDefaults(suiteName:suite)!
+    defer { prefs.removePersistentDomain(forName:suite) }
+    let config = CodexHooks(home:home,relay:CodexHooks.current.relay)
+    let pet = CodexCompanion(defaults:prefs,config:config)
+    try check(!pet.enabled && pet.dock == .off,"默认不接入")
+    try run("INSERT INTO thread_turns VALUES('\(thread)','\(UUID())',11,'inProgress',\(start),NULL,'u')")
+    pet.setEnabled(true)
+    wait(3) { !pet.activities.isEmpty }
+    try check(pet.activities.first?.thread == thread && pet.installed == Set(CodexHook.allCases) &&
+              pet.dock == .feet,"单次接入同时启用本机消息、浮栏和 Hooks")
+    pet.perform(.pause)
+    try check(pet.activities.isEmpty && pet.paused,"暂停清除任务")
+    pet.perform(.resume)
+    wait(3) { !pet.activities.isEmpty }
+    try check(pet.activities.first?.thread == thread,"恢复接收当前任务")
+    var reactions = [CodexEvent](), excerpts = [String]()
+    pet.onEvent = { card,text in
+        reactions.append(card.event)
+        if let text { excerpts.append(text) }
+    }
+    let active = pet.activities.first!.turn!
+    pet.receive(.waiting,thread:thread,turn:active)
+    pet.receive(.init(thread:thread,turn:active,event:.working,preview:nil,newMessage:false))
+    pet.receive(.resumed,thread:thread,turn:active)
+    pet.receive(.start,thread:thread,turn:active)
+    try run("""
+        INSERT INTO thread_items VALUES('\(thread)','\(active)',12,'agentMessage',\(ms),
+            '{"delivery":"async","questions":[{"title":"问题原文"}]}')
+        """)
+    wait(4) { !excerpts.isEmpty }
+    try check(reactions == [.waiting,.working,.question] && excerpts == ["问题原文"] &&
+              !pet.activities[0].summary.contains("问题原文"),"权限提示与本机消息去重，气泡原文不进入卡片")
+    pet.setEnabled(false)
+    wait(1.8) { !pet.activities.isEmpty }
+    try check(pet.activities.isEmpty && !pet.enabled && pet.installed.isEmpty,"断开后不再接收本机消息")
+    print("本机消息通过：进度、提问、异步提醒、结束、失败、中断、预览与去重。")
 }
 
 private func checkCodexGeometry(_ scratch: URL) throws {

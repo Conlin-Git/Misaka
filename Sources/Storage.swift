@@ -109,6 +109,8 @@ final class TaskDatabase {
 }
 
 final class Library:ObservableObject {
+    lazy var tools = ToolCenter(directory:directory,defaults:defaults)
+    lazy var life = LifePreferences(defaults: defaults)
     let codex: CodexCompanion
     /// The app's data folder. Data saved under the app's earlier name moves here on first launch;
     /// stored paths are relative to the folder, so imported characters and outfits keep working.

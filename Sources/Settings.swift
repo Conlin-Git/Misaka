@@ -305,6 +305,7 @@ struct SettingsView:View {
             }.padding(18).tabItem{Label("角色与动作",systemImage:"figure.stand")}.tag(0)
             TasksView(library:library).tabItem{Label("待办提醒",systemImage:"checklist")}.tag(1)
             generalForm.tabItem{Label("通用",systemImage:"gearshape")}.tag(2)
+            ToolSettings(center:library.tools).tabItem{Label("工具",systemImage:"wrench.and.screwdriver")}.tag(4)
             AboutView(library:library,update:update).tabItem{Label("关于",systemImage:"info.circle")}.tag(3)
         }.frame(minWidth:720,minHeight:540)
         .sheet(isPresented:$showMap){MappingView(studio:studio)}
@@ -379,6 +380,7 @@ struct SettingsView:View {
                 Toggle("每 15 分钟聊一句", isOn:$library.chatter)
                 Toggle("点击时回应", isOn:$library.clickReplies)
             }
+            LifeSettings(life: library.life)
             CodexSettings(codex:library.codex)
             Section("画面") {
                 Picker("帧率", selection:$library.frameRate.fixed) {

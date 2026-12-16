@@ -161,7 +161,7 @@ final class SpringRig {
         }
     }
 
-    func update(_ time: Double, beatImpulse: Float = 0) {
+    func update(_ time: Double, beatImpulse: Float = 0, wind: SIMD3<Float> = .zero) {
         let elapsed = lastTime.map { time-$0 } ?? 0
         lastTime = time
         if elapsed < 0 || elapsed > 0.25 { for i in joints.indices { joints[i].ready = false } }
@@ -191,10 +191,19 @@ final class SpringRig {
             }
             let s = j.settings
             let keep = pow(1-s.drag,Float(Self.step*60))
+            // Apply the same gust as the body animation, with a different lag for
+            // each lock of hair and cloth panel. Keep the normal collision solver.
+            var air = SIMD3<Float>.zero
+            if wind != .zero {
+                let hair = j.name.hasPrefix("Hair") || j.name.hasPrefix("Fringe")
+                let flutter = 1 + 0.20*sin(Float(time.truncatingRemainder(dividingBy:60))*13+Float(j.index))
+                let force = s.stiffness * (hair ? 0.41 : 0.25) * flutter
+                air = wind * (force * Float(Self.step) * length)
+            }
             for _ in 0..<steps {
                 var next = j.tail+(j.tail-j.previous)*keep
                     + aim*(s.stiffness*Float(Self.step)*length)
-                    + SIMD3(0,-1,0)*(s.gravity*Float(Self.step)*length)
+                    + SIMD3(0,-1,0)*(s.gravity*Float(Self.step)*length) + air
                 next = head+simd_normalize(next-head)*length
                 // The tail stays out of the capsules, but never further out than the animation puts it: a tail that
                 // the animation itself places inside a thigh or the head must still be able to rest there.

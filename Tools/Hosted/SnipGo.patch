@@ -1,0 +1,115 @@
+diff --git a/Resources/Info.plist b/Resources/Info.plist
+index fa605c0..218f28f 100644
+--- a/Resources/Info.plist
++++ b/Resources/Info.plist
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++	<key>OtohaHostProtocol</key>
++	<integer>1</integer>
+ 	<key>SUPublicEDKey</key>
+ 	<string>5Z0Rlpaauw6OpEE3aRBM8fYilyAznqOa2kVOOoFatxI=</string>
+ 	<key>CFBundleDevelopmentRegion</key>
+diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
+index 24c495d..de8fc5f 100644
+--- a/Sources/SnipGo/AppDelegate.swift
++++ b/Sources/SnipGo/AppDelegate.swift
+@@ -3,6 +3,10 @@ import Carbon.HIToolbox
+ 
+ @MainActor
+ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
++    static let hosted = CommandLine.arguments.contains("--otoha-host")
++        || Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == "Tools.noindex"
++    private var hosted: Bool { Self.hosted }
++    private var waitingForRecording = false
+     private var statusItem: NSStatusItem!
+     private let menu = NSMenu()
+     private var keyMonitor: Any?
+@@ -13,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+     func applicationDidFinishLaunching(_ notification: Notification) {
+         AppSettings.registerDefaults()
+         setupMainMenu()
+-        setupStatusItem()
++        if !hosted { setupStatusItem() }
+         registerHotKeys()
+         installKeyMonitor()
+ 
+@@ -38,6 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+             MainActor.assumeIsolated {
+                 self?.updateGlobalEscape()
+                 self?.updateStatusButton()
++                if self?.waitingForRecording == true && !RecordingSession.isRecording {
++                    self?.waitingForRecording = false
++                    NSApp.reply(toApplicationShouldTerminate: true)
++                }
+             }
+         }
+ 
+@@ -46,10 +54,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+         }
+ 
+         // 检查屏幕录制权限（未授权时系统会弹出授权；更新后旧授权失效时先清除再申请）
+-        Permissions.checkScreenCaptureOnLaunch()
++        if !hosted { Permissions.checkScreenCaptureOnLaunch() }
++        if hosted && !CommandLine.arguments.contains("--otoha-background") { DispatchQueue.main.async { self.presentHostedMenu() } }
++    }
++
++    private func presentHostedMenu() {
++        rebuildMenu()
++        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+     }
+ 
+     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
++        if hosted { presentHostedMenu(); return false }
+         PreferencesWindowController.shared.show()
+         return true
+     }
+@@ -135,6 +150,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+     @objc private func stopRecording() { RecordingSession.stopCurrent() }
+ 
+     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
++        if hosted && RecordingSession.isRecording {
++            waitingForRecording = true
++            RecordingSession.stopCurrent()
++            return .terminateLater
++        }
+         Permissions.prepareForSettingsRelaunch()
+         return .terminateNow
+     }
+@@ -242,7 +262,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+         menu.addItem(prefs)
+         let update = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
+         update.target = self
+-        menu.addItem(update)
++        if !hosted { menu.addItem(update) }
+         menu.addItem(.separator())
+         menu.addItem(NSMenuItem(title: "退出 SnipGo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+     }
+diff --git a/Sources/SnipGo/Preferences/PreferencesView.swift b/Sources/SnipGo/Preferences/PreferencesView.swift
+index 2e60a8b..fb47b57 100644
+--- a/Sources/SnipGo/Preferences/PreferencesView.swift
++++ b/Sources/SnipGo/Preferences/PreferencesView.swift
+@@ -28,6 +28,7 @@ struct PreferencesView: View {
+             row("启动:") {
+                 VStack(alignment: .leading, spacing: 4) {
+                     Toggle("开机自动运行 SnipGo", isOn: $launchAtLogin)
++                        .disabled(AppDelegate.hosted)
+                         .onChange(of: launchAtLogin) { _, on in setLaunchAtLogin(on) }
+                     if let launchError {
+                         Text(launchError).font(.caption).foregroundStyle(.red)
+diff --git a/Sources/SnipGo/Update/Updater.swift b/Sources/SnipGo/Update/Updater.swift
+index 90be3ab..3ab112b 100644
+--- a/Sources/SnipGo/Update/Updater.swift
++++ b/Sources/SnipGo/Update/Updater.swift
+@@ -45,6 +45,10 @@ final class Updater: ObservableObject {
+ 
+     /// 检查更新；发现新版本时弹窗询问是否更新
+     func check() {
++        if AppDelegate.hosted {
++            state = .failed("请从音羽的工具设置中检查更新。")
++            return
++        }
+         guard !isBusy else { return }
+         state = .checking
+         Task {

@@ -126,6 +126,8 @@ struct BubbleContent: View {
     @ObservedObject var words: BubbleWords
     let complete:(PetTask)->Void, close:()->Void
 
+    var opensCodex = false
+
     private static func companionText(_ message: String) -> (title: String?, line: String) {
         let prefix = DialogueText.reminderPrefix
         if message.hasPrefix(prefix) { return (prefix,String(message.dropFirst(prefix.count))) }
@@ -179,7 +181,7 @@ struct BubbleContent: View {
                     }.fixedSize()
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .contentShape(cloud)
-                }.buttonStyle(.plain).accessibilityHint("关闭气泡")
+                }.buttonStyle(.plain).accessibilityHint(opensCodex ? "返回 Codex 会话" : "关闭气泡")
             } else {
                 // The cloud's corners curve in further as it grows, so the margins follow its size.
                 GeometryReader { box in

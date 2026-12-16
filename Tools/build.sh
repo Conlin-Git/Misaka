@@ -167,7 +167,9 @@ cp -cR "$RESOURCES" "$CONTENTS/Resources" 2>/dev/null || ditto "$RESOURCES" "$CO
 ditto Resources/Clothing "$CONTENTS/Resources/Clothing"
 python3 Tools/bake_seated.py "$CONTENTS/Resources" --install
 cp Info.plist "$CONTENTS/"
-cp Brand/StatusTemplate.pdf PetIcon.icns 使用说明.txt Resources/dance-rhythm.json "$CONTENTS/Resources/"
+cp Brand/StatusTemplate.pdf PetIcon.icns 使用说明.txt Resources/dance-rhythm.json Resources/life-props.plist "$CONTENTS/Resources/"
+# Only ship the reviewed archives for this checkout, never stale local release products.
+ditto Resources/ToolArchives "$CONTENTS/Resources/ToolArchives"
 cp Vendor/ufbx/LICENSE "$CONTENTS/Resources/ufbx-LICENSE.txt"
 cp Vendor/Sparkle/LICENSE "$CONTENTS/Resources/Sparkle-LICENSE.txt"
 if [[ "$SIGN_IDENTITY" != - ]]; then

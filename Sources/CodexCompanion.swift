@@ -3,12 +3,13 @@ import Combine
 
 /// The shortcut vocabulary is intentionally wider than Codex's public hook events.
 enum CodexEvent: String, CaseIterable {
-    case start, working, waiting, review, done, failed, interrupted
+    case start, working, waiting, question, review, done, failed, interrupted
     var label: String {
         switch self {
         case .start: return "开始处理"
         case .working: return "处理中"
         case .waiting: return "等待确认"
+        case .question: return "等你回复"
         case .review: return "等待检查"
         case .done: return "本轮结束"
         case .failed: return "任务失败"
@@ -19,6 +20,7 @@ enum CodexEvent: String, CaseIterable {
         switch self {
         case .start,.working: return "gearshape.2"
         case .waiting: return "hand.raised.fill"
+        case .question: return "questionmark.bubble.fill"
         case .review: return "doc.text.magnifyingglass"
         case .done: return "checkmark.circle"
         case .failed: return "exclamationmark.triangle.fill"
@@ -30,12 +32,36 @@ enum CodexEvent: String, CaseIterable {
         case .start: return PetAction(rawValue:"Agreeing") ?? .peace
         case .working: return PetAction(rawValue:"Texting") ?? .hair
         case .waiting: return PetAction(rawValue:"Waving") ?? .peace
+        case .question: return PetAction(rawValue:"Hand_Raising") ?? .peace
         case .review: return PetAction(rawValue:"Thinking") ?? .hair
         case .done: return .clap
         case .failed: return .annoyed
         case .interrupted: return PetAction(rawValue:"Shrugging") ?? .annoyed
         }
     }
+    var mood: FaceMood {
+        switch self {
+        case .start: return .confident
+        case .working, .review: return .focused
+        case .waiting, .question: return .smile
+        case .done: return .delighted
+        case .failed: return .angry
+        case .interrupted: return .pout
+        }
+    }
+    var line: String {
+        switch self {
+        case .start: return "Codex 收到啦，开工！"
+        case .working: return "Codex 正在忙，我帮你盯着。"
+        case .waiting: return "Codex 在等你确认权限。"
+        case .question: return "Codex 有个问题想问你。"
+        case .review: return "Codex 有消息，来看看吧。"
+        case .done: return "Codex 这一轮结束啦，来看看吧！"
+        case .failed: return "这次没跑完，去 Codex 看看原因吧。"
+        case .interrupted: return "Codex 已经停下来了。"
+        }
+    }
+    var needsAttention: Bool { self == .waiting || self == .question || self == .review }
     var finished: Bool { self == .done || self == .failed || self == .interrupted }
 }
 
@@ -174,19 +200,16 @@ final class CodexCompanion: ObservableObject {
     @Published private(set) var issue: String?
     @Published private(set) var activities: [CodexActivity] = []
     @Published private(set) var enabled: Bool
-    @Published private(set) var automatic: Bool
-    @Published var dock: CodexDock {
-        didSet {
-            defaults.set(dock.rawValue,forKey:"codex.overlayDock")
-            overlayStatus = .off
-            realign = true
-        }
-    }
+    var dock: CodexDock { enabled ? .feet : .off }
     @Published var overlayStatus = CodexOverlayWorker.Status.off
     var realign = true
+    var onDisconnect: (() -> Void)?
     @Published private(set) var paused = false
-    @Published var showCards: Bool { didSet { defaults.set(showCards,forKey:"codex.cards") } }
-    var onEvent: ((CodexEvent)->Void)?
+    @Published private(set) var feedUnavailable = false
+    var onEvent: ((CodexActivity, String?)->Void)?
+    private let feedQueue = DispatchQueue(label:"otoha.codex.feed",qos:.utility)
+    private var feedTimer: DispatchSourceTimer?
+    private var generation = 0
     private var observer: NSObjectProtocol?
     private var expiry: Timer?
     private static let channel = Notification.Name("local.misaka.desktop-pet.codex")
@@ -194,24 +217,54 @@ final class CodexCompanion: ObservableObject {
     init(defaults: UserDefaults, config: CodexHooks = .current) {
         self.defaults = defaults
         self.config = config
-        dock = defaults.string(forKey:"codex.overlayDock").flatMap(CodexDock.init(rawValue:)) ?? .off
-        enabled = defaults.bool(forKey:"codex.enabled")
-        automatic = defaults.bool(forKey:"codex.automatic")
-        showCards = defaults.object(forKey:"codex.cards") as? Bool ?? true
+        // Older, partial opt-ins did not authorize both message previews and hook installation.
+        enabled = defaults.bool(forKey:"codex.connected")
+        if !enabled && (defaults.bool(forKey:"codex.automatic") || defaults.bool(forKey:"codex.cleanupPending")) {
+            issue = "之前的 Codex 通知命令可能仍在配置中。"
+        }
     }
     deinit { stop() }
+    private func stopFeed() {
+        generation += 1
+        feedTimer?.cancel()
+        feedTimer = nil
+        feedUnavailable = false
+    }
+    private func startFeed() {
+        guard enabled, !paused, feedTimer == nil else { return }
+        let token = generation
+        var feed = CodexFeed(home:config.file.deletingLastPathComponent(),previews:true)
+        let timer = DispatchSource.makeTimerSource(queue:feedQueue)
+        timer.schedule(deadline:.now(),repeating:1.5,leeway:.milliseconds(250))
+        timer.setEventHandler { [weak self] in
+            let changes = feed.poll()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == token else { return }
+                if self.feedUnavailable != (changes == nil) { self.feedUnavailable = changes == nil }
+                changes?.forEach { self.receive($0) }
+            }
+        }
+        feedTimer = timer
+        timer.resume()
+    }
     private func stop() {
+        stopFeed()
         if let observer { DistributedNotificationCenter.default().removeObserver(observer) }
         observer = nil
         expiry?.invalidate()
         expiry = nil
     }
+    /// Checking status never writes to Codex. Only the master switch or an explicit retry can do so.
     func refresh() {
         guard enabled else { return }
+        startFeed()
         do {
-            // Shortcut-only mode never even opens the user's hooks file.
-            installed = automatic ? try config.installed() : []
-            issue = nil
+            installed = try config.installed()
+            if !FileManager.default.isExecutableFile(atPath:config.relay.path) {
+                issue = "应用内缺少 otoha-codex，请重新安装完整应用。"
+            } else {
+                issue = installed.count == CodexHook.allCases.count ? nil : "Codex 的通知命令不完整。"
+            }
         } catch {
             installed = []
             issue = error.localizedDescription
@@ -230,36 +283,39 @@ final class CodexCompanion: ObservableObject {
         }
     }
     func setEnabled(_ value: Bool) {
+        guard enabled != value || issue != nil else { return }
+        enabled = value
+        defaults.set(value,forKey:"codex.connected")
+        overlayStatus = .off
+        realign = true
+        paused = false
         if !value {
-            // Always stop listening even if an external editor damaged hooks.json.
-            let cleaned = !automatic || configure(false)
+            // Stop immediately even when hooks.json has been edited or become unreadable.
             stop()
             activities = []
-            paused = false
-            if cleaned { issue = nil }
+            installed = []
+            onDisconnect?()
         }
-        enabled = value
-        defaults.set(value,forKey:"codex.enabled")
-        refresh()
-    }
-    @discardableResult func configure(_ automatic: Bool) -> Bool {
-        guard enabled else { return false }
         do {
-            if automatic && !FileManager.default.isExecutableFile(atPath:config.relay.path) {
+            if value && !FileManager.default.isExecutableFile(atPath:config.relay.path) {
                 throw PetError("应用内缺少 otoha-codex，请重新安装完整应用。")
             }
-            try config.setEnabled(automatic)
-            self.automatic = automatic
-            defaults.set(automatic,forKey:"codex.automatic")
+            try config.setEnabled(value)
+            defaults.removeObject(forKey:"codex.automatic")
+            defaults.removeObject(forKey:"codex.cleanupPending")
+            issue = nil
             refresh()
-            if !automatic { activities = []; scheduleExpiry() }
-            return true
-        } catch { issue = error.localizedDescription; return false }
+        } catch {
+            // The local feed and overlay can still run without the command relay.
+            if value { startFeed() }
+            else { defaults.set(true,forKey:"codex.cleanupPending") }
+            issue = error.localizedDescription
+        }
     }
     func perform(_ command: CodexCommand) {
-        guard enabled || command == .align else { return }
+        guard enabled else { return }
         switch command {
-        case .align: if dock != .off { realign = true }
+        case .align: realign = true
         case .pause: paused = true; stop(); activities = []
         case .resume: paused = false; refresh()
         case .clear: activities = []; scheduleExpiry()
@@ -270,12 +326,26 @@ final class CodexCompanion: ObservableObject {
         let prior = activities.first { $0.thread == thread }
         // First tool completion signals work. Later completions must not resurrect a
         // dismissed card, interrupt another thread, or report success for the turn.
+        if hook == .start, let turn, prior?.turn == turn, prior?.event.finished == false { return }
         if hook == .resumed && prior?.event != .waiting && prior?.event != .start { return }
         if hook != .start, let current = prior?.turn, let turn, turn != current { return }
         if prior?.event.finished == true && hook != .start { return }
         update(hook.event,thread:thread,turn:turn,title:nil)
     }
-    private func update(_ event: CodexEvent, thread: UUID?, turn: UUID?, title: String?) {
+    func receive(_ change: CodexFeed.Update) {
+        let prior = activities.first { $0.thread == change.thread }
+        if let prior, prior.turn == change.turn {
+            // A pending permission belongs to Hooks. An ordinary activity tick cannot resolve it.
+            if prior.event == .waiting && !change.event.finished { return }
+            if prior.event.finished && !change.event.finished { return }
+            if prior.event == change.event && !change.newMessage { return }
+            if prior.event == .working && change.event == .start { return }
+        }
+        update(change.event,thread:change.thread,turn:change.turn,title:nil,
+               preview:change.preview,newMessage:change.newMessage)
+    }
+    private func update(_ event: CodexEvent, thread: UUID?, turn: UUID?, title: String?,
+                        preview: String? = nil, newMessage: Bool = false) {
         guard enabled, !paused else { return }
         let previous = activities.first { $0.thread == thread }
         let fallback = thread.map { "Codex · "+$0.uuidString.suffix(4).lowercased() } ?? "Codex"
@@ -285,8 +355,12 @@ final class CodexCompanion: ObservableObject {
         list.insert(card,at:0)
         activities = Array(list.prefix(12))
         scheduleExpiry()
-        if previous?.event != event || card.date.timeIntervalSince(previous?.date ?? .distantPast) > 5 {
-            onEvent?(event)
+        // A new progress line may warrant another reaction. Never repeat an end
+        // notice when the same turn also arrives through the asynchronous relay.
+        let elapsed = card.date.timeIntervalSince(previous?.date ?? .distantPast)
+        let repeatNotice = newMessage ? (event.needsAttention || (event == .working && elapsed > 30)) : elapsed > 5
+        if previous?.event != event || previous?.turn != card.turn || preview != nil || repeatNotice {
+            onEvent?(card,preview)
         }
     }
     func dismiss(_ id: String) {

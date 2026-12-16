@@ -1,0 +1,108 @@
+diff --git a/Resources/Info.plist b/Resources/Info.plist
+index b3163f6..37e6224 100644
+--- a/Resources/Info.plist
++++ b/Resources/Info.plist
+@@ -2,6 +2,8 @@
+ <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+ <plist version="1.0">
+ <dict>
++	<key>OtohaHostProtocol</key>
++	<integer>1</integer>
+ 	<key>SUPublicEDKey</key>
+ 	<string>5Z0Rlpaauw6OpEE3aRBM8fYilyAznqOa2kVOOoFatxI=</string>
+ 	<key>CFBundleDevelopmentRegion</key>
+diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.swift
+index be7492b..2c78fb8 100644
+--- a/Sources/MarkPeak/MarkPeakApp.swift
++++ b/Sources/MarkPeak/MarkPeakApp.swift
+@@ -1,6 +1,9 @@
+ import AppKit
+ import SwiftUI
+ 
++private let hostedByOtoha = CommandLine.arguments.contains("--otoha-host")
++    || Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == "Tools.noindex"
++
+ @main
+ struct MarkPeakApp: App {
+     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+@@ -12,7 +15,7 @@ struct MarkPeakApp: App {
+         .defaultSize(width: 1040, height: 780)
+         .commands { MarkPeakCommands() }
+ 
+-        MenuBarExtra {
++        MenuBarExtra(isInserted: .constant(!hostedByOtoha)) {
+             StatusMenu()
+         } label: {
+             Image(nsImage: StatusMenu.icon)
+@@ -32,14 +35,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+             // 双击文件启动时只显示该文件；直接启动应用时弹出打开面板；开机自启动时静默
+             DockPolicy.start()
+             if NSDocumentController.shared.documents.isEmpty, !LaunchAtLogin.shared.launchedAtLogin {
+-                NSApp.activate()
+-                NSDocumentController.shared.openDocument(nil)
++                if hostedByOtoha { self.showToolMenu() }
++                else {
++                    NSApp.activate()
++                    NSDocumentController.shared.openDocument(nil)
++                }
+             }
++            guard !hostedByOtoha else { return }
+             DefaultHandler.promptIfNeeded()
+             Updater.shared.checkOnLaunchIfNeeded()
+         }
+     }
+ 
++    private func showToolMenu() {
++        let menu = NSMenu()
++        func add(_ title: String, _ action: Selector) {
++            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
++        }
++        add("打开 Markdown 文稿…", #selector(openFile))
++        add("新建文稿", #selector(newFile))
++        menu.addItem(.separator())
++        for mode in AppearanceMode.allCases {
++            let item = menu.addItem(withTitle: "外观 · " + mode.title, action: #selector(setAppearance(_:)), keyEquivalent: "")
++            item.target = self
++            item.representedObject = mode.rawValue
++            item.state = mode == .current ? .on : .off
++        }
++        menu.addItem(.separator())
++        add("退出 MarkPeak", #selector(quit))
++        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
++    }
++    @objc private func openFile() { NSApp.activate(); NSDocumentController.shared.openDocument(nil) }
++    @objc private func newFile() { NSApp.activate(); NSDocumentController.shared.newDocument(nil) }
++    @objc private func quit() { NSApp.terminate(nil) }
++    @objc private func setAppearance(_ sender: NSMenuItem) {
++        if let raw = sender.representedObject as? String, let mode = AppearanceMode(rawValue: raw) {
++            AppearanceMode.set(mode)
++        }
++    }
++
+     /// DocumentGroup 启动时总会新建一个空白「未命名」文档，这里把未编辑过的关掉
+     private static func closePristineUntitledDocuments() {
+         for document in NSDocumentController.shared.documents where document.fileURL == nil && !document.isDocumentEdited {
+@@ -49,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
+     }
+ 
+     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
++        if hostedByOtoha { showToolMenu(); return false }
+         if !flag {
+             NSApp.activate()
+             NSDocumentController.shared.openDocument(nil)
+@@ -64,11 +99,14 @@ struct MarkPeakCommands: Commands {
+ 
+     var body: some Commands {
+         CommandGroup(after: .appInfo) {
+-            Button("检查更新…") { Task { await Updater.shared.check(userInitiated: true) } }
++            if !hostedByOtoha {
++                Button("检查更新…") { Task { await Updater.shared.check(userInitiated: true) } }
++            }
+             Button("设为 Markdown 默认打开方式") { DefaultHandler.makeDefault(showResult: true) }
+             Toggle("开机自启动", isOn: Binding(
+                 get: { launchAtLogin.isEnabled },
+                 set: { launchAtLogin.setEnabled($0) }))
++                .disabled(hostedByOtoha)
+         }
+ 
+         CommandGroup(after: .saveItem) {

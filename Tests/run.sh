@@ -13,8 +13,8 @@ JOBS="${OTOHA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
 OBJ="$BUILD/cache/obj/Validation"
 mkdir -p "$OBJ"
 sources=()
-sources+=("$PWD/Sources/CodexCompanion.swift" "$PWD/Sources/CodexViews.swift" "$PWD/Sources/CodexOverlay.swift")
-for f in Sources/{TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,SkirtPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
+sources+=("$PWD/Sources/CodexFeed.swift" "$PWD/Sources/CodexCompanion.swift" "$PWD/Sources/CodexViews.swift" "$PWD/Sources/CodexOverlay.swift")
+for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,SkirtPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/ToolChecks.swift Tests/LifeChecks.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
 {
     printf '{"":{"swift-dependencies":"%s/module.swiftdeps"}' "$OBJ"
     for f in "${sources[@]}"; do
