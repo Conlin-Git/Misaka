@@ -154,7 +154,7 @@ func checkBubblePlacement() throws {
         let bubble = BubblePlacement.fit(size:size,pet:pet,head:CGPoint(x:170,y:y+155),screen:screen)
         try check(bubble?.tail == tail,"左右空间不足时上下避让")
     }
-    try check(BubblePlacement.fit(size:size,pet:screen,head:.zero,screen:screen) == nil,"空间耗尽时不遮住人物")
+    try check(BubblePlacement.fit(size:size,pet:screen,head:.zero,screen:screen).map { screen.insetBy(dx:6,dy:6).contains($0.frame) } == true,"空间耗尽时贴边显示提醒")
 }
 
 func checkDialogue(resources: URL, defaults: UserDefaults) throws {
@@ -366,6 +366,13 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
               && !callQuiet.active,"关闭勿扰开关立即退出通话勿扰")
 
     func command(_ text: String) -> PetCommand? { URL(string:text).flatMap(PetCommand.parse) }
+    try check(command("otoha://hide") == .hide && command("otoha://show") == .show &&
+              command("otoha://pose/toggle") == .togglePose && command("otoha://dance/next") == .nextDance,"显示与播放指令")
+    try check(command("otoha://outfit/Look%201") == .outfit("Look 1") &&
+              command("otoha://task/add?title=Build%20Check") == .addTask("Build Check") &&
+              command("otoha://task/add?title=%20") == nil,"套装名称与待办标题校验")
+    try check(command("otoha://agent/done?title=Xcode") == .codex(.update(.done,nil,"Xcode")) &&
+              command("otoha://agent/align") == nil,"通用事件不允许控制配置")
     try check(command("otoha://action/Run") == .action(.run) && command("otoha://action/auto") == .auto,"动作指令")
     try check(command("misakapet://action/Run") == .action(.run),"改名前的链接继续可用")
     try check(command("otoha://say?text=%E6%9E%84%E5%BB%BA%E5%AE%8C%E6%88%90&action=Clap") == .say("构建完成",.clap),"说话指令带动作")
@@ -419,6 +426,8 @@ func checkInteraction(_ c: Character, resources: URL, defaults: UserDefaults) th
     NSWorkspace.shared.notificationCenter.post(name:NSWorkspace.screensDidWakeNotification,object:NSWorkspace.shared)
     try check(desk.available == present && seen == (present ? [false,true] : []),"显示器唤醒后恢复，并各通知一次")
     let clock = DisplayClock(display:CGMainDisplayID()) {}
+    clock.setRate(15)
+    try check(!clock.usesDisplayLink,"待机 15 帧关闭显示链接")
     clock.setRate(5)
     let idle = !clock.usesDisplayLink
     clock.setRate(60)

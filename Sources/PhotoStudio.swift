@@ -110,6 +110,11 @@ struct PostcardConfig: Equatable {
 enum PostcardRenderer {
     /// Renders the character from `petView`'s scene at `size` into a transparent CGImage using Metal 4x MSAA.
     static func renderCharacter(from petView: PetView, size: CGSize, config: PostcardConfig) -> CGImage? {
+        submit(from:petView,size:size,config:config)?.image()
+    }
+
+    /// Snapshot scene state on the main thread. The returned job owns only GPU resources.
+    static func submit(from petView: PetView, size: CGSize, config: PostcardConfig) -> RenderJob? {
         guard let scene = petView.scene,
               let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { return nil }
@@ -225,20 +230,38 @@ enum PostcardRenderer {
             blit.endEncoding()
         }
         cmd.commit()
-        cmd.waitUntilCompleted()
+        return RenderJob(command:cmd,texture:resolveTex)
+    }
 
-        let bytesPerRow = width * 4
-        var raw = [UInt8](repeating: 0, count: bytesPerRow * height)
-        resolveTex.getBytes(&raw, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+    struct RenderJob {
+        let command: MTLCommandBuffer
+        let texture: MTLTexture
 
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
-        guard let provider = CGDataProvider(data: Data(raw) as CFData) else { return nil }
-        return CGImage(
-            width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo,
-            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
-        )
+        func image() -> CGImage? {
+            command.waitUntilCompleted()
+            guard command.status == .completed else { return nil }
+            let width = texture.width, height = texture.height, bytesPerRow = width * 4
+            var raw = Data(count:bytesPerRow * height)
+            raw.withUnsafeMutableBytes { bytes in
+                texture.getBytes(bytes.baseAddress!,bytesPerRow:bytesPerRow,from:MTLRegionMake2D(0,0,width,height),mipmapLevel:0)
+            }
+            let colorSpace = CGColorSpace(name:CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+            guard let provider = CGDataProvider(data:raw as CFData) else { return nil }
+            return CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:bytesPerRow,
+                           space:colorSpace,bitmapInfo:bitmapInfo,provider:provider,decode:nil,
+                           shouldInterpolate:true,intent:.defaultIntent)
+        }
+
+        func finish(config: PostcardConfig, to url: URL? = nil) throws -> CGImage {
+            guard let image = image() else { throw PetError("无法读取 Metal 渲染结果") }
+            let size = CGSize(width:image.width,height:image.height)
+            guard let final = PostcardRenderer.composePostcard(characterImage:image,size:size,config:config) else {
+                throw PetError(config.background == .custom ? "无法读取背景，请重新选择图片" : "无法合成明信片")
+            }
+            if let url { try OutfitPainter.writePNG(final,to:url) }
+            return final
+        }
     }
 
     /// Composes background + 3D character + optional postcard typography into a final CGImage.
@@ -266,7 +289,10 @@ enum PostcardRenderer {
         }
 
         // 1. Background layer
-        drawBackground(in: ctx, rect: contentRect, config: config)
+        if config.background == .custom {
+            guard let url = config.customBackgroundURL, let img = OutfitPainter.image(url) else { return nil }
+            drawAspectFill(img,in:ctx,rect:contentRect)
+        } else { drawBackground(in: ctx, rect: contentRect, config: config) }
 
         // 2. Character layer
         ctx.interpolationQuality = .high
@@ -289,11 +315,8 @@ enum PostcardRenderer {
     /// Renders and saves a full 4K PNG postcard to `destination`.
     static func export4K(from petView: PetView, config: PostcardConfig, to destination: URL) throws {
         let size = config.aspect.pixelSize
-        guard let charImg = renderCharacter(from: petView, size: size, config: config),
-              let finalImg = composePostcard(characterImage: charImg, size: size, config: config) else {
-            throw PetError("无法渲染 4K 明信片，请确认 Metal 设备可用。")
-        }
-        try OutfitPainter.writePNG(finalImg, to: destination)
+        guard let job = submit(from:petView,size:size,config:config) else { throw PetError("无法渲染 4K 明信片") }
+        _ = try job.finish(config:config,to:destination)
     }
 
     // MARK: - Built-in Procedural Backgrounds
@@ -302,12 +325,7 @@ enum PostcardRenderer {
         switch config.background {
         case .transparent:
             return
-        case .custom:
-            if let url = config.customBackgroundURL, let img = OutfitPainter.image(url) {
-                drawAspectFill(img, in: ctx, rect: rect)
-                return
-            }
-            drawSkyRooftop(in: ctx, rect: rect)
+        case .custom: return // loaded by composePostcard so errors propagate
         case .skyRooftop:
             drawSkyRooftop(in: ctx, rect: rect)
         case .sakuraSunset:
@@ -579,6 +597,7 @@ struct PostcardStudioView: View {
 
     @State private var config = PostcardConfig()
     @State private var previewImage: NSImage?
+    @State private var previewTask: Task<Void,Never>?
     @State private var exporting = false
     @State private var statusMessage = ""
     @State private var poseModeOn = false
@@ -608,6 +627,8 @@ struct PostcardStudioView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
                             .padding(14)
+                    } else if !statusMessage.isEmpty {
+                        Text(statusMessage).foregroundStyle(.secondary)
                     } else {
                         ProgressView("生成预览…")
                     }
@@ -620,16 +641,15 @@ struct PostcardStudioView: View {
                             onTogglePoseMode(on)
                         }
                     Spacer()
-                    if !statusMessage.isEmpty {
-                        Text(statusMessage).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Button {
-                        export4KPostcard()
-                    } label: {
-                        Label(exporting ? "正在渲染 4K…" : "导出 4K 明信片…", systemImage: "camera.aperture")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(exporting)
+                }
+                HStack {
+                    if exporting { ProgressView().controlSize(.small) }
+                    Text(statusMessage).font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("复制到剪贴板") { producePostcard(to:nil) }.disabled(exporting)
+                    Button("导出 4K 明信片…") { export4KPostcard() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(exporting)
                 }
             }
             .padding(16)
@@ -717,6 +737,10 @@ struct PostcardStudioView: View {
                         TextField("邮戳日期", text: $config.dateStamp)
                     }
                     TextField("明信片寄语（留空隐藏）", text: $config.caption)
+                    Button("生成本月陪伴纪念卡") {
+                        config.caption = library.companionStats.monthlyCaption()
+                        config.showPostmark = true
+                    }
                     Toggle("右下角角色署名", isOn: $config.showSignature)
                 }
             }
@@ -729,7 +753,9 @@ struct PostcardStudioView: View {
             stageView.onDressed = { refreshPreview() }
             refreshPreview()
         }
+        .onDisappear { previewTask?.cancel(); stageView.onDressed = nil }
         .onChange(of: config) { _ in
+            statusMessage = ""
             refreshPreview()
         }
     }
@@ -748,12 +774,24 @@ struct PostcardStudioView: View {
     }
 
     private func refreshPreview() {
-        let size = config.aspect.previewSize
-        guard let charImg = PostcardRenderer.renderCharacter(from: stageView, size: size, config: config),
-              let finalImg = PostcardRenderer.composePostcard(characterImage: charImg, size: size, config: config) else {
-            return
+        previewTask?.cancel()
+        previewTask = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds:40_000_000) } catch { return }
+            let snap = config, size = config.aspect.previewSize
+            guard let job = PostcardRenderer.submit(from:stageView,size:size,config:snap) else {
+                statusMessage = "无法生成预览"
+                return
+            }
+            do {
+                let image = try await Task.detached(priority:.userInitiated) { try job.finish(config:snap) }.value
+                guard !Task.isCancelled else { return }
+                previewImage = NSImage(cgImage:image,size:size)
+            } catch {
+                guard !Task.isCancelled else { return }
+                statusMessage = error.localizedDescription
+                previewImage = nil
+            }
         }
-        previewImage = NSImage(cgImage: finalImg, size: size)
     }
 
     private func chooseCustomBackground() {
@@ -773,19 +811,36 @@ struct PostcardStudioView: View {
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "汐见音羽-明信片-4K-\(config.dateStamp).png"
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        producePostcard(to:url)
+    }
+
+    private func producePostcard(to url: URL?) {
         exporting = true
-        statusMessage = "正在渲染 4K…"
+        statusMessage = "正在生成 4K…"
         let snap = config
-        DispatchQueue.main.async {
+        Task { @MainActor in
             defer { exporting = false }
-            do {
-                try PostcardRenderer.export4K(from: stageView, config: snap, to: url)
-                library.recordPhotoTakenMilestone()
-                statusMessage = "已保存 4K 明信片"
-                onExported(url)
-            } catch {
-                statusMessage = error.localizedDescription
+            let size = snap.aspect.pixelSize
+            // Only touch the live SceneKit stage on the main actor.
+            guard let job = PostcardRenderer.submit(from:stageView,size:size,config:snap) else {
+                statusMessage = "无法渲染 4K，请检查 Metal 设备"
+                return
             }
+            do {
+                let result = try await Task.detached(priority:.userInitiated) {
+                    try job.finish(config:snap,to:url)
+                }.value
+                if let url {
+                    library.recordPhotoTakenMilestone()
+                    onExported(url)
+                } else {
+                    NSPasteboard.general.clearContents()
+                    guard NSPasteboard.general.writeObjects([NSImage(cgImage:result,size:size)]) else {
+                        throw PetError("无法复制到剪贴板")
+                    }
+                }
+                if config == snap { statusMessage = url == nil ? "已复制到剪贴板" : "已保存 4K 明信片" }
+            } catch { if config == snap { statusMessage = error.localizedDescription } }
         }
     }
 }

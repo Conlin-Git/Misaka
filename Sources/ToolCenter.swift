@@ -112,12 +112,19 @@ final class ToolCenter: ObservableObject {
     }
     func checkAll() { OtohaTool.allCases.forEach { check($0) } }
 
-    func install(_ tool: OtohaTool) {
+    func install(_ tool: OtohaTool, quitFirst: Bool = false) {
         guard self[tool].enabled, tool.supported else { return }
         let packages = self.packages
         // Always bootstrap from the signed copy that ships with this build, even after a network check.
         let candidate = self[tool].installed == nil ? seeds[tool] : pending(tool)
         perform(tool,"正在安装并校验签名…") {
+            if quitFirst, let app = packages.running(tool) {
+                guard app.terminate() else { throw PetError("工具未退出，请保存工作后再试。") }
+                for _ in 0..<100 {
+                    if app.isTerminated { break }
+                    try await Task.sleep(nanoseconds:100_000_000)
+                }
+            }
             guard !packages.isRunning(tool) else { throw PetError("请先退出这个工具，再更新。") }
             let release: ToolRelease
             if let candidate { release = candidate } else { release = try await ToolRelease.latest(tool) }
@@ -215,7 +222,7 @@ struct ToolSettings: View {
                     Label {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(tool.id)
-                            Text(summary(tool)).font(.caption).foregroundStyle(.secondary)
+                            Text(summary(tool)).font(.caption).foregroundStyle(statusColor(tool))
                         }.padding(.vertical, 4)
                     } icon: {
                         Image(systemName: tool.icon)
@@ -244,6 +251,13 @@ struct ToolSettings: View {
         case .bar: return "保留 BarFold 菜单栏图标。图标管理需要辅助功能，快照需屏幕录制权限。"
         case .mark: return "可在设置中调整外观和新文稿缩放。"
         }
+    }
+
+    private func statusColor(_ tool: OtohaTool) -> Color {
+        let state = center[tool]
+        if state.error != nil || state.checkError != nil { return .red }
+        if center.pending(tool) != nil { return .orange }
+        return state.running ? .green : .secondary
     }
 
     private func summary(_ tool: OtohaTool) -> String {
@@ -284,7 +298,7 @@ struct ToolSettings: View {
                 if !tool.supported {
                     Text("需要 macOS \(tool.minimum) 或更高版本").foregroundStyle(.orange)
                 } else if let busy = state.busy {
-                    Text(busy).foregroundStyle(.secondary)
+                    HStack { ProgressView().controlSize(.small); Text(busy).foregroundStyle(.secondary) }
                 } else if let error = state.error {
                     Text(error).foregroundStyle(.red)
                 }
@@ -302,9 +316,9 @@ struct ToolSettings: View {
                     if state.installed == nil && state.enabled {
                         Button("安装") { center.install(tool) }.disabled(state.busy != nil || !tool.supported)
                     } else if let update, state.enabled {
-                        Button("更新至 " + update.version) { center.install(tool) }
-                            .disabled(state.running || state.busy != nil || !tool.supported)
-                        if state.running { Text("请先退出工具").font(.caption).foregroundStyle(.secondary) }
+                        Button(state.running ? "退出并更新" : "更新至 " + update.version) {
+                            center.install(tool,quitFirst:state.running)
+                        }.disabled(state.busy != nil || !tool.supported)
                     }
                 }
                 if let error = state.checkError, !state.checking {

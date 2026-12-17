@@ -29,7 +29,8 @@ final class LifeScene {
 
     private func prop(_ name: String, on parent: SCNNode) -> SCNNode {
         if let node = props[name] { return node }
-        let root = name == "clear" ? BuiltinAccessory.coolSunglasses.makeNode() : SCNNode()
+        let root = SCNNode()
+        if name == "clear" { root.addChildNode(BuiltinAccessory.roundGlasses.makeNode()) }
         for (hex,data) in Self.meshes[name] ?? [:] {
             guard let rgb = Int(hex, radix: 16), data.count % 72 == 0 else { continue }
             func source(_ semantic: SCNGeometrySource.Semantic, _ offset: Int) -> SCNGeometrySource {

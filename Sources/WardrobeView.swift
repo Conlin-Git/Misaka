@@ -9,6 +9,7 @@ struct WardrobeStudio:View {
     let hasSkirt:Bool
     @State private var editing:String?
     @State private var removing:WardrobeItem?
+    @State private var renaming: OutfitPreset?
     @State private var savingPreset = false
     @State private var newPresetName = ""
 
@@ -20,6 +21,7 @@ struct WardrobeStudio:View {
             HStack {
                 Text("服装").font(.headline)
                 Spacer()
+                Button("恢复默认穿搭") { studio.resetOutfit() }.controlSize(.small)
                 Menu {
                     Button("单文件服饰分享包（.otoha-outfit）…"){studio.importWardrobe(.package)}
                     Divider()
@@ -54,20 +56,27 @@ struct WardrobeStudio:View {
                     Text("套装预设").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("存为套装…") {
+                        renaming = nil
                         newPresetName = ""
                         savingPreset = true
                     }.controlSize(.small)
                         .popover(isPresented: $savingPreset, arrowEdge: .bottom) {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("保存当前穿搭为套装").font(.headline)
+                                Text(renaming == nil ? "保存当前穿搭为套装" : "重命名套装").font(.headline)
                                 TextField("套装名称（如：舞台装）", text: $newPresetName).frame(width: 190)
                                 HStack {
                                     Spacer()
                                     Button("取消") { savingPreset = false }
                                     Button("保存") {
-                                        studio.saveCurrentAsPreset(name: newPresetName)
+                                        let name = newPresetName.trimmingCharacters(in:.whitespacesAndNewlines)
+                                        guard !name.isEmpty else { return }
+                                        if var preset = renaming {
+                                            preset.name = name
+                                            studio.library.updateOutfitPreset(preset,profile:studio.draft.id)
+                                        } else { studio.saveCurrentAsPreset(name:name) }
                                         savingPreset = false
-                                    }.buttonStyle(.borderedProminent)
+                                    }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                                        .disabled(newPresetName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                                 }
                             }.padding(12)
                         }
@@ -84,11 +93,21 @@ struct WardrobeStudio:View {
                             .tint(active ? .accentColor : nil)
                             .contextMenu {
                                 if !preset.isBuiltin {
+                                    Button("重命名…") {
+                                        renaming = preset
+                                        newPresetName = preset.name
+                                        savingPreset = true
+                                    }
+                                    Button("用当前穿搭覆盖") {
+                                        var updated = preset
+                                        updated.outfit = studio.draft.outfit ?? Outfit()
+                                        studio.library.updateOutfitPreset(updated,profile:studio.draft.id)
+                                    }
                                     Button("删除套装", role: .destructive) { studio.deletePreset(preset) }
                                 }
                             }
                         }
-                    }
+                    }.background(HorizontalWheelBridge())
                 }
             }
             List {
@@ -123,7 +142,7 @@ struct WardrobeStudio:View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             HStack {
                 Spacer()
-                Button("应用到桌面"){studio.apply()}.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                DraftControls(studio:studio)
             }
         }
         .confirmationDialog("移除服饰？",isPresented:Binding(get:{removing != nil},set:{if !$0 {removing=nil}}),
@@ -257,6 +276,7 @@ private struct WardrobeEditor:View {
             }
         }
         Section("对齐") {
+            Button("重置偏移和大小") { offset = [0,0,0]; size = 1; commitFit() }
             ForEach(0..<3,id:\.self) {axis in
                 Slider(value:$offset[axis],in:-10...10,onEditingChanged:{if !$0 {commitFit()}}) {
                     Text(["左右","上下","前后"][axis])
@@ -310,6 +330,13 @@ private struct WardrobeEditor:View {
     }
     @ViewBuilder private var accessory:some View {
         Section("位置") {
+            Button("重置偏移、旋转和大小") {
+                guard var next = item else { return }
+                next.spec.position = nil
+                next.spec.rotation = nil
+                next.spec.scale = nil
+                studio.update(next)
+            }
             Picker("挂在",selection:spec(\.bone,"Head")) {
                 ForEach(bones,id:\.self) {Text(WardrobeBones.title($0)).tag(Optional($0))}
             }

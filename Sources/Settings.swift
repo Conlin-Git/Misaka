@@ -14,6 +14,23 @@ final class Studio:ObservableObject {
     private var selection=UUID()
     @Published private var profile:Profile
     private var previewYaw:Float
+    var hasUnsavedChanges: Bool { draft != library.profile(library.active) }
+    @Published private(set) var previewPaused = false
+    private var pausedAt = 0.0, pauseDuration = 0.0
+    func togglePreview() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if previewPaused { pauseDuration += now - pausedAt } else { pausedAt = now }
+        previewPaused.toggle()
+    }
+    func tickPreview(_ now: Double) {
+        if !previewPaused { presentedPreview?.tick(now - pauseDuration) }
+    }
+    func syncDesktopYaw(_ yaw: Float) {
+        previewYaw = yaw
+        preview?.setCameraYaw(yaw)
+    }
+    func revert() { choose(library.profile(library.active)) }
+    func resetOutfit() { draft.outfit = nil; dressPreview() }
     var draft:Profile {
         get {
             var result=profile
@@ -49,7 +66,15 @@ final class Studio:ObservableObject {
         guard preview==nil else {return}
         let view=PetView(character:Character(sharing:character))
         view.preview=true
-        view.onCamera={ [weak self] yaw in self?.previewYaw=yaw }
+        view.horizontalOnly = { [weak self] in self?.library.horizontalRotation ?? true }
+        view.onCamera={ [weak self] yaw in
+            guard let self else { return }
+            let changed = self.hasUnsavedChanges
+            self.previewYaw = yaw
+            if changed != self.hasUnsavedChanges {
+                DispatchQueue.main.async { [weak self] in self?.objectWillChange.send() }
+            }
+        }
         view.onAction={ [weak self] a in self?.play(a.rawValue) }
         view.onDressed={ [weak self,weak view] in
             guard let self,let view,self.preview === view,view.outfitSettled else {return}
@@ -64,10 +89,16 @@ final class Studio:ObservableObject {
         // character has no complete outfit until its own dress job finishes.
         presentedPreview=nil
         garmentStatus=[:]
+        previewPaused = false; pauseDuration = 0
         preview?.show(model,profile:profile)
         draft=profile;loading=false
         wardrobe=library.wardrobe(profile.id)
         dressPreview()
+        // Re-selecting the same outfit skips the dress job and its completion callback.
+        if let preview, preview.outfitSettled {
+            garmentStatus = preview.garmentStatus
+            presentedPreview = preview
+        }
     }
     // MARK: Wardrobe
     private func dressPreview() {preview?.dress(draft.outfit,items:wardrobe)}
@@ -239,7 +270,8 @@ final class Studio:ObservableObject {
         guard !loading,let preview,preview.animated,let a=PetAction(rawValue:id) else{return}
         if action != id {action=id}
         library.noteRecent(id)
-        preview.play(a,at:ProcessInfo.processInfo.systemUptime)
+        if previewPaused { togglePreview() }
+        preview.play(a,at:ProcessInfo.processInfo.systemUptime - pauseDuration)
     }
     func importModel(){
         let picker=NSOpenPanel();picker.allowedContentTypes=[UTType(filenameExtension:"fbx") ?? .data]
@@ -278,6 +310,29 @@ final class Studio:ObservableObject {
     }
     func apply(){guard !loading,let preview else{return};onApply?(draft,preview.imported)}
 }
+struct DraftControls: View {
+    @ObservedObject var studio: Studio
+    @State private var feedback: UUID?
+    var body: some View {
+        let changed = studio.hasUnsavedChanges
+        HStack(spacing:8) {
+            if changed {
+                Text("尚未应用").font(.caption).foregroundStyle(.orange)
+                Button("还原") { studio.revert() }
+            } else if feedback != nil {
+                Label("已应用到桌面",systemImage:"checkmark").font(.caption).foregroundStyle(.green)
+            }
+            Button(changed ? "应用到桌面" : "已同步") {
+                studio.apply()
+                if !studio.hasUnsavedChanges { feedback = UUID() }
+            }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!changed || studio.loading)
+        }.task(id:feedback) {
+            guard feedback != nil else { return }
+            do { try await Task.sleep(nanoseconds:1_500_000_000); feedback = nil } catch {}
+        }
+    }
+}
+
 private struct PreviewSurface:NSViewRepresentable {
     let surface:PetView
     func makeNSView(context:Context)->PetView {surface}
@@ -293,10 +348,11 @@ private struct SettingsLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 8) {
             configuration.icon
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
+                .font(.system(size: 15, weight: .medium))
+                .symbolRenderingMode(.monochrome)
+                .foregroundStyle(.primary)
+                .opacity(0.8)
                 .frame(width: 22, height: 22)
-                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6))
             configuration.title.foregroundStyle(.primary)
         }
     }
@@ -382,15 +438,29 @@ struct SettingsView:View {
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)){_ in login=SMAppService.mainApp.status}
     }
 
+    private func confirmDraftSwitch() -> Bool {
+        guard studio.hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "切换角色前要应用当前更改吗？"
+        alert.addButton(withTitle:"应用并切换")
+        alert.addButton(withTitle:"放弃更改")
+        alert.addButton(withTitle:"取消").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: studio.apply(); return !studio.hasUnsavedChanges
+        case .alertSecondButtonReturn: return true
+        default: return false
+        }
+    }
+
     private func characterColumn(_ preview:PetView)->some View {
         VStack(alignment:.leading,spacing:10){
             HStack(spacing:6) {
-                Picker("角色",selection:Binding(get:{studio.draft.id},set:{studio.choose(library.profile($0))})) {
+                Picker("角色",selection:Binding(get:{studio.draft.id},set:{if confirmDraftSwitch() { studio.choose(library.profile($0)) }})) {
                     ForEach(library.profiles){Text($0.name).tag($0.id)}
                 }.labelsHidden()
                 // Import, bone mapping and removal share one menu instead of three buttons.
                 Menu {
-                    Button(library.importing ? "导入中…" : "导入 FBX 角色…"){studio.importModel()}.disabled(library.importing)
+                    Button(library.importing ? "导入中…" : "导入 FBX 角色…"){if confirmDraftSwitch() { studio.importModel() }}.disabled(library.importing)
                     if preview.imported?.joints.isEmpty == false {Button("骨骼映射…"){showMap=true}}
                     let imported=library.profiles.filter {$0.id != "original"}
                     if !imported.isEmpty {
@@ -407,11 +477,22 @@ struct SettingsView:View {
                 RoundedRectangle(cornerRadius:14).fill(Color(nsColor:.controlBackgroundColor))
                 if let surface=studio.presentedPreview {
                     PreviewSurface(surface:surface)
+                        .overlay(alignment:.bottom) {
+                            HStack(spacing:14) {
+                                Button { surface.resetView() } label: { Image(systemName:"arrow.counterclockwise") }
+                                    .help("恢复正面视角").accessibilityLabel("恢复正面视角")
+                                Button { studio.togglePreview() } label: {
+                                    Image(systemName:studio.previewPaused ? "play.fill" : "pause.fill")
+                                }.help(studio.previewPaused ? "继续预览" : "暂停预览")
+                                    .accessibilityLabel(studio.previewPaused ? "继续预览" : "暂停预览")
+                            }.buttonStyle(.plain).padding(.horizontal,14).padding(.vertical,7)
+                                .background(.regularMaterial,in:Capsule()).padding(.bottom,8)
+                        }
                 } else if !studio.loading {
                     ProgressView().controlSize(.small).accessibilityLabel("正在准备服装")
                 }
             }
-            Text(preview.animated ? "点动作即可预览 · 滚轮或触控板横滑旋转" : "当前为静态展示。播放动作需要已蒙皮的人形骨架和完整映射。")
+            Text(preview.animated ? "点动作预览 · 横滑或 ⌥ 滚动旋转" : "当前为静态展示。播放动作需要已蒙皮的人形骨架和完整映射。")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -531,6 +612,7 @@ struct SettingsView:View {
             Toggle("点击时回应", isOn:$library.clickReplies)
         }
         Section("互动") {
+            Toggle("仅横向滚动旋转视角（按住 ⌥ 可纵向滚动）",isOn:$library.horizontalRotation)
             Toggle("摸头、握手、拖动时有反应", isOn:$library.touchReactions)
             Toggle("偶尔跳到当前窗口上坐一会儿", isOn:$library.perch)
             Text("把文字拖到人物身上，每行会记成一条待办。").font(.caption).foregroundStyle(.secondary)
@@ -598,7 +680,7 @@ struct SettingsView:View {
             }
         }
         Section("成就进度") {
-            ForEach(CompanionMilestone.evaluate(stats)) { m in
+            ForEach(CompanionMilestone.evaluate(stats) + stats.longTermMilestones) { m in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Image(systemName: m.unlocked ? "checkmark.seal.fill" : "lock.fill")
@@ -659,6 +741,9 @@ private struct ActionStudio:View {
                 Text("桌面轮播").font(.headline)
                 Text("\(rotation.count)/\(Profile.slotCount)").monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
+                Button("清空") { studio.draft.slots = Profile.paddedSlots([]) }.controlSize(.small).disabled(rotation.isEmpty)
+            }
+            HStack {
                 Text("自动模式下每隔").font(.caption).foregroundStyle(.secondary)
                 Picker("自动播放间隔",selection:$library.autoPlaySeconds) {
                     ForEach(Library.autoPlayChoices,id:\.self) {seconds in
@@ -686,13 +771,14 @@ private struct ActionStudio:View {
                     Label("固定：\(pinned.title)",systemImage:"pin.fill").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     Button("取消固定"){studio.draft.pinnedAction=nil}.controlSize(.small)
                 }
-                Button("应用到桌面"){studio.apply()}.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                DraftControls(studio:studio)
             }
         }
     }
 }
 
 private struct ActionRow:View {
+    @State private var hovered = false
     let action:PetAction
     let selected:Bool, inRotation:Bool, pinned:Bool, animated:Bool, canAdd:Bool, favorite:Bool
     let subject:ActionThumbnails.Subject
@@ -705,18 +791,23 @@ private struct ActionRow:View {
                     Image(systemName:selected ? "play.circle.fill":"play.circle").foregroundStyle(selected ? Color.accentColor:.secondary)
                     Text(action.title).lineLimit(1)
                     if pinned {Image(systemName:"pin.fill").imageScale(.small).foregroundStyle(.secondary)}
-                    if favorite {Image(systemName:"star.fill").imageScale(.small).foregroundStyle(.yellow).accessibilityLabel("已收藏")}
                     Spacer(minLength:4)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).disabled(!animated).help("预览「\(action.title)」")
+            Button {
+                studio.library.setFavorite(action.rawValue,profile:studio.draft.id,on:!favorite)
+            } label: {
+                Image(systemName:favorite ? "star.fill" : "star").foregroundStyle(favorite ? Color.yellow : .secondary)
+            }.buttonStyle(.plain).opacity(hovered || favorite ? 1 : 0)
+                .accessibilityLabel(favorite ? "取消收藏" : "收藏").help(favorite ? "取消收藏" : "收藏")
             Button {
                 if inRotation {studio.removeFromRotation(action.rawValue)} else {studio.addToRotation(action.rawValue)}
             } label: {
                 Image(systemName:inRotation ? "checkmark.circle.fill":"plus.circle")
                     .foregroundStyle(inRotation ? Color.accentColor:.secondary)
             }.buttonStyle(.plain).disabled(!inRotation && !canAdd)
-                .help(inRotation ? "移出桌面轮播" : "加入桌面轮播").accessibilityLabel(inRotation ? "移出桌面轮播" : "加入桌面轮播")
-        }.padding(.horizontal,8).frame(height:38)
+                .help(inRotation ? "移出桌面轮播" : (canAdd ? "加入桌面轮播" : "桌面轮播已满（30/30）")).accessibilityLabel(inRotation ? "移出桌面轮播" : "加入桌面轮播")
+        }.padding(.horizontal,8).frame(height:38).onHover { hovered = $0 }
             .background(selected ? Color.accentColor.opacity(0.12):.clear,in:RoundedRectangle(cornerRadius:5))
             .contextMenu {
                 Button("预览"){studio.play(action.rawValue)}.disabled(!animated)
@@ -774,7 +865,7 @@ private struct CategoryBar:View {
 }
 
 /// Translates vertical mouse-wheel scrolling into horizontal scrolling for the enclosing horizontal NSScrollView.
-private struct HorizontalWheelBridge: NSViewRepresentable {
+struct HorizontalWheelBridge: NSViewRepresentable {
     final class Coordinator {
         weak var scrollView: NSScrollView?
         var monitor: Any?
@@ -945,6 +1036,7 @@ private struct ActionChoices:View {
     }
 }
 private struct AboutView:View {
+    @State private var copied: UUID?
     let library:Library
     let update:()->Void
     @State private var exporting=false
@@ -978,10 +1070,14 @@ private struct AboutView:View {
                             Button {
                                 let pasteboard=NSPasteboard.general
                                 pasteboard.clearContents()
-                                pasteboard.setString(projectURL.absoluteString,forType:.string)
+                                if pasteboard.setString(projectURL.absoluteString,forType:.string) { copied = UUID() }
                             } label: {
-                                Image(systemName:"doc.on.doc").accessibilityLabel("复制项目地址")
-                            }.buttonStyle(.borderless).help("复制项目地址")
+                                if copied != nil { Text("已复制").font(.caption) }
+                                else { Image(systemName:"doc.on.doc").accessibilityLabel("复制项目地址") }
+                            }.buttonStyle(.borderless).help("复制项目地址").task(id:copied) {
+                                guard copied != nil else { return }
+                                do { try await Task.sleep(nanoseconds:1_500_000_000); copied = nil } catch {}
+                            }
                         }
                     }
                     infoRow("问题反馈") {Link("GitHub Issues",destination:projectURL.appendingPathComponent("issues"))}
@@ -1056,6 +1152,8 @@ private struct TasksView: View {
     @State private var title = ""
     @State private var edit: PetTask?
     @State private var reminderEdit: ReminderRequest?
+    @State private var undoTask: PetTask?
+    @State private var calendarAllowed = CalendarWatch.authorized
 
     var body: some View {
         let alarms = library.tasks.filter(\.isAlarm)
@@ -1096,6 +1194,29 @@ private struct TasksView: View {
                     Label("添加提醒…", systemImage: "plus")
                 }.buttonStyle(.borderedProminent)
             }
+        }
+        .safeAreaInset(edge:.bottom) {
+            if let task = undoTask {
+                HStack {
+                    Text("已完成「\(task.title)」").lineLimit(1)
+                    Spacer()
+                    Button("撤销") {
+                        if var current = library.tasks.first(where:{ $0.id == task.id && $0.done }) {
+                            current.done = false
+                            current.delivered = task.delivered
+                            library.set(current)
+                        }
+                        undoTask = nil
+                    }
+                }.padding(.horizontal,16).padding(.vertical,8).background(.regularMaterial)
+            }
+        }
+        .task(id:undoTask?.id) {
+            guard undoTask != nil else { return }
+            do { try await Task.sleep(nanoseconds:3_000_000_000); undoTask = nil } catch {}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            calendarAllowed = CalendarWatch.authorized
         }
         .sheet(item: $edit) { task in TaskEditor(library: library, original: task, task: task) }
         .sheet(item: $reminderEdit) { request in ReminderEditor(library: library, target: request.task) }
@@ -1138,7 +1259,9 @@ private struct TasksView: View {
             }
             Section("系统通知") {
                 LabeledContent("macOS 通知") {
-                    Button("允许退出后通知…",action:notify)
+                    Text(library.notificationStatus).foregroundStyle(.secondary)
+                    if library.notificationStatus == "未授权" { Button("允许通知…",action:notify) }
+                    Link("系统设置",destination:URL(string:"x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
                 }
             }
         }.formStyle(.grouped)
@@ -1147,6 +1270,12 @@ private struct TasksView: View {
     private var wellnessSettings: some View {
         Form {
             Section("日历") {
+                HStack {
+                    Text("日历权限")
+                    Spacer()
+                    Text(calendarAllowed || CalendarWatch.authorized ? "已允许" : "未授权").foregroundStyle(.secondary)
+                    Link("系统设置",destination:URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")!)
+                }
                 Toggle("日程开始前提醒", isOn:$library.calendarAlerts)
                 if library.calendarAlerts {
                     Picker("提前", selection:$library.calendarLead) {
@@ -1185,7 +1314,7 @@ private struct TasksView: View {
                     if let plan=current.reminder, plan.repeats { current.due=plan.nextDate(after:now) ?? due }
                     else { current.delivered=true }
                 }
-                library.set(current)
+                if library.set(current) { undoTask = current.done ? task : nil }
             } label: {
                 Image(systemName:task.done ? "checkmark.circle.fill" : "circle")
                     .font(.system(size:17))
@@ -1278,7 +1407,8 @@ struct ReminderEditor:View {
     private var textValid:Bool {target?.isAlarm != false || !text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty}
 
     private var plan:ReminderPlan? {
-        guard let h=Int(hour),(0...23).contains(h),let m=Int(minute),(0...59).contains(m) else {return nil}
+        guard hour.count <= 2, minute.count <= 2, (hour + minute).allSatisfy({ $0.isASCII && $0.isNumber }),
+              let h=Int(hour),(0...23).contains(h),let m=Int(minute),(0...59).contains(m) else {return nil}
         return ReminderPlan(hour:h,minute:m,weekdays:repeatDays,duration:duration,action:action.isEmpty ? nil:action)
     }
 
@@ -1294,6 +1424,9 @@ struct ReminderEditor:View {
                     Text(":").foregroundStyle(.secondary)
                     timeField("分钟",value:$minute)
                 }.font(.system(size:44,weight:.medium,design:.monospaced))
+                if plan == nil {
+                    Text("请输入 0–23 的小时和 0–59 的分钟").font(.caption).foregroundStyle(.orange)
+                }
                 Text(repeatDays.isEmpty ? "单次提醒" : "每周重复").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth:.infinity).padding(.vertical,14)
                 .background(.quaternary,in:RoundedRectangle(cornerRadius:14))

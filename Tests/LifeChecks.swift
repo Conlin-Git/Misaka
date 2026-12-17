@@ -82,6 +82,21 @@ import UniformTypeIdentifiers
     for (weather,name) in [(Sky.rain,"rain"),(.clear,"clear"),(.snow,"snow")] {
         scene.sky = weather
         try sample(name)
+        if weather == .clear {
+            guard let glasses = character.head.childNode(withName:"life-clear",recursively:false),
+                  glasses.childNode(withName:BuiltinAccessory.roundGlasses.rawValue,recursively:false) != nil else {
+                throw PetError("晴天应佩戴文艺圆框眼镜")
+            }
+            try detail("晴天眼镜",center:character.head.simdWorldPosition+SIMD3(0,0.06,0),scale:0.15)
+            for manual in [BuiltinAccessory.coolSunglasses, .roundGlasses] {
+                view.dress(Outfit(accessories:[manual.rawValue]),items:[manual.makeWardrobeItem()])
+                advance(1)
+                try check(glasses.isHidden,"晴天不叠戴手动眼镜 "+manual.title)
+            }
+            view.dress(nil,items:[])
+            advance(1)
+            try check(!glasses.isHidden,"摘下手动眼镜后恢复晴天圆框眼镜")
+        }
         if weather == .rain {
             try checkCloud()
             try detail("handle",center:SIMD3(-0.144,0.91,0.12),scale:0.107)
@@ -92,6 +107,7 @@ import UniformTypeIdentifiers
     }
     scene.sky = .cloudy
     advance(15)
+    try check(character.head.childNode(withName:"life-clear",recursively:false)?.isHidden != false,"转阴后收起晴天眼镜")
     try capture(view,out.appendingPathComponent("cloud.png"))
     scene.sky = .thunder
     scene.wind = .demo
@@ -236,7 +252,7 @@ func checkLifeRules() throws {
                        (73,.snow),(80,.rain),(86,.snow),(99,.thunder),(999,.other)] {
         try check(Sky.resolve(code:code,daylight:true) == sky,"天气码 \(code)")
     }
-    try check(Sky.resolve(code:0,daylight:false) == .other,"夜晚不戴墨镜")
+    try check(Sky.resolve(code:0,daylight:false) == .other,"夜晚不自动戴晴天眼镜")
     prefs.simulate(.gale)
     try check(prefs.conditions().1.strong && prefs.conditions(at:Date().addingTimeInterval(21)).0 == nil,"离线天气到期")
     let west = Breeze(speed:40,gust:40,from:270), east = Breeze(speed:20,gust:55,from:90)

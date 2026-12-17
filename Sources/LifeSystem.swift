@@ -82,12 +82,15 @@ final class LifePreferences: ObservableObject {
     @Published var battery: Bool { didSet { defaults.set(battery, forKey: "life.battery") } }
     @Published var airPods: Bool { didSet { defaults.set(airPods, forKey: "life.airPods") } }
     @Published var routine: Bool { didSet { defaults.set(routine, forKey: "life.routine") } }
+    @Published var routineOffset: Int { didSet { defaults.set(routineOffset,forKey:"life.routineOffset") } }
+    func routineDate(_ date: Date) -> Date { date.addingTimeInterval(Double(routineOffset)*3600) }
     @Published var currentActivity = ""
     var preview: ((Routine) -> Void)?
     init(defaults: UserDefaults, session: URLSession = URLSession(configuration: .ephemeral)) {
         self.session = session
         battery = defaults.object(forKey: "life.battery") as? Bool ?? true
         airPods = defaults.object(forKey: "life.airPods") as? Bool ?? true
+        routineOffset = max(-2,min(2,defaults.integer(forKey:"life.routineOffset")))
         routine = defaults.object(forKey: "life.routine") as? Bool ?? true
         self.defaults = defaults
         enabled = defaults.bool(forKey: "life.weather")
@@ -157,9 +160,12 @@ final class LifePreferences: ObservableObject {
 
 enum Earwear: Equatable {
     case buds, pro, max
-    static func detect(_ name: String) -> Self? {
+    static func detect(_ name: String, bluetoothOutput: Bool = false) -> Self? {
         let key = name.lowercased().filter { !$0.isWhitespace }
-        guard key.contains("airpods") else { return nil }
+        guard !["speaker","soundbar","soundlink","音响","音箱","扬声器","homepod","车载","television"].contains(where:key.contains) else { return nil }
+        if !key.contains("airpods") {
+            return bluetoothOutput || ["sony","wh-","wf-","bose","beats","headphone","earbud","耳机"].contains(where:key.contains) ? .buds : nil
+        }
         if key.contains("airpodsmax") { return .max }
         return key.contains("airpodspro") ? .pro : .buds
     }
@@ -184,12 +190,18 @@ enum Earwear: Equatable {
             let transport = number(id, kAudioDevicePropertyTransportType)
             guard transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE,
                   number(id, kAudioDevicePropertyDeviceIsAlive) == 1 else { continue }
+            var streams = address(kAudioDevicePropertyStreams)
+            streams.mScope = kAudioDevicePropertyScopeOutput
+            var length: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(id,&streams,0,nil,&length) == noErr, length > 0 else { continue }
+            var names = [String]()
             for selector in [kAudioObjectPropertyModelName, kAudioObjectPropertyName] {
                 var property = address(selector), value: Unmanaged<CFString>?
                 var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
                 if AudioObjectGetPropertyData(id, &property, 0, nil, &size, &value) == noErr,
-                   let label = value?.takeRetainedValue() as String?, let model = detect(label) { return model }
+                   let label = value?.takeRetainedValue() as String? { names.append(label) }
             }
+            if !names.isEmpty, let model = detect(names.joined(separator:" "),bluetoothOutput:true) { return model }
         }
         return nil
     }
@@ -251,6 +263,7 @@ struct DailySchedule {
         case 9..<12: return .read
         case 12..<14: return .lunch
         case 14..<18: return .coffee
+        case 18..<20: return .play
         case 20..<23: return .pajamas
         case 23, 0..<6: return .sleep
         default: return .play
@@ -263,7 +276,7 @@ struct DailySchedule {
             previous = period
             next = now
         }
-        if now >= next && task != .play {
+        if now >= next {
             if task == .nap || task == .coffee { afternoonNap.toggle() }
             next = now + (task == .sleep ? task.duration : task == .read || task == .coffee || task == .nap ? 2700 : 86400)
             lastIdle = now
@@ -284,8 +297,13 @@ struct LifeSettings: View {
         Section("作息与设备") {
             Toggle("按本地时间自主生活", isOn: $life.routine)
             if life.routine {
+                Picker("作息时间", selection:$life.routineOffset) {
+                    Text("早起（提前 2 小时）").tag(2)
+                    Text("标准").tag(0)
+                    Text("夜猫子（推迟 2 小时）").tag(-2)
+                }
                 HStack {
-                    Text(life.currentActivity.isEmpty ? "早安伸展、读书、午餐、下午茶与夜间休息" : life.currentActivity)
+                    Text(life.currentActivity.isEmpty ? "早安伸展、读书、午餐、下午茶、傍晚娱乐与夜间休息" : life.currentActivity)
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Menu("体验作息") {
@@ -296,7 +314,7 @@ struct LifeSettings: View {
                 }
             }
             Toggle("电量低至 20% 时犯困，接上电源时打起精神", isOn: $life.battery)
-            Toggle("连接 AirPods 时戴上律动头戴耳机", isOn: $life.airPods)
+            Toggle("连接蓝牙耳机时戴上律动头戴耳机", isOn: $life.airPods)
         }
         Section("天气") {
             HStack {

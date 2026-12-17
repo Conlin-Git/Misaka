@@ -49,13 +49,14 @@ enum WindowProbe {
         fullScreen(covering:screen.frame,primaryTop:NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY)
     }
     /// Window owners that draw system chrome or screen-recording overlays and should not hide the pet.
+    private static let exact: Set<String> = [
+        "dock", "window server", "systemuiserver", "control center", "wallpaper",
+        "snipgo", "screencaptureui", "screenshot", "cleanshot x", "shottr"
+    ]
+
     static func isIgnoredFullScreenOwner(_ owner: String?) -> Bool {
         guard let owner else { return false }
         let lower = owner.lowercased()
-        let exact: Set<String> = [
-            "dock", "window server", "systemuiserver", "control center", "wallpaper",
-            "snipgo", "screencaptureui", "screenshot", "cleanshot x", "shottr"
-        ]
         return exact.contains(lower) || lower.contains("snipgo")
     }
     /// Safe to call off the main thread: takes the screen's frame and the primary screen's top edge rather than screens.
@@ -83,39 +84,53 @@ enum DisplayProbe {
 
 /// A camera or microphone in use anywhere usually means a call or a meeting.
 enum CallProbe {
-    static func active() -> Bool { cameraRunning() || microphoneRunning() }
+    static func audioProcesses() -> [AudioObjectID]? {
+        guard #available(macOS 14.2, *) else { return nil }
+        var address = AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyProcessObjectList,
+                                                 mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size) == noErr,
+              size > 0 else { return nil }
+        var processes = [AudioObjectID](repeating:0,count:Int(size)/MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&processes) == noErr else { return nil }
+        return processes
+    }
 
-    private static func microphoneRunning() -> Bool {
-        if #available(macOS 14.2, *), let running = processInputRunning() { return running }
+    static func active(processes: [AudioObjectID]? = audioProcesses()) -> Bool { cameraRunning() || microphoneRunning(processes) }
+
+    private static func microphoneRunning(_ processes: [AudioObjectID]?) -> Bool {
+        if #available(macOS 14.2, *), let running = processInputRunning(processes) { return running }
         return inputDeviceRunning()
     }
 
     /// Screen-recording and audio-capture utilities should not be mistaken for a voice/video call or meeting,
     /// so recording the desktop does not auto-hide the pet or disable dancing/actions.
+    private static let ignoredBundleIDs = [
+        "local.snipgo.app",
+        "com.apple.replayd",
+        "com.apple.screencaptureui",
+        "com.apple.screencapture",
+        "com.apple.quicktimeplayerx",
+        "com.obsproject.obs-studio",
+        "pl.maketheweb.cleanshotx",
+        "cc.maketheweb.cleanshotx",
+        "com.timpler.screenstudio",
+        "cc.ffitch.shottr",
+        "com.wulkano.kap",
+        "com.loom.desktop"
+    ]
+
+    private static let ignoredProcessNames: Set<String> = [
+        "snipgo", "replayd", "screencaptureui", "screencapture"
+    ]
+
     static func isIgnoredAudioInput(bundleID: String?, processName: String?) -> Bool {
         let bid = bundleID?.lowercased() ?? ""
         let name = processName?.lowercased() ?? ""
         if bid.contains("snipgo") || name.contains("snipgo") { return true }
-        let ignoredBundleIDs = [
-            "local.snipgo.app",
-            "com.apple.replayd",
-            "com.apple.screencaptureui",
-            "com.apple.screencapture",
-            "com.apple.quicktimeplayerx",
-            "com.obsproject.obs-studio",
-            "pl.maketheweb.cleanshotx",
-            "cc.maketheweb.cleanshotx",
-            "com.timpler.screenstudio",
-            "cc.ffitch.shottr",
-            "com.wulkano.kap",
-            "com.loom.desktop"
-        ]
         if !bid.isEmpty, ignoredBundleIDs.contains(where: { bid == $0 || bid.hasPrefix($0 + ".") }) {
             return true
         }
-        let ignoredProcessNames: Set<String> = [
-            "snipgo", "replayd", "screencaptureui", "screencapture"
-        ]
         return !name.isEmpty && ignoredProcessNames.contains(name)
     }
 
@@ -132,20 +147,15 @@ enum CallProbe {
     /// True when any process on the system is actively capturing audio input (the same signal as the
     /// macOS orange microphone indicator), independent of which input device it chose.
     @available(macOS 14.2, *)
-    private static func processInputRunning() -> Bool? {
-        var address = AudioObjectPropertyAddress(mSelector:kAudioHardwarePropertyProcessObjectList,
+    private static func processInputRunning(_ processes: [AudioObjectID]?) -> Bool? {
+        guard let processes else { return nil }
+        var address = AudioObjectPropertyAddress(mSelector:kAudioProcessPropertyIsRunningInput,
                                                  mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
-        var size = UInt32(0)
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size) == noErr,
-              size > 0 else { return nil }
-        var processes = [AudioObjectID](repeating:0,count:Int(size)/MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject),&address,0,nil,&size,&processes) == noErr else { return nil }
         let selfPID = ProcessInfo.processInfo.processIdentifier
         var pidAddr = AudioObjectPropertyAddress(mSelector:kAudioProcessPropertyPID,
                                                  mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
         var bundleAddr = AudioObjectPropertyAddress(mSelector:kAudioProcessPropertyBundleID,
                                                     mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
-        address.mSelector = kAudioProcessPropertyIsRunningInput
         return processes.contains { process in
             var running = UInt32(0)
             var got = UInt32(MemoryLayout<UInt32>.size)
@@ -280,7 +290,7 @@ final class HotKeys {
 final class CalendarWatch {
     private let store = EKEventStore()
     private var timer: Timer?
-    private var announced = Set<String>()
+    private var announced = [String:Date]()
     var lead = 10
     var onEvent: ((String, Int) -> Void)?
 
@@ -304,28 +314,29 @@ final class CalendarWatch {
     func stop() { timer?.invalidate(); timer = nil }
     func check(now: Date = Date()) {
         guard Self.authorized else { return }
+        announced = announced.filter { $0.value > now }
         let horizon = now.addingTimeInterval(Double(lead)*60)
         let predicate = store.predicateForEvents(withStart:now,end:horizon.addingTimeInterval(60),calendars:nil)
         for event in store.events(matching:predicate) where !event.isAllDay && event.startDate > now && event.startDate <= horizon {
             let key = (event.eventIdentifier ?? event.title ?? "")+"@\(event.startDate.timeIntervalSince1970)"
-            guard announced.insert(key).inserted else { continue }
+            guard announced[key] == nil else { continue }
+            announced[key] = event.endDate ?? event.startDate
             let minutes = max(1,Int((event.startDate.timeIntervalSince(now)/60).rounded()))
             onEvent?(event.title?.isEmpty == false ? event.title! : "日程",minutes)
         }
-        if announced.count > 200 { announced.removeAll() }
     }
 }
 
 /// Frame clock on the refresh of one display. A window display link follows the slowest
 /// screen when refresh rates differ (a 30 Hz monitor held a 120 Hz built-in panel to 30),
 /// so the clock binds to the display that shows the pet and follows it between screens.
-/// Below `timerBelow` fps (the hidden pet) a plain timer ticks instead, so the display link
+/// Below `timerBelow` fps (idle or hidden) a plain timer ticks instead, so the display link
 /// does not wake at the full refresh rate only to skip almost every frame.
 /// A display link stops calling back while its display sleeps, is mirrored or is being
 /// reconfigured, which froze the pet mid-action on some Macs until the link came back.
 /// A watchdog notices the silence and ticks from a timer until the link resumes.
 final class DisplayClock {
-    static let timerBelow: Float = 10
+    static let timerBelow: Float = 20
     /// Silence of the display link, in seconds, before the fallback timer takes over.
     static let stallLimit = 0.3
     private var link: CVDisplayLink?
@@ -343,13 +354,12 @@ final class DisplayClock {
 
     init(display: CGDirectDisplayID?, _ tick: @escaping () -> Void) {
         self.tick = tick
-        startWatchdog()
         // A display that went away between reading its id and binding to it fails to bind; follow the active displays instead.
         if let display, CVDisplayLinkCreateWithCGDisplay(display,&link) == kCVReturnSuccess, link != nil {} else {
             link = nil
             CVDisplayLinkCreateWithActiveCGDisplays(&link)
         }
-        guard let link else { return }
+        guard let link else { setRate(30); return }
         CVDisplayLinkSetOutputHandler(link) { [weak self] _,_,_,_,_ in
             guard let self else { return kCVReturnSuccess }
             let now = ProcessInfo.processInfo.systemUptime
@@ -369,7 +379,7 @@ final class DisplayClock {
             }
             return kCVReturnSuccess
         }
-        CVDisplayLinkStart(link)
+        setRate(30)
     }
     private func startWatchdog() {
         let watchdog = Timer(timeInterval:0.25,repeats:true) { [weak self] _ in self?.checkLink() }
@@ -414,23 +424,29 @@ final class DisplayClock {
         // A running fallback keeps its old interval; the watchdog restarts it at the new rate if the link is still silent.
         endFallback()
         lock.lock(); linkHeard = ProcessInfo.processInfo.systemUptime; lock.unlock()
-        guard let link else { return }
-        if fps < Self.timerBelow {
-            if CVDisplayLinkIsRunning(link) { CVDisplayLinkStop(link) }
-            timer?.invalidate()
-            let every = 1/Double(max(1,fps))
-            let timer = Timer(timeInterval:every,repeats:true) { [weak self] _ in
-                guard let self else { return }
-                self.lock.lock(); self.last = ProcessInfo.processInfo.systemUptime; self.lock.unlock()
-                self.tick()
-            }
-            timer.tolerance = every*0.1
-            RunLoop.main.add(timer,forMode:.common)
-            self.timer = timer
-        } else {
-            timer?.invalidate(); timer = nil
+        if let link, fps >= Self.timerBelow {
             if !CVDisplayLinkIsRunning(link) { CVDisplayLinkStart(link) }
+            if CVDisplayLinkIsRunning(link) {
+                timer?.invalidate(); timer = nil
+                if watchdog == nil { startWatchdog() }
+                return
+            }
         }
+        watchdog?.invalidate(); watchdog = nil
+        if let link, CVDisplayLinkIsRunning(link) { CVDisplayLinkStop(link) }
+        startTimer(fps)
+    }
+    private func startTimer(_ fps: Float) {
+        timer?.invalidate()
+        let every = 1/Double(max(1,fps))
+        let timer = Timer(timeInterval:every,repeats:true) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock(); self.last = ProcessInfo.processInfo.systemUptime; self.lock.unlock()
+            self.tick()
+        }
+        timer.tolerance = every*0.1
+        RunLoop.main.add(timer,forMode:.common)
+        self.timer = timer
     }
     func stop() {
         stopped = true

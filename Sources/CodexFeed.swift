@@ -15,6 +15,46 @@ struct CodexFeed {
         let event: CodexEvent
         let ordinal: Int64
     }
+    private struct Stamp: Equatable {
+        let inode: ino_t, size: off_t
+        let seconds: Int, nanos: Int
+        init?(_ path: String) {
+            var info = stat()
+            guard stat(path,&info) == 0 else { return nil }
+            inode = info.st_ino
+            size = info.st_size
+            seconds = info.st_mtimespec.tv_sec
+            nanos = info.st_mtimespec.tv_nsec
+        }
+    }
+    private var directoryStamp: Stamp?
+    private var databases: (URL,URL)?
+    private var snapshot: [Stamp?]?
+    private var nextTransition = Date.distantFuture
+
+    private mutating func locateDatabases() -> (URL,URL)? {
+        let stamp = Stamp(home.path)
+        if stamp == directoryStamp { return databases }
+        guard let files = try? FileManager.default.contentsOfDirectory(atPath:home.path) else { return nil }
+        func latest(_ prefix: String) -> URL? {
+            let versions = files.compactMap { name -> Int? in
+                guard name.hasPrefix(prefix), name.hasSuffix(".sqlite") else { return nil }
+                let number = name.dropFirst(prefix.count).dropLast(7)
+                guard let value = Int(number), value >= 0, String(value) == number else { return nil }
+                return value
+            }
+            return versions.max().map { home.appendingPathComponent(prefix + String($0) + ".sqlite") }
+        }
+        directoryStamp = stamp
+        guard let history = latest("thread_history_"), let state = latest("state_") else {
+            databases = nil
+            return nil
+        }
+        if history != databases?.0 || state != databases?.1 { snapshot = nil }
+        databases = (history,state)
+        return databases
+    }
+
     private var seen = [UUID:Cursor]()
     private let sinceMS: Int64
     private var since: Int64 { sinceMS/1000 }
@@ -41,8 +81,13 @@ struct CodexFeed {
     mutating func poll(now: Date = Date()) -> [Update]? {
         var db: OpaquePointer?, attach: OpaquePointer?, query: OpaquePointer?
         defer { sqlite3_finalize(query); sqlite3_finalize(attach); sqlite3_close(db) }
-        let history = home.appendingPathComponent("thread_history_1.sqlite")
-        let state = home.appendingPathComponent("state_5.sqlite")
+        guard let (history,state) = locateDatabases() else { return nil }
+        let files = [Stamp(history.path),Stamp(history.path+"-wal"),Stamp(state.path),Stamp(state.path+"-wal")]
+        guard files[0] != nil, files[2] != nil else { snapshot = nil; return nil }
+        // The start → working transition can happen without a database write.
+        if snapshot == files && now < nextTransition { return [] }
+        snapshot = nil
+        var transition = Date.distantFuture
         guard sqlite3_open_v2(history.path,&db,SQLITE_OPEN_READONLY | SQLITE_OPEN_URI,nil) == SQLITE_OK,
               sqlite3_prepare_v2(db,"ATTACH DATABASE ? AS catalog",-1,&attach,nil) == SQLITE_OK,
               sqlite3_bind_text(attach,1,state.absoluteString+"?mode=ro",-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self)) == SQLITE_OK,
@@ -102,6 +147,9 @@ struct CodexFeed {
             case "interrupted": event = .interrupted
             default: continue
             }
+            if event == .start {
+                transition = min(transition,Date(timeIntervalSince1970:Double(sqlite3_column_int64(query,3))+5))
+            }
             let cursor = Cursor(turn:turn,event:event,ordinal:ordinal)
             next[thread] = cursor
             guard cursor != previous else { continue }
@@ -113,6 +161,8 @@ struct CodexFeed {
                                   preview:message ? string(10).flatMap(Self.excerpt) : nil,newMessage:message))
         }
         guard result == SQLITE_DONE else { return nil }
+        snapshot = files
+        nextTransition = transition
         seen = next
         return changes
     }

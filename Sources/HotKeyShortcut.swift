@@ -4,12 +4,14 @@ import SwiftUI
 
 /// The actions that can have a system-wide shortcut.
 enum HotKeyAction: String, CaseIterable, Identifiable {
-    case toggle, home, nextDance
+    case toggle, home, nextDance, quietHour, quickTask
     var id: String { rawValue }
     var title: String {
         switch self {
         case .toggle: return "显示或隐藏桌宠"
         case .home: return "移回屏幕右下角"
+        case .quickTask: return "快速记待办"
+        case .quietHour: return "临时勿扰 1 小时"
         case .nextDance: return "换下一支舞"
         }
     }
@@ -18,6 +20,8 @@ enum HotKeyAction: String, CaseIterable, Identifiable {
         switch self {
         case .toggle: return HotKeyShortcut(key:kVK_ANSI_M,modifiers:controlKey|optionKey)
         case .home: return HotKeyShortcut(key:kVK_ANSI_M,modifiers:controlKey|optionKey|shiftKey)
+        case .quickTask: return HotKeyShortcut(key:kVK_ANSI_T,modifiers:controlKey|optionKey)
+        case .quietHour: return HotKeyShortcut(key:kVK_ANSI_Q,modifiers:controlKey|optionKey)
         case .nextDance: return HotKeyShortcut(key:kVK_ANSI_N,modifiers:controlKey|optionKey)
         }
     }
@@ -151,6 +155,8 @@ struct ShortcutRecorder: View {
                     Text(recording ? "按下新的组合键…" : (shortcut?.title ?? "未设置"))
                         .monospacedDigit().frame(minWidth:112)
                         .foregroundStyle(recording || shortcut == nil ? Color.secondary : Color.primary)
+                }.overlay {
+                    if recording { RoundedRectangle(cornerRadius:6).stroke(Color.accentColor,lineWidth:2).allowsHitTesting(false) }
                 }.help(recording ? "按 Esc 取消" : "点按后按下新的组合键")
                     .accessibilityLabel("\(action.title)的快捷键")
                     .accessibilityValue(shortcut?.title ?? "未设置")
@@ -169,6 +175,9 @@ struct ShortcutRecorder: View {
             if let hint { Text(hint).font(.caption).foregroundStyle(.orange) }
         }
         .onChange(of:library.recordingHotKey) { current in if current != action { removeMonitor() } }
+        .onReceive(NotificationCenter.default.publisher(for:NSWindow.didResignKeyNotification)) { _ in
+            if recording { stop() }
+        }
         .onDisappear { stop() }
     }
 
@@ -176,8 +185,9 @@ struct ShortcutRecorder: View {
         hint = nil
         library.recordingHotKey = action
         removeMonitor()
-        monitor = NSEvent.addLocalMonitorForEvents(matching:.keyDown) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown]) { event in
             guard library.recordingHotKey == action else { return event }
+            guard event.type == .keyDown else { stop(); return event }
             let shortcut = HotKeyShortcut(event:event)
             if shortcut.key == kVK_Escape && shortcut.modifiers == 0 { stop(); return nil }
             guard shortcut.hasCommandModifier else {

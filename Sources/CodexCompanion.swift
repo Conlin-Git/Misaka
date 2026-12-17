@@ -114,54 +114,77 @@ struct CodexHooks {
         return ["hooks":[["type":"command", "command":command, "async":true, "timeout":2] as Object]]
     }
 
+    private var settings: HookSettings {
+        HookSettings(file:file,groups:Dictionary(uniqueKeysWithValues:CodexHook.allCases.map { ($0.rawValue,group()) }))
+    }
+
+    func installed() throws -> Set<CodexHook> {
+        Set(try settings.installed().compactMap(CodexHook.init(rawValue:)))
+    }
+    func setEnabled(_ enabled: Bool) throws { try settings.setEnabled(enabled) }
+}
+
+/// Both integrations preserve unrelated groups and remove only exact matches.
+struct HookSettings {
+    typealias Object = [String:Any]
+    let file: URL
+    let groups: [String:Object]
+
+    static func claude(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Self {
+        let events = ["UserPromptSubmit":"start", "Notification":"waiting", "Stop":"done"]
+        let groups: [String:Object] = events.mapValues { event in
+            let command = "/usr/bin/open -g 'otoha://agent/\(event)?title=Claude%20Code'"
+            return ["hooks":[["type":"command","command":command,"timeout":5] as Object]]
+        }
+        return Self(file:home.appendingPathComponent(".claude/settings.json"),groups:groups)
+    }
+
     private func read() throws -> (data:Data?, root:Object, hooks:Object) {
         let data: Data
         do { data = try Data(contentsOf:file) }
         catch CocoaError.fileReadNoSuchFile { return (nil,[:],[:]) }
         guard let root = try JSONSerialization.jsonObject(with:data) as? Object,
               let hooks = (root["hooks"] ?? Object()) as? Object,
-              CodexHook.allCases.allSatisfy({ hooks[$0.rawValue] == nil || hooks[$0.rawValue] is [Object] })
-        else { throw PetError("无法识别 Codex 的 hooks.json，已保留原文件。") }
+              groups.keys.allSatisfy({ hooks[$0] == nil || hooks[$0] is [Object] })
+        else { throw PetError("无法识别通知配置，已保留原文件。") }
         return (data,root,hooks)
     }
 
-    func installed() throws -> Set<CodexHook> {
+    func installed() throws -> Set<String> {
         let hooks = try read().hooks
-        return Set(CodexHook.allCases.filter { event in
-            let groups = hooks[event.rawValue] as? [Object] ?? []
-            return groups.contains { NSDictionary(dictionary:$0).isEqual(to:group()) }
+        return Set(groups.compactMap { event, ours in
+            let existing = hooks[event] as? [Object] ?? []
+            return existing.contains { NSDictionary(dictionary:$0).isEqual(to:ours) } ? event : nil
         })
     }
 
-    /// Append after existing groups to preserve their order and Codex trust indices.
-    /// On disconnect only remove exact matches, never user-edited hooks.
+    /// Append after existing groups to preserve their order and trust indices.
     func setEnabled(_ enabled: Bool) throws {
         var (original,root,hooks) = try read()
         var changed = false
-        for event in CodexHook.allCases {
-            var groups = hooks[event.rawValue] as? [Object] ?? []
-            let ours = group()
+        for (event,ours) in groups {
+            var groups = hooks[event] as? [Object] ?? []
             let matches: (Object) -> Bool = { NSDictionary(dictionary:$0).isEqual(to:ours) }
             guard groups.contains(where:matches) != enabled else { continue }
             if enabled { groups.append(ours) } else { groups.removeAll(where:matches) }
-            if groups.isEmpty { hooks.removeValue(forKey:event.rawValue) }
-            else { hooks[event.rawValue] = groups }
+            if groups.isEmpty { hooks.removeValue(forKey:event) }
+            else { hooks[event] = groups }
             changed = true
         }
         guard changed else { return }
-        root["hooks"] = hooks
+        root["hooks"] = hooks.isEmpty ? nil : hooks
         var output = try JSONSerialization.data(withJSONObject:root,options:[.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
         output.append(10)
         let fm = FileManager.default, folder = file.deletingLastPathComponent()
         try fm.createDirectory(at:folder,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let temp = folder.appendingPathComponent(".otoha-\(UUID()).tmp")
         guard fm.createFile(atPath:temp.path,contents:output,attributes:[.posixPermissions:0o600])
-        else { throw PetError("无法写入 Codex 配置目录。") }
+        else { throw PetError("无法写入通知配置目录。") }
         defer { try? fm.removeItem(at:temp) }
         if let original {
             guard try file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile == true,
                   try Data(contentsOf:file) == original else {
-                throw PetError("hooks.json 为链接或已发生变化，未覆盖。请检查后再试。")
+                throw PetError("通知配置为链接或已发生变化，未覆盖。请检查后再试。")
             }
             guard rename(temp.path,file.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue:errno) ?? .EIO) }
         } else {
@@ -189,11 +212,19 @@ final class CodexCompanion: ObservableObject {
     @Published private(set) var issue: String?
     @Published private(set) var activities: [CodexActivity] = []
     @Published private(set) var enabled: Bool
-    var dock: CodexDock { enabled ? .feet : .off }
+    @Published var dockPreference: CodexDock {
+        didSet {
+            defaults.set(dockPreference.rawValue,forKey:"codex.overlayDock")
+            overlayStatus = .off
+            realign = true
+        }
+    }
+    var dock: CodexDock { enabled ? dockPreference : .off }
     @Published var overlayStatus = CodexOverlayWorker.Status.off
     var realign = true
     var onDisconnect: (() -> Void)?
     @Published private(set) var paused = false
+    @Published private(set) var feedReady = false
     @Published private(set) var feedUnavailable = false
     var onEvent: ((CodexActivity, String?)->Void)?
     private let feedQueue = DispatchQueue(label:"otoha.codex.feed",qos:.utility)
@@ -207,6 +238,7 @@ final class CodexCompanion: ObservableObject {
         self.defaults = defaults
         self.config = config
         // Older, partial opt-ins did not authorize both message previews and hook installation.
+        dockPreference = defaults.string(forKey:"codex.overlayDock").flatMap(CodexDock.init(rawValue:)) ?? .feet
         enabled = defaults.bool(forKey:"codex.connected")
         if !enabled && (defaults.bool(forKey:"codex.automatic") || defaults.bool(forKey:"codex.cleanupPending")) {
             issue = "之前的 Codex 通知命令可能仍在配置中。"
@@ -218,6 +250,7 @@ final class CodexCompanion: ObservableObject {
         feedTimer?.cancel()
         feedTimer = nil
         feedUnavailable = false
+        feedReady = false
     }
     private func startFeed() {
         guard enabled, !paused, feedTimer == nil else { return }
@@ -225,11 +258,15 @@ final class CodexCompanion: ObservableObject {
         var feed = CodexFeed(home:config.file.deletingLastPathComponent(),previews:true)
         let timer = DispatchSource.makeTimerSource(queue:feedQueue)
         timer.schedule(deadline:.now(),repeating:1.5,leeway:.milliseconds(250))
+        var unavailable: Bool?
         timer.setEventHandler { [weak self] in
             let changes = feed.poll()
+            guard changes?.isEmpty == false || unavailable != (changes == nil) else { return }
+            unavailable = changes == nil
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.generation == token else { return }
                 if self.feedUnavailable != (changes == nil) { self.feedUnavailable = changes == nil }
+                if self.feedReady != (changes != nil) { self.feedReady = changes != nil }
                 changes?.forEach { self.receive($0) }
             }
         }
@@ -302,13 +339,12 @@ final class CodexCompanion: ObservableObject {
         }
     }
     func perform(_ command: CodexCommand) {
-        guard enabled else { return }
         switch command {
-        case .align: realign = true
-        case .pause: paused = true; stop(); activities = []
-        case .resume: paused = false; refresh()
+        case let .update(event,thread,title): update(event,thread:thread,turn:nil,title:title,external:true)
         case .clear: activities = []; scheduleExpiry()
-        case let .update(event,thread,title): update(event,thread:thread,turn:nil,title:title)
+        case .align: if dock != .off { realign = true }
+        case .pause: if enabled { paused = true; stop(); activities = [] }
+        case .resume: if enabled { paused = false; refresh() }
         }
     }
     func receive(_ hook: CodexHook, thread: UUID, turn: UUID?) {
@@ -334,8 +370,8 @@ final class CodexCompanion: ObservableObject {
                preview:change.preview,newMessage:change.newMessage)
     }
     private func update(_ event: CodexEvent, thread: UUID?, turn: UUID?, title: String?,
-                        preview: String? = nil, newMessage: Bool = false) {
-        guard enabled, !paused else { return }
+                        preview: String? = nil, newMessage: Bool = false, external: Bool = false) {
+        guard enabled || external, !paused else { return }
         let previous = activities.first { $0.thread == thread }
         let fallback = thread.map { "Codex · "+$0.uuidString.suffix(4).lowercased() } ?? "Codex"
         let card = CodexActivity(thread:thread,turn:turn ?? (event == .start ? nil : previous?.turn),

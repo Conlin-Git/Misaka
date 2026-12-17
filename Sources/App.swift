@@ -41,6 +41,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var lateNight = LateNightCoach()
     private var poseMode = false
     private var photoWindow: NSWindow?
+    private var quickWindow: NSWindow?
+    private var focusEnd: Date?
     private var completedTaskIDs = Set<String>()
     private var shownOnDesktop = true
     private var nextProbe = 0.0, nextPerchProbe = 0.0, nextFrontCheck = 0.0
@@ -92,13 +94,24 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         yawTimer?.invalidate();yawTimer=nil
         guard let yaw=pendingYaw else {return}
         pendingYaw=nil
-        var p=activeProfile;p.yaw=yaw;library.save(p)
+        var p = activeProfile
+        if studio?.draft.id == p.id && studio?.draft.yaw == p.yaw {
+            studio?.syncDesktopYaw(yaw)
+        }
+        p.yaw = yaw
+        library.save(p)
     }
     func applicationDidFinishLaunching(_ notification:Notification) {
         do {
             guard let resources=Bundle.main.resourceURL else {throw PetError("无法定位桌宠资源")}
             let support=try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true)
             library=try Library(directory:Library.supportFolder(in:support))
+            if let backup = library.database.backup {
+                let alert = NSAlert()
+                alert.messageText = "待办数据库损坏，已重建空库"
+                alert.informativeText = "原始数据已备份至 " + backup.path
+                alert.runModal()
+            }
             book = try DialogueBook(resources:resources)
             view=try PetView(character:Character(resources:resources))
             let panel=PetPanel(contentRect:NSRect(x:0,y:0,width:153,height:167),
@@ -121,6 +134,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 self?.savePosition()
             }
             reminders=Reminders(library)
+            reminders.shouldPresentBanner = { [weak self] in self?.suppressReminders == true }
             reminders.onFire={ [weak self] tasks,message in self?.showBubble(tasks,message) }
             placeWindow(restore:true)
             fitPet(keepOrigin:true)
@@ -143,6 +157,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                     self.resizeAfterDrag=false
                     self.resizePet()
                 }
+                self.fitPet(keepOrigin:true)
                 // Cross-screen drags may resize the pet on release. Use the final frame.
                 if self.library.codex.dock == .feet {
                     self.updateCodexOverlay(at:ProcessInfo.processInfo.systemUptime)
@@ -153,6 +168,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             }
             view.onDropText = { [weak self] text in self?.addDroppedTasks(text) }
             view.onDropOutfitPackage = { [weak self] url in self?.importAndWearOutfitPackage(url) }
+            view.horizontalOnly = { [weak self] in self?.library.horizontalRotation ?? true }
+            pointerMonitor = NSEvent.addGlobalMonitorForEvents(matching:.mouseMoved) { [weak self] _ in
+                guard let self, self.shownOnDesktop, self.panel.frame.insetBy(dx:-8,dy:-8).contains(NSEvent.mouseLocation) else { return }
+                self.updatePointer(ProcessInfo.processInfo.systemUptime)
+            }
             view.onMenu = { [weak self] e in
                 guard let self else{return}
                 NSMenu.popUpContextMenu(self.makePetMenu(),with:e,for:self.view)
@@ -236,7 +256,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(frontAppChanged(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
             calendarWatch.onEvent = { [weak self] title,minutes in
                 guard let self else { return }
-                guard self.shownOnDesktop, !self.quietActive, !self.poseMode else { return }
+                if self.suppressReminders {
+                    self.deferredReminders.enqueue([],calendar:title)
+                    self.reminders.notifyCalendar("「\(title)」\(minutes) 分钟后开始")
+                    return
+                }
                 self.yieldToNotice()
                 self.announce(DialogueText.reminderPrefix+"「\(title)」\(minutes) 分钟后开始",
                               action:self.library.defaultReminderAction,seconds:15)
@@ -271,6 +295,15 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private func handle(_ command:PetCommand) {
         switch command {
         case .codex(let command): library.codex.perform(command)
+        case .hide: if !userHidden { toggleHidden() }
+        case .show: if userHidden { toggleHidden() }
+        case .togglePose: togglePoseMode()
+        case .nextDance: nextDance()
+        case .addTask(let title): library.set(PetTask(title:title,due:nil))
+        case .outfit(let name):
+            if let preset = library.outfitPresets(for:activeProfile.id).first(where:{ $0.name == name }) {
+                applyOutfit(preset)
+            }
         case .action(let action): pin(action)
         case .auto: resumeAutomatic()
         case .say(let text,let action): announce(text,action:action,seconds:min(20,max(5,Double(text.count)*0.35+3)))
@@ -325,14 +358,14 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             autoSince=now
         }
         let previewing = settings?.occlusionState.contains(.visible) == true && studio?.tab == 0 && studio?.presentedPreview != nil
-        if previewing { studio?.presentedPreview?.tick(now) }
+        if previewing { studio?.tickPreview(now) }
         if bubbleSize != nil {placeBubble()}
         updateCodexOverlay(at:now)
         adaptFrameRate(now:now,petVisible:petVisible,previewing:previewing)
         if previous != view.player.action {
             updateToolTip()
         }
-        if shownOnDesktop, !quietActive, !poseMode, !musicDancing, currentRoutine == nil, library.life.simulation == nil,
+        if focusEnd == nil, shownOnDesktop, !quietActive, !poseMode, !musicDancing, currentRoutine == nil, library.life.simulation == nil,
            shownTasks.isEmpty, hourlyMessage.isEmpty, now >= settleUntil, now >= autoSince+Double(library.autoPlaySeconds),
            view.player.action == nil, view.animated, trip == nil, !view.isTracking {
             autoSince=now
@@ -349,6 +382,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
 
     }
     private func updateToolTip() {
+        item?.button?.alphaValue = (!shownOnDesktop || quietActive || poseMode) ? 0.52 : 1
         if quietActive {
             item?.button?.toolTip = inCall ? "汐见音羽 · 通话勿扰" : "汐见音羽 · 勿扰安静"
         } else if musicDancing, let action = view.player.action {
@@ -363,8 +397,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private func adaptFrameRate(now:Double,petVisible:Bool,previewing:Bool) {
         let mouse=NSEvent.mouseLocation
         if mouse != lastMouse { lastMouse=mouse; mouseMovedAt=now }
-        let moving = view.player.action != nil || previewing || speech.speaking || pendingLine != nil
-            || trip != nil || perch != nil || (view.lifeScene.wind.strong && !quietActive && !poseMode)
+        let previewMoving = previewing && studio?.previewPaused == false &&
+            (studio?.presentedPreview?.player.action != nil || studio?.presentedPreview?.isTracking == true)
+        let moving = previewMoving || (petVisible && (view.player.action != nil || view.isTracking || speech.speaking || pendingLine != nil
+            || trip != nil || perch != nil || (view.lifeScene.wind.strong && !quietActive && !poseMode)))
         let rate = library.frameRate.rate(visible:petVisible || previewing,moving:moving,following:!quietActive && now-mouseMovedAt < 0.6,
                                           saving:powerSaving,away:!session.available)
         guard rate != clockRate else { return }
@@ -407,15 +443,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         menu.addItem(withTitle:"舞风锁定",action:nil,keyEquivalent:"").submenu = styleMenu
     }
     private func addOutfitPresetMenu(to menu: NSMenu) {
-        let presets = library.outfitPresets(for: activeProfile.id)
-        guard !presets.isEmpty else { return }
         let sub = NSMenu(title:"一键换装"); sub.delegate = self
-        for p in presets {
-            let row = sub.addItem(withTitle:p.name,action:#selector(applyOutfitPresetMenu(_:)),keyEquivalent:"")
-            row.target = self
-            row.representedObject = "preset:" + p.id
-            row.state = (activeProfile.outfit == p.outfit) ? .on : .off
-        }
         menu.addItem(withTitle:"一键换装",action:nil,keyEquivalent:"").submenu = sub
     }
     private func makePetMenu()->NSMenu {
@@ -431,6 +459,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         addMenuItem("4K 明信片工坊…",action:#selector(openPhotoStudio),to:menu)
         menu.addItem(.separator())
         addMenuItem("恢复正面视角",action:#selector(resetCamera),to:menu)
+        addMenuItem("隐藏桌宠",action:#selector(toggleHidden),to:menu)
         addMenuItem("设置…",action:#selector(openStudio),to:menu)
         return menu
     }
@@ -463,6 +492,14 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         poseItem.target=self; poseItem.tag=85
         addMenuItem("4K 明信片工坊…",action:#selector(openPhotoStudio),to:menu)
         menu.addItem(.separator())
+        addMenuItem("恢复正面视角",action:#selector(resetCamera),to:menu)
+        let quick = menu.addItem(withTitle:"快速记待办…",action:#selector(quickTask),keyEquivalent:"")
+        quick.target = self; quick.tag = 87
+        let focus = menu.addItem(withTitle:"开始专注 25 分钟",action:#selector(toggleFocus),keyEquivalent:"")
+        focus.target = self; focus.tag = 88
+        let temporary = menu.addItem(withTitle:"临时勿扰 1 小时",action:#selector(toggleQuietHour),keyEquivalent:"")
+        temporary.target = self
+        temporary.tag = 86
         let settings=menu.addItem(withTitle:"设置…",action:#selector(openStudio),keyEquivalent:",");settings.target=self
         let hide=menu.addItem(withTitle:"隐藏桌宠",action:#selector(toggleHidden),keyEquivalent:"")
         hide.target=self;hide.tag=81
@@ -479,7 +516,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let active=view?.player.action
         let mode = poseMode ? "摆拍模式" : (musicDancing ? "音乐伴舞" : (view.player.isDancing ? "随机跳舞" : (view.player.repeating ? "固定播放" : "正在播放")))
         menu.item(withTag:78)?.state=(!poseMode && !view.player.repeating && !view.player.isDancing) ? .on:.off
-        let quietTitle = inCall ? "通话中 · 保持待机" : "勿扰应用 · 保持安静"
+        let quietTitle = quietTimer != nil ? "临时勿扰" : (inCall ? "通话中 · 保持待机" : "勿扰应用 · 保持安静")
+        menu.item(withTag:88)?.title = focusEnd == nil ? "开始专注 25 分钟" : "提前结束专注"
+        menu.item(withTag:86)?.state = quietTimer == nil ? .off : .on
+        menu.item(withTag:86)?.title = quietTimer == nil ? "临时勿扰 1 小时" : "结束临时勿扰"
         menu.item(withTag:77)?.title=quietActive ? quietTitle : (active.map{mode+" · "+$0.title} ?? (activeProfile.name+" · 待机"))
         menu.item(withTag:81)?.title=userHidden ? "显示桌宠" : "隐藏桌宠"
         menu.item(withTag:85)?.state=poseMode ? .on : .off
@@ -491,7 +531,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         // Refresh dynamic preset submenu items if this menu is the preset submenu.
         if menu.title == "一键换装" {
             menu.removeAllItems()
-            for p in library.outfitPresets(for: activeProfile.id) {
+            let presets = library.outfitPresets(for:activeProfile.id)
+            if presets.isEmpty { menu.addItem(withTitle:"暂无套装",action:nil,keyEquivalent:"") }
+            for p in presets {
                 let row = menu.addItem(withTitle:p.name,action:#selector(applyOutfitPresetMenu(_:)),keyEquivalent:"")
                 row.target = self
                 row.representedObject = "preset:" + p.id
@@ -523,8 +565,12 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         savePin(action.rawValue)
     }
     private func savePin(_ key:String?) {
-        var profile=activeProfile;profile.pinnedAction=key;library.save(profile)
-        if studio?.draft.id==profile.id {studio?.draft.pinnedAction=key}
+        var profile = activeProfile
+        if studio?.draft.id == profile.id && studio?.draft.pinnedAction == profile.pinnedAction {
+            studio?.draft.pinnedAction = key
+        }
+        profile.pinnedAction = key
+        library.save(profile)
     }
     @objc private func resumeAutomatic(){
         endRoutine(resume:false)
@@ -536,7 +582,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         updateToolTip()
     }
     @objc private func toggleDancing() {
-        guard !quietActive, view.animated else {return}
+        guard focusEnd == nil, !quietActive, view.animated else {return}
         endRoutine(resume:false)
         if poseMode { setPoseMode(false) }
         if view.player.isDancing {
@@ -553,7 +599,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         }
     }
     @objc private func nextDance() {
-        guard !quietActive, view.animated else { return }
+        guard focusEnd == nil, !quietActive, view.animated else { return }
         if poseMode { setPoseMode(false) }
         if occasion == .click { clearTransient() }
         view.player.danceStyleFilter = library.danceStyleFilter
@@ -576,13 +622,17 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         guard let raw = sender.representedObject as? String, raw.hasPrefix("preset:") else { return }
         let id = String(raw.dropFirst("preset:".count))
         guard let preset = library.outfitPresets(for: activeProfile.id).first(where: { $0.id == id }) else { return }
+        applyOutfit(preset)
+    }
+    private func applyOutfit(_ preset: OutfitPreset) {
         var p = activeProfile
-        manualOutfitNight = Routine.nightStart(Date())
+        let syncDraft = studio?.draft.id == p.id && studio?.draft.outfit == p.outfit
+        manualOutfitNight = Routine.nightStart(routineDate)
         p.outfit = preset.outfit
         library.save(p)
         preMusicOutfit = nil
         view.dress(p.outfit, items: library.wardrobe(p.id))
-        if studio?.draft.id == p.id { studio?.draft.outfit = p.outfit }
+        if syncDraft { studio?.applyPreset(preset) }
     }
     @objc private func togglePoseMode() {
         setPoseMode(!poseMode)
@@ -606,32 +656,25 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             let now = ProcessInfo.processInfo.systemUptime
             view.player.returnToIdle(at: now)
             autoSince = now
+            resumeReminders()
         }
         updateToolTip()
     }
     private var photoStageView: PetView?
     @objc private func openPhotoStudio() {
-        let p = activeProfile
-        let stage: PetView
-        if let existing = photoStageView {
-            stage = existing
-        } else {
-            guard let resources = Bundle.main.resourceURL,
-                  let character = try? Character(resources: resources) else { return }
-            let created = PetView(character: character)
-            created.preview = true
-            photoStageView = created
-            stage = created
-        }
-        let model = p.id == "original" ? nil : (try? ImportedModel(directory: library.folder(p.id)))
-        stage.show(model, profile: p)
-        stage.dress(p.outfit, items: library.wardrobe(p.id))
-
         if let w = photoWindow {
             w.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        let p = activeProfile
+        let stage = PetView(character: Character(sharing:view.player.character))
+        stage.preview = true
+        photoStageView = stage
+        let model = p.id == "original" ? nil : (try? ImportedModel(directory: library.folder(p.id)))
+        stage.show(model, profile: p)
+        stage.dress(p.outfit, items: library.wardrobe(p.id))
+
         let host = NSHostingController(rootView: PostcardStudioView(
             library: library,
             stageView: stage,
@@ -647,6 +690,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         w.setContentSize(NSSize(width: 900, height: 610))
         w.center()
         w.isReleasedWhenClosed = false
+        w.delegate = self
         photoWindow = w
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -667,13 +711,13 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             } else {
                 outfit.worn[item.spec.slot.rawValue] = item.id
             }
+            if studio?.draft.id == pid && studio?.draft.outfit == p.outfit { studio?.draft.outfit = outfit }
             p.outfit = outfit
             preMusicOutfit = nil
-            manualOutfitNight = Routine.nightStart(Date())
+            manualOutfitNight = Routine.nightStart(routineDate)
             library.save(p)
             view.dress(p.outfit, items: library.wardrobe(pid))
             studio?.reloadWardrobe()
-            if studio?.draft.id == pid { studio?.draft.outfit = p.outfit }
             if !poseMode && !quietActive {
                 announce("已穿上「\(item.spec.name)」！", action: PetAction(rawValue: "Happy_Idle") ?? .jump, seconds: 5)
             }
@@ -687,9 +731,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     func validateMenuItem(_ item:NSMenuItem)->Bool {
         if item.action == #selector(toggleDancing) {
             item.title=view.player.isDancing ? "停止跳舞" : "随机跳舞"
-            return view.animated && !quietActive
+            return view.animated && !quietActive && focusEnd == nil
         }
-        if item.action == #selector(nextDance) { return view.animated && !quietActive }
+        if item.action == #selector(nextDance) { return view.animated && !quietActive && focusEnd == nil }
         if item.action == #selector(choose(_:)) {return view.animated && !quietActive}
         return true
     }
@@ -699,7 +743,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     private func apply(_ p:Profile,model:ImportedModel?) {
         if occasion == .click { clearTransient() }
-        if item != nil && p.outfit != activeProfile.outfit { manualOutfitNight = Routine.nightStart(Date()) }
+        if item != nil && p.outfit != activeProfile.outfit { manualOutfitNight = Routine.nightStart(routineDate) }
         musicDancing = false
         view.temporaryHeadphones = false
         preMusicOutfit = nil
@@ -719,16 +763,20 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             ?? petScreen ?? NSScreen.main ?? NSScreen.screens.first
         if studio==nil || settings==nil {
             let editor=Studio(library:library,character:view.player.character,tab:tab)
-            editor.onApply={ [weak self] p,model in self?.apply(p,model:model);self?.settings?.close() }
+            editor.onApply={ [weak self] p,_ in
+                // Imported SceneKit nodes can have only one parent. Keep the preview independent.
+                do { try self?.apply(p) } catch { self?.library.error = error.localizedDescription }
+            }
             editor.onActiveProfileRemoved={ [weak self] p in self?.apply(p,model:nil) }
             let content=SettingsView(studio:editor,library:library,notify:{[weak self] in
-                self?.reminders.requestNotifications{[weak self] message in self?.library.error=message}
+                self?.reminders.requestNotifications{[weak self] message in if !message.isEmpty { self?.library.error=message }}
             },update:{[weak self] in self?.checkUpdates()})
-            let w=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:540),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
+            let w=NSWindow(contentRect:NSRect(x:0,y:0,width:820,height:580),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
             w.title="汐见音羽";w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:content)
+            w.setFrameAutosaveName("OtohaSettingsWindow")
             studio=editor;settings=w;w.delegate=self
         }
-        if let w=settings, let screen=clickScreen, (!w.isVisible || w.screen != screen) {
+        if let w=settings, let screen=clickScreen, (w.screen != screen || (!w.isVisible && defaults.string(forKey:"NSWindow Frame OtohaSettingsWindow") == nil)) {
             let visible = screen.visibleFrame
             let size = w.frame.size
             let origin = NSPoint(
@@ -740,8 +788,35 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         studio?.tab=tab
         NSApp.activate(ignoringOtherApps:true);settings?.makeKeyAndOrderFront(nil)
     }
+    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
+        if let settings, !windowShouldClose(settings) { return .terminateCancel }
+        return .terminateNow
+    }
+    func windowShouldClose(_ sender:NSWindow) -> Bool {
+        guard sender === settings, let studio, studio.hasUnsavedChanges else { return true }
+        let alert = NSAlert()
+        alert.messageText = "要将更改应用到桌面吗？"
+        alert.informativeText = "当前角色的穿搭、视角或轮播设置尚未应用。"
+        alert.addButton(withTitle:"应用并关闭").isEnabled = !studio.loading
+        alert.addButton(withTitle:"放弃更改")
+        alert.addButton(withTitle:"取消").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: studio.apply(); return !studio.hasUnsavedChanges
+        case .alertSecondButtonReturn: return true
+        default: return false
+        }
+    }
     func windowWillClose(_ notification:Notification) {
-        guard let window=notification.object as? NSWindow,window===settings else {return}
+        guard let window=notification.object as? NSWindow else {return}
+        if window === quickWindow { quickWindow = nil; return }
+        if window === photoWindow {
+            photoStageView?.onDressed = nil
+            window.contentViewController = nil
+            photoStageView = nil
+            photoWindow = nil
+            return
+        }
+        guard window === settings else {return}
         settings=nil;studio=nil;window.contentView=nil
     }
     @objc private func openStudio(){openSettings(0)}
@@ -821,7 +896,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if companion.welcome == .boot, !library.greetings, let boot = DesktopSession.bootID {
             defaults.set(boot,forKey:"welcomedBoot")
         }
-        let busy = !shownTasks.isEmpty || !hourlyMessage.isEmpty || currentRoutine?.seated == true || poseMode
+        let busy = focusEnd != nil || !shownTasks.isEmpty || !hourlyMessage.isEmpty || currentRoutine?.seated == true || poseMode
         guard let kind = companion.take(now:now,greetings:library.greetings,chat:library.chatter,busy:busy) else { return }
         if kind == .boot, let boot = DesktopSession.bootID { defaults.set(boot,forKey:"welcomedBoot") }
         if quiet { return }
@@ -848,7 +923,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             return
         }
         let response = clickRhythm.tap(at:ProcessInfo.processInfo.systemUptime)
-        guard response != .quiet else { return }
+        guard response != .quiet else { view.randomAction(); return }
         let rapid = response == .rapid, pinned = view.player.repeating, dancing = view.player.isDancing
         if occasion != nil { clearTransient() }
         let hasSlot = view.animated && !view.slots.isEmpty
@@ -923,8 +998,17 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         hourlyMessage = text
         armBubbleTimer(seconds:8)
     }
+    private var deferredReminders = DeferredReminders()
+    private var suppressReminders: Bool { quietActive || poseMode || !shownOnDesktop }
+    private func resumeReminders() {
+        guard !suppressReminders, let (tasks, message) = deferredReminders.take(current:library.tasks) else { return }
+        showBubble(tasks,message)
+    }
     private func showBubble(_ tasks:[PetTask],_ message:String){
-        guard !quietActive, !poseMode else { return }
+        guard !suppressReminders else {
+            deferredReminders.enqueue(tasks)
+            return
+        }
         yieldToNotice()
         if occasion != nil { clearTransient() }
         let fresh = tasks.filter { t in !shownTasks.contains(where:{$0.id == t.id}) }
@@ -949,7 +1033,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             let b=PetPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
             b.backgroundColor = .clear;b.isOpaque=false;b.hasShadow=false;b.hidesOnDeactivate=false
             b.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.ignoresCycle];b.level = .floating
-            panel.addChildWindow(b,ordered:.below);bubble=b
+            panel.addChildWindow(b,ordered:.above);bubble=b
         }
         bubbleSize = BubbleContent.size(tasks:shownTasks,message:hourlyMessage,compact:occasion != nil)
         bubbleTail = nil
@@ -964,8 +1048,17 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         bubbleTail = nil
         occasion = nil
         codexBubble = nil
-        bubbleTimer?.invalidate();bubbleTimer=nil;hourlyMessage="";shownTasks=[];bubble?.orderOut(nil)
-        bubble?.contentView = nil
+        bubbleTimer?.invalidate();bubbleTimer=nil;hourlyMessage="";shownTasks=[]
+        guard let bubble else { return }
+        bubble.ignoresMouseEvents = true
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.15
+            bubble.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
+            guard self?.bubbleSize == nil else { return }
+            bubble.orderOut(nil)
+            bubble.contentView = nil
+        }
     }
     private func placeBubble(){
         guard shownOnDesktop,let b = bubble, let size = bubbleSize, let screen = panel.screen?.visibleFrame else { return }
@@ -978,8 +1071,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let placement = bubbleAnchor.resolve(pet:petFrame,screen:screen,size:size) {
             let head = panel.convertPoint(toScreen:view.convert(view.headPoint,to:nil))
             let character = view.player.character
-            // Keep task buttons outside the pet's interactive window. Compact clouds
-            // can sit closer to the face, behind any hand that subsequently moves.
+            // Prefer space outside the interactive window. Compact clouds can sit closer to the face.
             let obstacles: [CGRect]? = compact && view.imported == nil ? character.silhouette.projected(
                 joints:character.skinBones,camera:view.cameraNode,bounds:view.bounds,flipped:view.isFlipped
             ).map { panel.convertToScreen(view.convert($0,to:nil)) } : nil
@@ -997,6 +1089,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if bubbleTail != placement.tail {
             let content = BubbleContent(tasks:shownTasks,message:hourlyMessage,tail:placement.tail,compact:compact,words:words,
                 complete:{ [weak self] task in self?.library.completeReminder(task) },
+                snooze:{ [weak self] task in self?.library.snooze(task,minutes:10) },
                 close:{ [weak self] in
                     guard let self else { return }
                     let card = self.codexBubble
@@ -1009,7 +1102,15 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             b.contentView = host
             bubbleTail = placement.tail
         }
-        if !b.isVisible { b.order(.below,relativeTo:panel.windowNumber) }
+        if !b.isVisible || b.ignoresMouseEvents {
+            b.ignoresMouseEvents = false
+            b.alphaValue = 0
+            b.order(.above,relativeTo:panel.windowNumber)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                b.animator().alphaValue = 1
+            }
+        }
         if let pending = pendingLine {
             pendingLine = nil
             bubbleTimer?.invalidate(); bubbleTimer = nil
@@ -1036,6 +1137,15 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         refreshDistractionState()
     }
     @objc private func screenLayoutChanged(_ notification:Notification) {
+        if perch != nil || trip != nil {
+            let origin = groundOrigin
+            perch = nil
+            endTrip()
+            view.player.character.chairHidden = false
+            if let origin { panel.setFrameOrigin(origin) }
+            restorePlayback(ProcessInfo.processInfo.systemUptime)
+        }
+        library.codex.realign = true
         if let id = petDisplay { clock?.setDisplay(id) }
         resizePet()
         refreshDistractionState()
@@ -1073,6 +1183,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         defaults.set(NSStringFromPoint(origin),forKey:"petOrigin")
     }
     func applicationWillTerminate(_ notification:Notification){
+        if let pointerMonitor { NSEvent.removeMonitor(pointerMonitor) }
         library?.tools.stop()
         speech.cancel { _ in true };stopClock?();hotKeys.unregister();calendarWatch.stop();musicWatcher.stop()
         if panel != nil {savePosition()}
@@ -1093,6 +1204,73 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         frontAppBundleID = app?.bundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         refreshDistractionState()
     }
+    @objc private func quickTask() {
+        if quickWindow == nil {
+            let form = QuickTaskView(library:library) { [weak self] in self?.quickWindow?.close() }
+            let window = NSPanel(contentViewController:NSHostingController(rootView:form))
+            window.title = "快速记待办"
+            window.styleMask = [.titled,.closable]
+            window.isReleasedWhenClosed = false
+            window.level = .floating
+            window.delegate = self
+            window.center()
+            quickWindow = window
+        }
+        NSApp.activate(ignoringOtherApps:true)
+        quickWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func toggleFocus() {
+        if focusEnd != nil { finishFocus(completed:false); return }
+        focusEnd = Date().addingTimeInterval(25*60)
+        item.length = NSStatusItem.variableLength
+        item.button?.imagePosition = .imageLeading
+        if occasion == .chat { clearTransient() }
+        yieldToNotice()
+        if view.player.isDancing { view.player.returnToIdle(at:ProcessInfo.processInfo.systemUptime) }
+        updateFocus(ProcessInfo.processInfo.systemUptime)
+    }
+    private func updateFocus(_ now: Double) {
+        guard let focusEnd else { return }
+        let seconds = Int(ceil(focusEnd.timeIntervalSinceNow))
+        guard seconds > 0 else { finishFocus(completed:true); return }
+        item.button?.title = String(format:" %02d:%02d",seconds/60,seconds%60)
+        guard !suppressReminders, !carried, !view.isTracking, view.animated, view.imported == nil,
+              currentRoutine == nil, trip == nil, perch == nil, !view.player.repeating, !view.player.isDancing,
+              shownTasks.isEmpty, hourlyMessage.isEmpty, now >= settleUntil else { return }
+        routinePreview = false
+        view.lifeScene.routine = .read
+        library.life.currentActivity = "专注读书"
+        play(.sit,repeating:true)
+    }
+    private func finishFocus(completed: Bool) {
+        focusEnd = nil
+        item.button?.title = ""
+        item.button?.imagePosition = .imageOnly
+        item.length = NSStatusItem.squareLength
+        if currentRoutine == .read { endRoutine(resume:false) }
+        guard completed else { return }
+        activity.reset(now:ProcessInfo.processInfo.systemUptime)
+        let message = "专注 25 分钟完成，起来伸个懒腰吧！"
+        if suppressReminders { deferredReminders.enqueue([],calendar:message) }
+        else { announce(message,action:PetAction(rawValue:"Arm_Stretching") ?? .clap,seconds:12) }
+    }
+
+    private var quietTimer: Timer?
+    @objc private func toggleQuietHour() {
+        if let quietTimer {
+            quietTimer.invalidate()
+            self.quietTimer = nil
+        } else {
+            let timer = Timer(fire:Date().addingTimeInterval(3600),interval:0,repeats:false) { [weak self] _ in
+                self?.quietTimer = nil
+                self?.refreshDistractionState()
+            }
+            RunLoop.main.add(timer,forMode:.common)
+            quietTimer = timer
+        }
+        refreshDistractionState()
+    }
     private func refreshDistractionState() {
         let isExternal = DisplayProbe.isExternal(petDisplay)
         let rule = library.appRule(for: frontAppBundleID)
@@ -1110,7 +1288,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             autoHidden = result.hiddenByAutoRule
             refreshVisibility()
         }
-        setQuiet(result.quiet)
+        setQuiet(result.quiet || quietTimer != nil)
     }
     private func refreshVisibility(greet: Bool = false) {
         let hidden = userHidden || autoHidden
@@ -1122,7 +1300,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if !visible { deferredGesture = nil; endRoutine(resume:true); endTrip(); hoverSince = nil; view.hovering = false }
         sessionChanged(visible,greetOnReturn:greet && session.available)
         // The clock may be at the away rate; draw now and pick the rate for the desktop at once.
-        if visible { displayFrame() }
+        updateToolTip()
+        if visible { resumeReminders(); displayFrame() }
     }
     @objc private func toggleHidden() { userHidden.toggle(); refreshVisibility() }
     /// Registers the shortcuts saved in settings; while one is being recorded, none are active.
@@ -1148,13 +1327,15 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private func run(_ action: HotKeyAction) {
         switch action {
         case .toggle: toggleHidden()
+        case .quickTask: quickTask()
+        case .quietHour: toggleQuietHour()
         case .home: if userHidden { toggleHidden() }; moveHome()
         case .nextDance: nextDance()
         }
     }
     /// Menu items show the shortcuts that are actually on.
     private func showShortcuts(in menu: NSMenu) {
-        for (tag,action) in [(81,HotKeyAction.toggle),(82,.home),(84,.nextDance)] {
+        for (tag,action) in [(81,HotKeyAction.toggle),(82,.home),(84,.nextDance),(86,.quietHour),(87,.quickTask)] {
             menu.item(withTag:tag)?.show(library.hotKeys ? library.shortcut(action) : nil)
         }
     }
@@ -1176,6 +1357,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         if perch != nil, now >= nextPerchProbe { nextPerchProbe = now+1.0/30; followPerch(now) }
         guard now >= nextProbe else { return }
         nextProbe = now+1
+        updateFocus(now)
         library.recordCompanionToday()
         // Nobody sees the desktop: no full-screen app or call to react to.
         if session.available { probeDevices() }
@@ -1227,8 +1409,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             let power = readBattery ? MacBattery.read() : nil
             let connected = readAudio && Earwear.connected() != nil
             let full = frame.map { WindowProbe.fullScreen(covering:$0,primaryTop:top) } == true
-            let call = calls && CallProbe.active()
-            self?.musicWatcher.poll(enabled: musicOn, beatSync: beatSync, sourceMode: sourceMode)
+            let processes = (calls || musicOn) ? CallProbe.audioProcesses() : nil
+            let call = calls && CallProbe.active(processes:processes)
+            self?.musicWatcher.poll(enabled: musicOn, beatSync: beatSync, sourceMode: sourceMode, processes:processes)
             let musicState = self?.musicWatcher.state ?? MusicState()
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1293,6 +1476,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private func syncMusicDance(_ music: MusicState) {
         guard library.musicDance else {
             if !library.musicStatusText.isEmpty { library.musicStatusText = "" }
+            return
+        }
+        if focusEnd != nil {
+            if library.musicStatusText != "专注期间暂停伴舞" { library.musicStatusText = "专注期间暂停伴舞" }
             return
         }
         let src = music.sourceName.isEmpty ? "音乐" : music.sourceName
@@ -1429,12 +1616,14 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             autoSince = now
             restorePlayback(now)
             updateToolTip()
+            resumeReminders()
         }
     }
 
     // MARK: Pointer: click-through, hover and touch
 
     /// Clicks on the transparent margin reach the windows behind the pet.
+    private var pointerMonitor: Any?
     private func updatePointer(_ now: Double) {
         if view.isTracking { panel.ignoresMouseEvents = false; return }
         let mouse = NSEvent.mouseLocation
@@ -1595,7 +1784,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     private var pendingPower: MacBattery.Change?
     private var nextPowerMessage = 0.0
     private var deferredGesture: (action:PetAction, expires:Double)?
-    private var localHour: Int { Calendar.current.component(.hour,from:Date()) }
+    private var routineDate: Date { library.life.routineDate(Date()) }
+    private var localHour: Int { Calendar.current.component(.hour,from:routineDate) }
     private var currentRoutine: Routine? { view.lifeScene.routine }
     private var lifeContext: LifeContext {
         let tasks = library.codex.activities
@@ -1641,7 +1831,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
 
     private func updateNightwear() {
         guard view.imported == nil, !musicDancing, preMusicOutfit == nil else { return }
-        let night = Routine.nightStart(Date())
+        let night = Routine.nightStart(routineDate)
         let enabled = library.life.routine && !poseMode &&
             (routinePreview ? currentRoutine == .sleep || currentRoutine == .pajamas :
                  night != nil && night != manualOutfitNight && lifeContext.owner != .manual)
@@ -1689,6 +1879,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let (sky,wind) = prefs.conditions()
         view.lifeScene.sky = sky
         view.lifeScene.wind = wind
+        if focusEnd != nil { return }
         let owner = lifeContext.owner
         if owner == .routine && currentRoutine == nil && !prefs.currentActivity.isEmpty {
             prefs.currentActivity = ""
@@ -1731,7 +1922,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             }
         }
         if let task = daily.pick(hour:hour,idle:secondsSinceLastInput(),now:now) {
-            if task == .pajamas && manualOutfitNight == Routine.nightStart(Date()) { return }
+            if task == .pajamas && manualOutfitNight == Routine.nightStart(routineDate) { return }
             startRoutine(task,now:now)
         }
     }
@@ -1762,7 +1953,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             else if trip != nil { deferredGesture = (event.action, ProcessInfo.processInfo.systemUptime+2) }
         }
         if codexBubble != nil { clearTransient() }
-        let line = preview.map { "Codex · "+$0 } ?? event.line
+        let line = card.thread == nil && card.title != "Codex" ? card.summary : (preview.map { "Codex · "+$0 } ?? event.line)
         codexBubble = card
         occasion = .notice
         hourlyMessage = line
@@ -1861,7 +2052,12 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         openSettings(2)
         studio?.generalPage = .codex
     }
-    @objc private func newCodexThread() { NSWorkspace.shared.open(URL(string:"codex://threads/new")!) }
+    @objc private func newCodexThread() {
+        guard !NSWorkspace.shared.open(URL(string:"codex://threads/new")!) else { return }
+        let alert = NSAlert()
+        alert.messageText = "无法新建会话，请检查是否已安装 Codex。"
+        alert.runModal()
+    }
     @objc private func clearCodex() { library.codex.perform(.clear) }
     @objc private func pauseCodex() { library.codex.perform(library.codex.paused ? .resume : .pause) }
     @objc private func openActivity(_ item: NSMenuItem) {

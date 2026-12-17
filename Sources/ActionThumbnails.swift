@@ -56,6 +56,7 @@ final class ActionThumbnails {
     /// `directory` is the library folder; `character` the loaded built-in character, whose meshes and motions are shared.
     init(directory: URL, character: Character) {
         self.directory = directory
+        memory.countLimit = 250
         source = character
     }
     /// The settings window closed: rows still waiting get nil, so their tasks finish.
@@ -110,7 +111,7 @@ final class ActionThumbnails {
             .appendingPathComponent(Self.fileName(next.action == .sit ? "SideSit-v2" : next.action.rawValue)+"-"+next.subject.version+".png")
         queue.async { [weak self] in
             let image = NSImage(contentsOf:file) ?? stage.render(next.action,next.subject).map { image -> NSImage in
-                Self.write(image,to:file,version:next.subject.version)
+                self?.write(image,to:file,version:next.subject.version)
                 return image
             }
             DispatchQueue.main.async {
@@ -124,16 +125,18 @@ final class ActionThumbnails {
         }
     }
     /// Saves the still and removes the character's stills of other resource versions.
-    private static func write(_ image: NSImage, to file: URL, version: String) {
+    private var cleaned = Set<URL>() // accessed only on queue
+    private func write(_ image: NSImage, to file: URL, version: String) {
         let folder = file.deletingLastPathComponent()
         let files = FileManager.default
         try? files.createDirectory(at:folder,withIntermediateDirectories:true)
-        for old in (try? files.contentsOfDirectory(atPath:folder.path)) ?? [] where !old.hasSuffix("-"+version+".png") {
-            try? files.removeItem(at:folder.appendingPathComponent(old))
+        if cleaned.insert(folder.appendingPathComponent(version)).inserted {
+            for old in (try? files.contentsOfDirectory(atPath:folder.path)) ?? [] where old.hasSuffix(".png") && !old.hasSuffix("-"+version+".png") {
+                try? files.removeItem(at:folder.appendingPathComponent(old))
+            }
         }
-        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data:tiff),
-              let png = bitmap.representation(using:.png,properties:[:]) else { return }
-        try? png.write(to:file,options:.atomic)
+        guard let bitmap = image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
+        try? OutfitPainter.writePNG(bitmap,to:file)
     }
     private static func fileName(_ text: String) -> String {
         String(text.map { $0 == "/" || $0 == ":" ? "_" : $0 })

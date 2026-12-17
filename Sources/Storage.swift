@@ -1,7 +1,7 @@
 import AppKit
 import SQLite3
 
-struct Profile: Codable, Identifiable {
+struct Profile: Codable, Equatable, Identifiable {
     let id:String
     var name:String
     var pinnedAction:String?
@@ -37,6 +37,7 @@ struct PetTask:Identifiable,Codable,Equatable {
     var due:Date?
     var done=false
     var delivered=false
+    var snoozed: Bool?
     var alarm:Bool?
     var reminder:ReminderPlan?
     var isAlarm:Bool {alarm == true}
@@ -73,24 +74,69 @@ struct ReminderPlan:Codable,Equatable {
 }
 final class TaskDatabase {
     private var db:OpaquePointer?
+    private let url: URL
+    private(set) var backup: URL?
+
     init(_ url:URL)throws {
+        self.url = url
+        do { try open() } catch { try recover(error) }
+    }
+
+    private func open() throws {
         guard sqlite3_open(url.path,&db)==SQLITE_OK else {throw PetError("无法打开待办数据库")}
+        sqlite3_busy_timeout(db,3000)
+        try execute("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
         try execute("CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, body BLOB NOT NULL)")
+    }
+
+    private func recover(_ error: Error) throws {
+        // Locks, missing permissions and disk errors must never trigger a reset.
+        guard let handle = db, backup == nil,
+              [SQLITE_CORRUPT, SQLITE_NOTADB].contains(sqlite3_errcode(handle)) else { throw error }
+        sqlite3_close(handle)
+        db = nil
+        let destination = url.appendingPathExtension("corrupt.\(Int(Date().timeIntervalSince1970))")
+        let files = FileManager.default
+        var moved = [(URL, URL)]()
+        do {
+            for suffix in ["", "-wal", "-shm", "-journal"] {
+                let from = URL(fileURLWithPath:url.path + suffix)
+                guard suffix.isEmpty || files.fileExists(atPath:from.path) else { continue }
+                let to = URL(fileURLWithPath:destination.path + suffix)
+                try files.moveItem(at:from,to:to)
+                moved.append((from,to))
+            }
+        } catch {
+            for (from,to) in moved.reversed() { try? files.moveItem(at:to,to:from) }
+            throw error
+        }
+        backup = destination
+        try open()
     }
     deinit {sqlite3_close(db)}
     private func execute(_ sql:String)throws {
         guard sqlite3_exec(db,sql,nil,nil,nil)==SQLITE_OK else {throw PetError(String(cString:sqlite3_errmsg(db)))}
     }
     func load()throws->[PetTask] {
+        do { return try rows() } catch {
+            try recover(error)
+            return try rows()
+        }
+    }
+    private func rows()throws->[PetTask] {
         var statement:OpaquePointer?
-        guard sqlite3_prepare_v2(db,"SELECT body FROM tasks ORDER BY rowid",-1,&statement,nil)==SQLITE_OK else {throw PetError("无法读取待办")}
+        guard sqlite3_prepare_v2(db,"SELECT body, rowid FROM tasks ORDER BY rowid",-1,&statement,nil)==SQLITE_OK else {throw PetError("无法读取待办")}
         defer {sqlite3_finalize(statement)}
         var rows:[PetTask]=[]
         while true {
             switch sqlite3_step(statement) {
             case SQLITE_ROW:
-                guard let p=sqlite3_column_blob(statement,0) else {throw PetError("待办记录为空")}
-                rows.append(try JSONDecoder().decode(PetTask.self,from:Data(bytes:p,count:Int(sqlite3_column_bytes(statement,0)))))
+                guard let p=sqlite3_column_blob(statement,0),
+                      let task = try? JSONDecoder().decode(PetTask.self,from:Data(bytes:p,count:Int(sqlite3_column_bytes(statement,0)))) else {
+                    NSLog("跳过无法解码的待办记录，行号 %lld",sqlite3_column_int64(statement,1))
+                    continue
+                }
+                rows.append(task)
             case SQLITE_DONE:return rows
             default:throw PetError("读取待办失败")
             }
@@ -105,6 +151,27 @@ final class TaskDatabase {
         sqlite3_bind_text(st,1,task.id,-1,copy)
         if !delete {let data=try JSONEncoder().encode(task);_ = data.withUnsafeBytes {sqlite3_bind_blob(st,2,$0.baseAddress,Int32($0.count),copy)}}
         guard sqlite3_step(st)==SQLITE_DONE else {throw PetError(String(cString:sqlite3_errmsg(db)))}
+    }
+}
+
+extension CompanionStats {
+    var longTermMilestones: [CompanionMilestone] {
+        let days = dayCount
+        return [30,100,365].map { target in
+            CompanionMilestone(id:"days-\(target)",title:"相伴 \(target) 天",detail:"累计陪伴 \(target) 天",
+                rewardTitle:"陪伴纪念",progress:min(1,Double(days)/Double(target)),
+                currentText:"\(days)/\(target) 天",unlocked:days >= target,accessory:nil,
+                bonusLine:"今天是我们相伴的第 \(target) 天，拍张明信片吧！")
+        }
+    }
+
+    func monthlyCaption(at date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier:"en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM"
+        let month = formatter.string(from:date)
+        let days = Set(activeDays.filter { $0.hasPrefix(month+"-") }).count
+        return "\(month) · 本月相伴 \(days) 天 · 累计 \(dayCount) 天"
     }
 }
 
@@ -128,6 +195,8 @@ final class Library:ObservableObject {
     @Published private(set) var active:String
     @Published private(set) var tasks:[PetTask]
     @Published var error=""
+    @Published var notificationStatus = "检查中"
+    @Published var horizontalRotation: Bool { didSet { defaults.set(horizontalRotation,forKey:"horizontalRotation") } }
     @Published var importing=false
     @Published var hourly:Bool {didSet{defaults.set(hourly,forKey:"hourly");onSchedule?()}}
     @Published var hourlyText:String {didSet{defaults.set(hourlyText,forKey:"hourlyText")}}
@@ -241,6 +310,7 @@ final class Library:ObservableObject {
         chatter = defaults.object(forKey:"chatter") as? Bool ?? true
         clickReplies = defaults.object(forKey:"clickReplies") as? Bool ?? true
         func flag(_ key: String, _ fallback: Bool) -> Bool { defaults.object(forKey:key) as? Bool ?? fallback }
+        horizontalRotation = flag("horizontalRotation",true)
         touchReactions = flag("touchReactions",true)
         perch = flag("perch",true)
         sedentary = flag("sedentary",true)
@@ -339,6 +409,12 @@ final class Library:ObservableObject {
         return preset
     }
 
+    func updateOutfitPreset(_ preset: OutfitPreset, profile: String) {
+        guard !preset.isBuiltin, let i = customOutfitPresets[profile]?.firstIndex(where:{ $0.id == preset.id }) else { return }
+        customOutfitPresets[profile]?[i] = preset
+        defaults.set(try? JSONEncoder().encode(customOutfitPresets), forKey:"customOutfitPresets")
+    }
+
     func deleteOutfitPreset(id: String, profile: String) {
         var list = customOutfitPresets[profile] ?? []
         list.removeAll { $0.id == id }
@@ -350,19 +426,27 @@ final class Library:ObservableObject {
     // MARK: Companion Stats & Milestones
 
     func updateCompanionStats(_ mutate: (inout CompanionStats) -> Void) {
-        let before = Set(CompanionMilestone.evaluate(companionStats).filter(\.unlocked).map(\.id))
+        let before = Set((CompanionMilestone.evaluate(companionStats) + companionStats.longTermMilestones).filter(\.unlocked).map(\.id))
         var next = companionStats
         mutate(&next)
         guard next != companionStats else { return }
         companionStats = next
         defaults.set(try? JSONEncoder().encode(next), forKey: "companionStats")
-        let after = CompanionMilestone.evaluate(next)
+        let after = CompanionMilestone.evaluate(next) + next.longTermMilestones
         for m in after where m.unlocked && !before.contains(m.id) {
             onMilestoneUnlocked?(m)
         }
     }
 
-    func recordCompanionToday() { updateCompanionStats { _ = $0.recordToday() } }
+    private var recordedDay: DateInterval?
+    private var recordedZone: TimeZone?
+    func recordCompanionToday() {
+        let now = Date(), zone = TimeZone.current
+        if recordedZone == zone, let day = recordedDay, now >= day.start, now < day.end { return }
+        recordedZone = zone
+        recordedDay = Calendar.current.dateInterval(of:.day,for:now)
+        updateCompanionStats { _ = $0.recordToday() }
+    }
     func addMusicCompanionSeconds(_ seconds: Double) { updateCompanionStats { $0.addMusic(seconds: seconds) } }
     func recordTaskCompletedMilestone() { updateCompanionStats { $0.recordTaskCompleted() } }
     func recordPhotoTakenMilestone() { updateCompanionStats { $0.recordPhotoTaken() } }
@@ -413,6 +497,10 @@ final class Library:ObservableObject {
         if active==id {select("original")}
         profiles.removeAll {$0.id==id}
         saveProfiles()
+        if let presets = customOutfitPresets.removeValue(forKey:id) {
+            if presets.contains(where:{ $0.id == musicOutfitPresetID }) { musicOutfitPresetID = "" }
+            defaults.set(try? JSONEncoder().encode(customOutfitPresets), forKey:"customOutfitPresets")
+        }
         if favorites[id] != nil {favorites[id]=nil;defaults.set(favorites,forKey:"favoriteActions")}
         try? files.removeItem(at:ActionThumbnails.folder(in:directory,profile:id))
         return true
@@ -453,6 +541,7 @@ final class Library:ObservableObject {
         if edit.due != original.due && edit.due != current.due {
             current.due=edit.due
             current.delivered=false
+            current.snoozed=nil
         }
         return set(current)
     }
@@ -479,6 +568,7 @@ final class Library:ObservableObject {
             current.due=nil
             current.delivered=false
         }
+        if current.due != target.due { current.snoozed=nil }
         current.reminder=plan
         return set(current)
     }
@@ -492,6 +582,15 @@ final class Library:ObservableObject {
         alarm.reminder=plan
         return set(alarm)
     }
+    @discardableResult func snooze(_ task: PetTask, minutes: Int, now: Date = Date()) -> Bool {
+        guard minutes > 0, var current = tasks.first(where:{ $0.id == task.id }),
+              !current.done, current.delivered, current.due == task.due else { return false }
+        current.delivered = false
+        current.due = now.addingTimeInterval(Double(minutes)*60)
+        current.snoozed = true
+        return set(current)
+    }
+
     func completeReminder(_ reminder:PetTask) {
         guard var current=tasks.first(where:{$0.id==reminder.id}), !current.isAlarm,
               current.delivered, !current.done, current.due==reminder.due else {return}

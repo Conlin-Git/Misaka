@@ -23,6 +23,7 @@ final class PetView: NSView {
     private var ambientLight: SCNLight?
     private var keyLight: SCNLight?
     private var keyLightNode: SCNNode?
+    private var musicRimActive = false
     private var rimLight: SCNLight?
     private var currentLighting = SceneLighting.resolve(mode: .auto)
     private var lastLightingCheck: Double = -100
@@ -217,7 +218,27 @@ final class PetView: NSView {
         let silhouette: PetSilhouette?
         let userIDs: Set<String>
     }
-    private static let preparedCache = OSAllocatedUnfairLock(initialState: [String: PreparedOutfit]())
+    private final class CachedOutfit {
+        let value: PreparedOutfit
+        init(_ value: PreparedOutfit) { self.value = value }
+        var cost: Int {
+            var bytes = 0
+            for texture in value.painted.values {
+                for case let image? in [texture.diffuse, texture.normal, texture.specular] {
+                    bytes += image.bytesPerRow * image.height
+                }
+            }
+            // Estimate geometry as well, including entries with no painted maps.
+            let vertices = value.dressed.reduce(value.separated?.positions.count ?? 0) { $0 + $1.fit.positions.count }
+            return bytes + vertices * 96 + 1024
+        }
+    }
+    private static let preparedCache: NSCache<NSString,CachedOutfit> = {
+        let cache = NSCache<NSString,CachedOutfit>()
+        cache.totalCostLimit = 192 * 1024 * 1024
+        cache.countLimit = 12
+        return cache
+    }()
 
     private func applyPrepared(_ prep: PreparedOutfit, key: String, model: ImportedModel?) {
         self.drawer.expectNewContent(for: 0.25)
@@ -323,7 +344,7 @@ final class PetView: NSView {
         outfitKey=key;dressedKey=nil;outfitJob+=1
         let job=outfitJob,model=imported,latest=latestPaint
         latest.withLock {$0=job}
-        if let cached = Self.preparedCache.withLock({ $0[key] }) {
+        if let cached = Self.preparedCache.object(forKey:key as NSString)?.value {
             applyPrepared(cached, key: key, model: model)
             return
         }
@@ -359,9 +380,10 @@ final class PetView: NSView {
                 jeans: jeans, uniformTop: uniformTop, separated: separated,
                 silhouette: silhouette, userIDs: Set(garments.map(\.id))
             )
-            Self.preparedCache.withLock { cache in
-                if cache.count >= 12 { cache.removeAll() }
-                cache[key] = prep
+            let cached = CachedOutfit(prep)
+            let cost = cached.cost
+            if cost <= Self.preparedCache.totalCostLimit {
+                Self.preparedCache.setObject(cached,forKey:key as NSString,cost:cost)
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self,self.outfitJob==job,self.imported===model else {return}
@@ -445,7 +467,8 @@ final class PetView: NSView {
         } else { flickEffect?.hide() }
         let showMusicFX = !preview && !poseMode && musicEffectsEnabled && player.isDancing && player.musicState.isPlaying
         musicEffect.update(at: time, active: showMusicFX, music: player.musicState)
-        if let rimLight {
+        if let rimLight, showMusicFX || musicRimActive {
+            musicRimActive = showMusicFX
             if showMusicFX {
                 let rim = musicEffect.rimLightState(active: true, music: player.musicState)
                 rimLight.intensity = rim.intensity
@@ -500,7 +523,10 @@ final class PetView: NSView {
         let position = projectPoint(SCNVector3(eyeLine))
         return NSPoint(x:CGFloat(position.x),y:isFlipped ? bounds.height-CGFloat(position.y) : CGFloat(position.y))
     }
+    var horizontalOnly: () -> Bool = { true }
     override func scrollWheel(with event:NSEvent) {
+        if horizontalOnly(), !event.modifierFlags.contains(.option),
+           abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) { return }
         rotateByScroll(horizontal:event.scrollingDeltaX,vertical:event.scrollingDeltaY,
                        precise:event.hasPreciseScrollingDeltas)
     }
@@ -532,8 +558,6 @@ final class PetView: NSView {
     private(set) var isTracking = false
     private var firstPoint=NSPoint.zero
     private var windowOriginAtPress=NSPoint.zero
-    private let moveHoldDuration: TimeInterval = 0.35
-    private var pressTime: TimeInterval = 0
     private(set) var movedWindow = false
     private var dragging=false, secondary=false
     override var acceptsFirstResponder: Bool { true }
@@ -573,7 +597,8 @@ final class PetView: NSView {
         setAccessibilityLabel("汐见音羽，点击随机播放动作")
     }
     required init?(coder:NSCoder) { fatalError() }
-    func resetView(){ yaw=0;updateCamera();onCamera?(yaw) }
+    func setCameraYaw(_ value: Float) { yaw = value; updateCamera() }
+    func resetView(){ setCameraYaw(0);onCamera?(yaw) }
     func orbit(dx:CGFloat) {
         yaw=(yaw-Float(dx)*0.013).truncatingRemainder(dividingBy:2 * .pi)
         updateCamera()
@@ -596,14 +621,13 @@ final class PetView: NSView {
         self.secondary=secondary; dragging=false; movedWindow=false
         isTracking=true
         shake.reset()
-        pressTime=time
         firstPoint=point
         dragAnchorX=point.x
         windowOriginAtPress=window?.frame.origin ?? .zero
     }
     func drag(to point:NSPoint) {
         let dx=point.x-firstPoint.x, dy=point.y-firstPoint.y
-        guard dragging || hypot(dx,dy)>3 else {return}
+        guard dragging || hypot(dx,dy)>5 else {return}
         dragging=true
         if !secondary, !preview, let window {
             if !movedWindow { movedWindow=true; onLift?() }
@@ -620,7 +644,7 @@ final class PetView: NSView {
         if movedWindow { dragYaw=nil; movedWindow=false;onMoved?(shake.dizzy) }
         else if !dragging {
             if secondary {
-                if event.timestamp-pressTime < moveHoldDuration { onMenu?(event) }
+                onMenu?(event)
             } else { tap(bodyPart(atScreen:firstPoint)) }
         }
         dragging=false
@@ -630,9 +654,7 @@ final class PetView: NSView {
     }
     override func mouseDragged(with event:NSEvent) {drag(to:NSEvent.mouseLocation)}
     override func mouseUp(with event:NSEvent) {endDrag(event)}
-    override func rightMouseDown(with event:NSEvent) {beginDrag(at:NSEvent.mouseLocation,time:event.timestamp,secondary:true)}
-    override func rightMouseDragged(with event:NSEvent) {drag(to:NSEvent.mouseLocation)}
-    override func rightMouseUp(with event:NSEvent) {endDrag(event)}
+    override func rightMouseDown(with event:NSEvent) { onMenu?(event) }
     func play(_ action:PetAction,at time:Double,repeating:Bool=false) {
         player.play(action,at:time,repeating:repeating)
     }
@@ -739,7 +761,7 @@ final class PetView: NSView {
     private func drawFrame() {
         frameScheduled=false
         guard window != nil, let metal=layer as? CAMetalLayer else { return }
-        let scale = max(window?.backingScaleFactor ?? 2, 2.0)
+        let scale = window?.backingScaleFactor ?? 2.0
         if metal.contentsScale != scale { metal.contentsScale = scale }
         let size = CGSize(width: (bounds.width * scale).rounded(), height: (bounds.height * scale).rounded())
         if metal.drawableSize != size { metal.drawableSize=size }
@@ -751,7 +773,7 @@ final class PetView: NSView {
     }
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if let scale = window?.backingScaleFactor { layer?.contentsScale = scale }
+        layer?.contentsScale = window?.backingScaleFactor ?? 2.0
         needsDisplay=true
     }
     override func viewDidMoveToWindow() {

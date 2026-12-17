@@ -33,7 +33,11 @@ struct BubblePlacement {
             let frame = CGRect(origin:CGPoint(x:x,y:y),size:size)
             if safe.contains(frame) { return Self(frame:frame,tail:tail) }
         }
-        return nil
+        // No unobstructed side fits. Keep the reminder actionable inside the safe area.
+        let left = head.x >= safe.midX
+        let x = left ? safe.minX : safe.maxX-size.width
+        let y = min(safe.maxY-size.height,max(safe.minY,head.y-size.height/2))
+        return Self(frame:CGRect(origin:CGPoint(x:x,y:y),size:size),tail:left ? .right : .left)
     }
 }
 
@@ -124,7 +128,9 @@ struct BubbleContent: View {
     let tasks: [PetTask], message: String, tail: BubbleTail
     let compact: Bool
     @ObservedObject var words: BubbleWords
-    let complete:(PetTask)->Void, close:()->Void
+    let complete:(PetTask)->Void, snooze:(PetTask)->Void, close:()->Void
+    @Environment(\.colorScheme) private var scheme
+    private var dark: Bool { scheme == .dark }
 
     var opensCodex = false
 
@@ -157,7 +163,7 @@ struct BubbleContent: View {
             return CGSize(width:lineWidth+64,height:ceil(wrapped.height)+63+header+18-ceil(line.height))
         }
         let extra = message.isEmpty ? 0 : 56
-        return CGSize(width:264,height:tasks.isEmpty ? 126 : min(320,118+extra+tasks.count*50))
+        return CGSize(width:264,height:tasks.isEmpty ? (message.count > 14 ? 186 : 126) : min(320,136+extra+tasks.count*50))
     }
 
     var body: some View {
@@ -169,7 +175,7 @@ struct BubbleContent: View {
                     VStack(alignment:.leading,spacing:2) {
                         if let title = text.title {
                             Text(title).font(.system(size:11,weight:.medium))
-                                .foregroundStyle(Color(red:0.42,green:0.31,blue:0.25))
+                                .foregroundStyle(dark ? Color.orange : Color(red:0.42,green:0.31,blue:0.25))
                         }
                         if Self.wraps(text.line) {
                             RevealedText(full:text.line,visible:words.message).font(.system(size:14,weight:.semibold))
@@ -179,6 +185,9 @@ struct BubbleContent: View {
                             RevealedText(full:text.line,visible:words.message).font(.system(size:14,weight:.semibold))
                         }
                     }.fixedSize()
+                        .overlay(alignment:.trailing) {
+                            if opensCodex { Image(systemName:"arrow.up.forward").font(.caption).offset(x:16) }
+                        }
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
                         .contentShape(cloud)
                 }.buttonStyle(.plain).accessibilityHint(opensCodex ? "返回 Codex 会话" : "关闭气泡")
@@ -188,7 +197,7 @@ struct BubbleContent: View {
                 VStack(alignment:.leading,spacing:6) {
                     HStack(alignment:.firstTextBaseline) {
                         Text("音羽提醒您").font(.caption.bold())
-                            .foregroundStyle(Color(red:0.42,green:0.31,blue:0.25))
+                            .foregroundStyle(dark ? Color.orange : Color(red:0.42,green:0.31,blue:0.25))
                         Spacer()
                         Button(action:close){
                             Image(systemName:"xmark").font(.system(size:9,weight:.bold))
@@ -196,16 +205,19 @@ struct BubbleContent: View {
                                 .frame(width:18,height:18).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel("关闭提醒")
                     }
-                    if !message.isEmpty { RevealedText(full:message,visible:words.message).lineLimit(4) }
-                    if !tasks.isEmpty {
-                        ScrollView {
-                            VStack(alignment:.leading,spacing:7) {
-                                ForEach(tasks) { task in
-                                    RevealedText(full:task.title,visible:words.tasks[task.id]).fixedSize(horizontal:false,vertical:true)
-                                    if !task.isAlarm {Button("完成"){complete(task)}.controlSize(.small)}
-                                }
-                            }.frame(maxWidth:.infinity,alignment:.leading)
-                        }
+                    ScrollView {
+                        VStack(alignment:.leading,spacing:7) {
+                            if !message.isEmpty {
+                                RevealedText(full:message,visible:words.message).fixedSize(horizontal:false,vertical:true)
+                            }
+                            ForEach(tasks) { task in
+                                RevealedText(full:task.title,visible:words.tasks[task.id]).fixedSize(horizontal:false,vertical:true)
+                                HStack {
+                                    if !task.isAlarm { Button("完成"){complete(task)} }
+                                    Button("+10 分"){snooze(task)}
+                                }.controlSize(.small)
+                            }
+                        }.frame(maxWidth:.infinity,alignment:.leading)
                     }
                     Text("点击音羽收起").font(.caption2).foregroundStyle(.secondary)
                 }.padding(.leading,box.size.width*0.15).padding(.trailing,box.size.width*0.13)
@@ -214,10 +226,9 @@ struct BubbleContent: View {
                 }
             }
         }
-        .foregroundStyle(Color(red:0.23,green:0.17,blue:0.14))
-        .background(cloud.fill(Color(red:1,green:0.985,blue:0.955)))
+        .foregroundStyle(dark ? Color(red:1,green:0.94,blue:0.86) : Color(red:0.23,green:0.17,blue:0.14))
+        .background(cloud.fill(dark ? Color(red:0.21,green:0.17,blue:0.15) : Color(red:1,green:0.985,blue:0.955)))
         .overlay(cloud.stroke(Color(red:0.55,green:0.44,blue:0.37),lineWidth:1.15).allowsHitTesting(false))
         .padding(2)
-        .environment(\.colorScheme,.light)
     }
 }

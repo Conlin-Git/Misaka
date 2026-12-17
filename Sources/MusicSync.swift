@@ -110,7 +110,24 @@ struct MusicBeatTracker {
     private var rhythmStartBeat = 0
     private var phaseAnchorTime: Double = 0
     private var hasPhaseAnchor = false
-    private var intervals: [Double] = []
+    private var intervals = SIMD16<Double>(repeating:0)
+    private var intervalCount = 0, writeIndex = 0
+
+    private func recent(_ distance: Int) -> Double { intervals[(writeIndex + 11 - distance) % 12] }
+
+    private func medianOfLast(_ count: Int) -> Double {
+        var sorted = SIMD16<Double>(repeating:0)
+        for index in 0..<count {
+            let value = recent(index)
+            var j = index
+            while j > 0 && sorted[j-1] > value {
+                sorted[j] = sorted[j-1]
+                j -= 1
+            }
+            sorted[j] = value
+        }
+        return sorted[count/2]
+    }
     private(set) var bpm: Double = 0
     private(set) var tempoScale: Double = 1.0
     private(set) var beatPulse: Double = 0
@@ -136,7 +153,7 @@ struct MusicBeatTracker {
         rhythmStartBeat = 0
         phaseAnchorTime = 0
         hasPhaseAnchor = false
-        intervals.removeAll(keepingCapacity: true)
+        intervalCount = 0; writeIndex = 0
         bpm = 0
         tempoScale = 1.0
         beatPulse = 0
@@ -238,7 +255,7 @@ struct MusicBeatTracker {
 
         // Reset BPM gently after > 3 seconds of silence.
         if now - lastActiveTime > 3.0 {
-            intervals.removeAll(keepingCapacity: true)
+            intervalCount = 0; writeIndex = 0
             bpm = 0
             tempoScale = tempoScale * 0.9 + 1.0 * 0.1
             hasPhaseAnchor = false
@@ -277,8 +294,9 @@ struct MusicBeatTracker {
             beatPulse = 1.0
             beatCount &+= 1
             if interval >= 0.28 && interval <= 1.6 {
-                intervals.append(interval)
-                if intervals.count > 12 { intervals.removeFirst() }
+                intervals[writeIndex] = interval
+                writeIndex = (writeIndex + 1) % 12
+                intervalCount = min(intervalCount + 1,12)
                 updateTempo()
             }
             // Phase-Locked Loop (PLL) alignment: nudge anchor gently toward observed kick impact.
@@ -298,10 +316,11 @@ struct MusicBeatTracker {
     func hasSustainedRhythm(at now: Double) -> Bool {
         let window = 6
         guard now - lastActiveTime < 0.5, now - lastBeatTime < 1.2,
-              beatCount - rhythmStartBeat > window, intervals.count >= window else { return false }
-        let recent = intervals.suffix(window)
-        let median = recent.sorted()[window / 2]
-        return recent.count(where: { abs($0 - median) <= median * 0.2 }) >= window - 1
+              beatCount - rhythmStartBeat > window, intervalCount >= window else { return false }
+        let median = medianOfLast(window)
+        var matches = 0
+        for i in 0..<window where abs(recent(i) - median) <= median * 0.2 { matches += 1 }
+        return matches >= window - 1
     }
 
     /// Reads the current beat pulse decayed to `now`.
@@ -331,9 +350,8 @@ struct MusicBeatTracker {
     }
 
     private mutating func updateTempo() {
-        guard intervals.count >= 3 else { return }
-        let sorted = intervals.sorted()
-        let median = sorted[sorted.count / 2]
+        guard intervalCount >= 3 else { return }
+        let median = medianOfLast(intervalCount)
         guard median > 0 else { return }
         var rawBPM = 60.0 / median
         while rawBPM < Self.minBPM { rawBPM *= 2.0 }
@@ -371,7 +389,29 @@ final class NetEaseMusicWatcher {
     private static let tapStallSeconds = 2.5
     private static let trackPollInterval = 4.0
     private var lastTrackPoll: Double = -100
-    private var cachedTrackTitle: String = ""
+    private let titles = OSAllocatedUnfairLock(initialState:(key:"", title:"", busy:false))
+    private let titleQueue = DispatchQueue(label:"otoha.trackTitle",qos:.utility)
+    // Confined to titleQueue.
+    private var scripts = [String:NSAppleScript]()
+    private var retryAfter = [String:Date]()
+    private func requestTitle(_ audio: DetectedAudio) {
+        let key = "\(audio.bundleID):\(audio.pid)"
+        let ready = titles.withLock { state -> Bool in
+            if state.key != key { state.key = key; state.title = "" }
+            guard !state.busy else { return false }
+            state.busy = true
+            return true
+        }
+        guard ready else { return }
+        titleQueue.async { [weak self] in
+            guard let self else { return }
+            let text = self.fetchTrackTitle(bundleID:audio.bundleID,pid:audio.pid)
+            self.titles.withLock {
+                if $0.key == key { $0.title = text }
+                $0.busy = false
+            }
+        }
+    }
     private var cachedSourceName: String = ""
 
     private struct KnownPlayer {
@@ -482,13 +522,13 @@ final class NetEaseMusicWatcher {
     }
 
     /// Runs off the main thread (called by the periodic surroundings probe).
-    func poll(enabled: Bool, beatSync: Bool, sourceMode: MusicSourceMode = .auto) {
+    func poll(enabled: Bool, beatSync: Bool, sourceMode: MusicSourceMode = .auto, processes: [AudioObjectID]? = CallProbe.audioProcesses()) {
         guard enabled else {
             stop()
             return
         }
         setBeatSync(beatSync)
-        let detected = detectMusicAudio(sourceMode: sourceMode)
+        let detected = detectMusicAudio(sourceMode:sourceMode,processes:processes)
         if detected.playing, beatSync, let procID = detected.processObject {
             if #available(macOS 14.2, *) {
                 ensureTap(for: procID)
@@ -506,18 +546,18 @@ final class NetEaseMusicWatcher {
             if cachedSourceName != detected.sourceName || now - lastTrackPoll >= Self.trackPollInterval {
                 cachedSourceName = detected.sourceName
                 lastTrackPoll = now
-                cachedTrackTitle = fetchTrackTitle(bundleID: detected.bundleID, pid: detected.pid)
+                requestTitle(detected)
             }
         }
         let isPlaying = confirmed || now - lastPlayingSeen < Self.pauseGraceSeconds
         if !isPlaying {
-            cachedTrackTitle = ""
+            titles.withLock { $0.key = ""; $0.title = "" }
             cachedSourceName = ""
         }
 
         let rhythmActive = confirmed && ioProcID != nil
         let srcName = cachedSourceName
-        let track = cachedTrackTitle
+        let track = titles.withLock { $0.title }
         stateLock.withLock { s in
             if !rhythmActive {
                 s = MusicState(isPlaying: isPlaying, rhythmActive: false, sourceName: srcName, trackTitle: track)
@@ -533,7 +573,7 @@ final class NetEaseMusicWatcher {
     func stop() {
         stopTap()
         lastPlayingSeen = -10
-        cachedTrackTitle = ""
+        titles.withLock { $0.key = ""; $0.title = "" }
         cachedSourceName = ""
         stateLock.withLock { $0 = MusicState() }
     }
@@ -550,9 +590,10 @@ final class NetEaseMusicWatcher {
         var sourceName: String = ""
     }
 
-    private func detectMusicAudio(sourceMode: MusicSourceMode) -> DetectedAudio {
+    private func detectMusicAudio(sourceMode: MusicSourceMode, processes: [AudioObjectID]?) -> DetectedAudio {
         if #available(macOS 14.2, *) {
-            return detectViaAudioProcesses(sourceMode: sourceMode)
+            guard let processes else { return DetectedAudio() }
+            return detectViaAudioProcesses(sourceMode: sourceMode, processes:processes)
         }
         // macOS 13 fallback: check if NetEase Cloud Music is running and default output is active.
         let running = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.bundleID).isEmpty
@@ -561,20 +602,7 @@ final class NetEaseMusicWatcher {
     }
 
     @available(macOS 14.2, *)
-    private func detectViaAudioProcesses(sourceMode: MusicSourceMode) -> DetectedAudio {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyProcessObjectList,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var size = UInt32(0)
-        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr,
-              size > 0 else { return DetectedAudio() }
-        var processes = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &processes) == noErr else {
-            return DetectedAudio()
-        }
-
+    private func detectViaAudioProcesses(sourceMode: MusicSourceMode, processes: [AudioObjectID]) -> DetectedAudio {
         let selfPID = ProcessInfo.processInfo.processIdentifier
         var pidAddr = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyPID,
@@ -654,9 +682,14 @@ final class NetEaseMusicWatcher {
     }
 
     private func runAppleScript(_ source: String) -> String {
-        guard let script = NSAppleScript(source: source) else { return "" }
+        guard Date() >= (retryAfter[source] ?? .distantPast),
+              let script = scripts[source] ?? NSAppleScript(source:source) else { return "" }
+        scripts[source] = script
         var error: NSDictionary?
         let result = script.executeAndReturnError(&error)
+        if let code = error?[NSAppleScript.errorNumber] as? Int {
+            retryAfter[source] = Date().addingTimeInterval(code == -1743 ? 1800 : 60)
+        }
         return (result.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

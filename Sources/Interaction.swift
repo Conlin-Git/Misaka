@@ -100,6 +100,7 @@ struct ActivityMonitor {
 enum PetCommand: Equatable {
     case action(PetAction), auto, say(String, PetAction?)
     case codex(CodexCommand)
+    case outfit(String), hide, show, togglePose, addTask(String), nextDance
     static let sayLimit = 120
     static let scheme = "otoha"
     /// Links written for the app's earlier name keep working.
@@ -110,9 +111,22 @@ enum PetCommand: Equatable {
     }
 
     static func parse(_ url: URL) -> PetCommand? {
-        guard accepts(url) else { return nil }
+        guard accepts(url), url.user == nil, url.port == nil else { return nil }
         switch url.host?.lowercased() {
         case "codex": return CodexCommand(url).map(PetCommand.codex)
+        case "agent":
+            guard case let .update(event,_,title)? = CodexCommand(url) else { return nil }
+            return .codex(.update(event,nil,title ?? "外部任务"))
+        case "hide" where url.path.isEmpty || url.path == "/": return .hide
+        case "show" where url.path.isEmpty || url.path == "/": return .show
+        case "pose" where url.path == "/toggle": return .togglePose
+        case "dance" where url.path == "/next": return .nextDance
+        case "outfit" where url.pathComponents.count == 2: return .outfit(url.lastPathComponent)
+        case "task" where url.path == "/add":
+            let query = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems
+            guard let title = query?.first(where:{ $0.name == "title" })?.value?.trimmingCharacters(in:.whitespacesAndNewlines),
+                  !title.isEmpty else { return nil }
+            return .addTask(String(title.prefix(240)))
         case "action":
             if url.pathComponents.count == 2, url.lastPathComponent.lowercased() == "auto" { return .auto }
             return PetAction.command(url).map(PetCommand.action)

@@ -2,11 +2,81 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
+extension PetTask {
+    static func quickEntry(_ input: String, now: Date = Date(), calendar: Calendar = .current) -> PetTask? {
+        let text = input.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        var title = text
+        var due: Date?
+        if let range = text.range(of:#"^[0-9]+分钟后"#,options:.regularExpression) {
+            guard let minutes = Int(text[range].dropLast(3)), (1...525600).contains(minutes) else { return nil }
+            due = calendar.date(byAdding:.minute,value:minutes,to:now)
+            title = String(text[range.upperBound...])
+        } else if let range = text.range(of:#"^[0-9]{1,2}[:：][0-9]{2}(?![0-9])"#,options:.regularExpression) {
+            let parts = text[range].split { $0 == ":" || $0 == "：" }
+            guard let h = Int(parts[0]), let m = Int(parts[1]), h < 24, m < 60 else { return nil }
+            due = ReminderPlan(hour:h,minute:m).nextDate(after:now,calendar:calendar)
+            title = String(text[range.upperBound...])
+        }
+        title = title.trimmingCharacters(in:.whitespacesAndNewlines)
+        return title.isEmpty ? nil : PetTask(title:title,due:due)
+    }
+}
+
+struct QuickTaskView: View {
+    @ObservedObject var library: Library
+    let close: () -> Void
+    @State private var input = ""
+    @FocusState private var focused: Bool
+    var body: some View {
+        let task = PetTask.quickEntry(input)
+        VStack(alignment:.leading,spacing:12) {
+            TextField("15分钟后开会、18:30 取快递，或直接输入待办",text:$input)
+                .textFieldStyle(.roundedBorder).controlSize(.large).focused($focused)
+            HStack {
+                Text(task?.due?.formatted(date:.abbreviated,time:.shortened) ??
+                     (task == nil && !input.isEmpty ? "请检查时间和待办内容" : "不设提醒"))
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("取消",action:close).keyboardShortcut(.cancelAction)
+                Button("添加") {
+                    if let entry = PetTask.quickEntry(input), library.set(entry) { close() }
+                }.keyboardShortcut(.defaultAction).disabled(task == nil)
+            }
+        }.padding(16).frame(width:445).onAppear { focused = true }
+    }
+}
+
+struct DeferredReminders {
+    private var tasks = [PetTask]()
+    private var events = [String]()
+
+    mutating func enqueue(_ due: [PetTask], calendar: String? = nil) {
+        for task in due {
+            tasks.removeAll { $0.id == task.id }
+            tasks.append(task)
+        }
+        if let calendar { events.append(calendar) }
+    }
+
+    mutating func take(current: [PetTask]) -> ([PetTask], String)? {
+        defer { tasks.removeAll(); events.removeAll() }
+        let pending = tasks.compactMap { item in
+            current.first { $0.id == item.id && $0.delivered && !$0.done && $0.due == item.due }
+        }
+        let count = pending.count + events.count
+        guard count > 0 else { return nil }
+        return (pending, (["刚才有 \(count) 条提醒到达"] + events).joined(separator:" · "))
+    }
+}
+
 final class Reminders:NSObject,UNUserNotificationCenterDelegate {
     let library:Library
     var onFire:(([PetTask],String)->Void)?
     private var timer:Timer?, observers:[NSObjectProtocol]=[]
     private var nextHour:Date?
+    private var deliveringID:String?
+    var shouldPresentBanner: () -> Bool = { false }
     private var notificationsEnabled=false
     private let center=UNUserNotificationCenter.current()
     init(_ library:Library) {
@@ -18,22 +88,28 @@ final class Reminders:NSObject,UNUserNotificationCenterDelegate {
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.didWakeNotification,object:nil,queue:.main){[weak self] _ in self?.wake()})
         observers.append(NotificationCenter.default.addObserver(forName:.NSSystemClockDidChange,object:nil,queue:.main){[weak self] _ in self?.wake()})
         observers.append(NotificationCenter.default.addObserver(forName:.NSSystemTimeZoneDidChange,object:nil,queue:.main){[weak self] _ in self?.realignWallClock()})
+        observers.append(NotificationCenter.default.addObserver(forName:NSApplication.didBecomeActiveNotification,object:nil,queue:.main){[weak self] _ in self?.refreshPermission()})
         refreshPermission()
     }
     deinit {timer?.invalidate();for o in observers{NotificationCenter.default.removeObserver(o);NSWorkspace.shared.notificationCenter.removeObserver(o)}}
     func requestNotifications(_ reply:@escaping (String)->Void) {
         center.requestAuthorization(options:[.alert]) {allowed,error in DispatchQueue.main.async {
-            self.refreshPermission();reply(error?.localizedDescription ?? (allowed ? "系统通知已开启":"请在系统设置的「通知」中允许汐见音羽发送通知。"))
+            self.refreshPermission();reply(error?.localizedDescription ?? (allowed ? "":"请在系统设置的「通知」中允许汐见音羽发送通知。"))
         }}
     }
     private func refreshPermission(){
         center.getNotificationSettings { settings in DispatchQueue.main.async {
-            self.notificationsEnabled=[UNAuthorizationStatus.authorized,.provisional].contains(settings.authorizationStatus)
+            let allowed = [UNAuthorizationStatus.authorized,.provisional].contains(settings.authorizationStatus)
+            self.library.notificationStatus = allowed ? "已允许" : (settings.authorizationStatus == .denied ? "已拒绝" : "未授权")
+            guard self.notificationsEnabled != allowed else { return }
+            self.notificationsEnabled = allowed
             for t in self.library.tasks {self.sync(t,deleted:false)}
         }}
     }
     private func sync(_ t:PetTask,deleted:Bool) {
         let ids=[t.id]+(1...7).map {"\(t.id)-\($0)"}
+        // A just-fired request may still be en route to the notification center.
+        if deliveringID == t.id && shouldPresentBanner() { return }
         center.removePendingNotificationRequests(withIdentifiers:ids)
         if deleted || t.done || t.delivered {center.removeDeliveredNotifications(withIdentifiers:ids)}
         guard notificationsEnabled,!deleted,t.reminderPending,let due=t.due,due>Date() else{return}
@@ -46,7 +122,8 @@ final class Reminders:NSObject,UNUserNotificationCenterDelegate {
                 let trigger=UNCalendarNotificationTrigger(dateMatching:parts,repeats:true)
                 add(UNNotificationRequest(identifier:"\(t.id)-\(day)",content:content,trigger:trigger))
             }
-        } else {
+        }
+        if t.reminder?.repeats != true || t.snoozed == true {
             let trigger=UNTimeIntervalNotificationTrigger(timeInterval:max(1,due.timeIntervalSinceNow),repeats:false)
             add(UNNotificationRequest(identifier:t.id,content:content,trigger:trigger))
         }
@@ -56,12 +133,21 @@ final class Reminders:NSObject,UNUserNotificationCenterDelegate {
             if let error {DispatchQueue.main.async {self.library.error=error.localizedDescription}}
         }
     }
-    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void){completionHandler([])}
+    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void){
+        DispatchQueue.main.async { completionHandler(self.shouldPresentBanner() ? [.banner] : []) }
+    }
+    func notifyCalendar(_ message: String) {
+        guard notificationsEnabled else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "汐见音羽 · 日历提醒"
+        content.body = message
+        add(UNNotificationRequest(identifier:UUID().uuidString,content:content,trigger:nil))
+    }
     static func upcomingHour(_ date:Date)->Date? {Calendar.current.nextDate(after:date,matching:DateComponents(minute:0,second:0),matchingPolicy:.nextTime)}
     private func realignWallClock() {
         let now=Date()
         for var task in library.tasks where task.reminderPending {
-            guard let previous=task.due,previous>now,let next=task.reminder?.nextDate(after:now),next != previous else {continue}
+            guard task.snoozed != true,let previous=task.due,previous>now,let next=task.reminder?.nextDate(after:now),next != previous else {continue}
             task.due=next
             library.set(task)
         }
@@ -84,8 +170,11 @@ final class Reminders:NSObject,UNUserNotificationCenterDelegate {
         var delivered:[PetTask]=[]
         for var t in due {
             t.delivered=true
+            t.snoozed=nil
             if let plan=t.reminder,plan.repeats {t.due=plan.nextDate(after:now)}
+            deliveringID=t.id
             if library.set(t){delivered.append(t)}
+            deliveringID=nil
         }
         let message=hour && library.hourly ? library.hourlyText.trimmingCharacters(in:.whitespacesAndNewlines) : ""
         if !delivered.isEmpty || !message.isEmpty {onFire?(delivered,message)}

@@ -11,6 +11,103 @@ private func wait(_ seconds: Double, until done: () -> Bool) {
 }
 
 /// Global shortcuts, favourites and recent plays, action stills and the diagnostics zip.
+func checkOptimizations(_ character: Character, scratch: URL) throws {
+    let folder = scratch.appendingPathComponent(UUID().uuidString)
+    let suite = "local.otoha.optimizations." + UUID().uuidString
+    let defaults = UserDefaults(suiteName:suite)!
+    defer { defaults.removePersistentDomain(forName:suite); try? FileManager.default.removeItem(at:folder) }
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    let url = folder.appendingPathComponent("tasks.sqlite")
+    let hooks = HookSettings.claude(home:folder)
+    try FileManager.default.createDirectory(at:hooks.file.deletingLastPathComponent(),withIntermediateDirectories:true)
+    let original = #"{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo preserved"}]}]}}"#
+    try Data(original.utf8).write(to:hooks.file)
+    try hooks.setEnabled(true)
+    let installed = try Data(contentsOf:hooks.file)
+    try hooks.setEnabled(true)
+    try check(try hooks.installed().count == 3 && Data(contentsOf:hooks.file) == installed,"Claude 通知幂等安装")
+    try hooks.setEnabled(false)
+    let restored = try JSONSerialization.jsonObject(with:Data(contentsOf:hooks.file)) as! NSDictionary
+    try check(restored.isEqual(try JSONSerialization.jsonObject(with:Data(original.utf8))),"移除时保留其他 Claude 设置")
+    try Data("{".utf8).write(to:hooks.file)
+    var rejected = false
+    do { try hooks.setEnabled(true) } catch { rejected = true }
+    try check(try rejected && Data(contentsOf:hooks.file) == Data("{".utf8),"保留损坏配置")
+    let broken = Data("bad data, preserve for recovery".utf8)
+    try broken.write(to:url)
+    let library = try Library(directory:folder,defaults:defaults)
+    guard let backup = library.database.backup else { throw PetError("未备份损坏的数据库") }
+    try check(try Data(contentsOf:backup) == broken && library.tasks.isEmpty,"坏库原样备份")
+    let now = Date()
+    let quick = PetTask.quickEntry("15分钟后开会",now:now)
+    try check(quick?.title == "开会" && quick?.due == now.addingTimeInterval(900),"相对时间待办")
+    let timed = PetTask.quickEntry("18:30 取快递",now:now)
+    try check(timed?.title == "取快递" && timed?.due == ReminderPlan(hour:18,minute:30).nextDate(after:now) &&
+              PetTask.quickEntry("24:01 越界") == nil && PetTask.quickEntry("购物")?.due == nil,"时分待办及非法时间")
+    try check(library.companionStats.monthlyCaption().contains("本月相伴 1 天"),"本月陪伴天数")
+    library.life.routineOffset = 2
+    try check(library.life.routineDate(now) == now.addingTimeInterval(7200),"早起作息")
+    var task = PetTask(title:"检查项目",due:now)
+    task.delivered = true
+    try check(library.set(task),"重建后可写入")
+    var db: OpaquePointer?
+    try check(sqlite3_open(url.path,&db) == SQLITE_OK,"打开模拟库")
+    try check(sqlite3_exec(db,"INSERT INTO tasks VALUES('bad',X'FFFF')",nil,nil,nil) == SQLITE_OK,"插入坏记录")
+    sqlite3_close(db)
+    try check(try library.database.load() == [task],"坏记录不影响其他待办")
+    var deferred = DeferredReminders()
+    deferred.enqueue([task,task],calendar:"周会")
+    let notice = deferred.take(current:library.tasks)
+    try check(notice?.0 == [task] && notice?.1.contains("周会") == true && deferred.take(current:library.tasks) == nil,"汇总只补发一次")
+    deferred.enqueue([task])
+    try check(library.snooze(task,minutes:10,now:now) && !library.snooze(task,minutes:10,now:now),"稍后提醒防重复")
+    try check(deferred.take(current:library.tasks) == nil && library.tasks.first?.due == now.addingTimeInterval(600),"已改期不补发")
+    let reminder = Reminders(library)
+    var count = 0
+    reminder.onFire = { tasks,_ in count += tasks.count }
+    reminder.fire(now:now.addingTimeInterval(599))
+    try check(count == 0,"稍后提醒不会提前")
+    reminder.fire(now:now.addingTimeInterval(600))
+    reminder.fire(now:now.addingTimeInterval(601))
+    try check(count == 1,"稍后提醒准时且去重")
+    let plan = ReminderPlan(hour:9,minute:0,weekdays:[2])
+    var weekly = PetTask(title:"周例会",due:now)
+    weekly.reminder = plan
+    reminder.shouldPresentBanner = { true }
+    try check(library.set(weekly),"设定周提醒")
+    reminder.fire(now:now)
+    guard let fired = library.tasks.first(where:{ $0.id == weekly.id }) else { throw PetError("周提醒丢失") }
+    try check(count == 2 && fired.due == plan.nextDate(after:now) && library.snooze(fired,minutes:10,now:now),"周提醒稍后再响")
+    let later = now.addingTimeInterval(600)
+    reminder.fire(now:later)
+    reminder.fire(now:later)
+    let next = library.tasks.first(where:{ $0.id == weekly.id })
+    try check(count == 3 && next?.snoozed == nil && next?.due == plan.nextDate(after:later) && next?.reminderPending == true,"稍后提醒结束恢复周计划")
+    let editor = Studio(library:library,character:character,tab:0)
+    try check(!editor.hasUnsavedChanges,"打开草稿已同步")
+    editor.draft.slots = Profile.paddedSlots([])
+    try check(editor.hasUnsavedChanges,"清空轮播标记草稿")
+    editor.revert()
+    try check(!editor.hasUnsavedChanges,"草稿还原")
+    editor.onApply = { p,_ in library.save(p) }
+    editor.draft.yaw = 0.35
+    editor.apply()
+    try check(!editor.hasUnsavedChanges && editor.preview != nil,"应用后预览保留")
+    try check(Earwear.detect("Sony WH-1000XM5") != nil && Earwear.detect("Bose Speaker",bluetoothOutput:true) == nil &&
+              Earwear.detect("BT-01",bluetoothOutput:true) != nil,"蓝牙输出与音箱过滤")
+    let stage = PetView(character:Character(sharing:character))
+    try check(stage.player.character.bodyGeometry === character.bodyGeometry && stage.player.character.head !== character.head,"工坊共享原始网格，骨骼独立")
+    stage.preview = true
+    var config = PostcardConfig()
+    let png = folder.appendingPathComponent("preview.png")
+    try PostcardRenderer.export4K(from:stage,config:config,to:png)
+    let image = OutfitPainter.image(png)
+    try check(image?.width == Int(config.aspect.pixelSize.width) && image?.height == Int(config.aspect.pixelSize.height),"明信片原尺寸导出")
+    config.background = .custom
+    try check(PostcardRenderer.composePostcard(characterImage:image!,size:config.aspect.previewSize,config:config) == nil,"无效背景不会静默替换")
+    print("优化回归通过，覆盖坏库、单条坏记录、补发、稍后提醒、草稿、蓝牙识别与 4K 导出。")
+}
+
 func checkFeatures(_ c: Character, scratch: URL) throws {
     try checkShortcuts(scratch:scratch)
     try checkActionLists(scratch:scratch)
@@ -370,11 +467,17 @@ func checkCodexCompanion(_ character: Character, scratch: URL) throws {
     try shortcut("align")
     try check(!companion.realign && companion.dock == .off,"快捷指令不能开启已关闭的跟随")
     try shortcut("start")
-    try check(!companion.enabled && companion.activities.isEmpty,"默认不接收")
+    try check(!companion.enabled && companion.activities.first?.event == .start &&
+              !FileManager.default.fileExists(atPath:folder.path),"链接事件无需接入，且不会安装 Hooks")
     companion.setEnabled(true)
     let restoredSwitch = CodexCompanion(defaults:prefs,config:config)
     try check(companion.dock == .feet && restoredSwitch.enabled && restoredSwitch.dock == .feet &&
               companion.installed == Set(CodexHook.allCases),"单次接入启用浮栏与全部通知，重启后保持")
+    companion.dockPreference = .side
+    try check(CodexCompanion(defaults:prefs,config:config).dock == .side,"侧边浮栏持久化")
+    companion.dockPreference = .off
+    try check(companion.enabled && companion.dock == .off,"停止跟随仍可接收消息")
+    companion.dockPreference = .feet
     try checkCodexSettling(companion)
     companion.realign = false
     try shortcut("align")
@@ -494,7 +597,7 @@ private func checkCodexDrop(_ character: Character) throws {
     }
     view.beginDrag(at:NSPoint(x:250,y:240),time:0,secondary:false)
     for i in 1...120 {
-        view.drag(to:NSPoint(x:250+i*4,y:240+i))
+        view.drag(to:NSPoint(x:250+i*6,y:240+i))
         update()
     }
     for _ in 0..<60 { update() } // Held still, button still down.
@@ -578,6 +681,7 @@ private func checkLocalFeed(_ scratch: URL) throws {
             ('\(child)','\(UUID())',1,'inProgress',\(start),NULL,'u');
         """)
     try check(feed.poll()?.isEmpty == true,"不回放历史，不接收子代理")
+    try run("PRAGMA journal_mode=WAL")
     try run("INSERT INTO thread_turns VALUES(\(key),2,'inProgress',\(start),NULL,'u')")
     try check(feed.poll(now:now)?.first?.event == .start && feed.poll(now:now)?.isEmpty == true,"新回合只触发一次")
     try check(feed.poll(now:now.addingTimeInterval(6))?.first?.event == .working,"长任务专注处理")
@@ -653,6 +757,11 @@ private func checkLocalFeed(_ scratch: URL) throws {
     pet.setEnabled(false)
     wait(1.8) { !pet.activities.isEmpty }
     try check(pet.activities.isEmpty && !pet.enabled && pet.installed.isEmpty,"断开后不再接收本机消息")
+    let newer = home.appendingPathComponent("state_12.sqlite")
+    try Data("incompatible".utf8).write(to:newer)
+    try check(feed.poll() == nil,"自动选择数字版本最大的库，不兼容时停止读取")
+    try FileManager.default.removeItem(at:newer)
+    try check(feed.poll() != nil,"移除不兼容库后恢复")
     print("本机消息通过：进度、提问、异步提醒、结束、失败、中断、预览与去重。")
 }
 
@@ -752,4 +861,15 @@ func checkSettings(_ output: URL) throws {
     try check(studio.generalPage == .codex && studio.taskPage == .wellness && studio.selectedTool == .mark,
               "在标签页间切换保留模块选择")
     try check(library.tasks == tasks && studio.preview == nil, "浏览设置不改变待办或加载角色预览")
+    studio.tab = 0
+    wait(5) { studio.presentedPreview != nil }
+    try check(studio.presentedPreview != nil,"首次换装后预览就绪")
+    studio.revert()
+    try check(studio.presentedPreview != nil,"同一套装还原后仍有预览")
+    studio.draft.pinnedAction = "Jump"
+    try capturePage("动作草稿")
+    studio.pane = 1
+    try capturePage("服装草稿")
+    studio.tab = 3
+    try capturePage("关于")
 }

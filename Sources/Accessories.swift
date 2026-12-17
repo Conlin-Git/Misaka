@@ -67,7 +67,7 @@ enum BuiltinAccessory: String, CaseIterable, Identifiable {
         case .miniCrown: return "内置饰品 · 头部"
         case .catEars: return "内置饰品 · 头部"
         case .beretHat: return "内置饰品 · 头部"
-        case .roundGlasses: return "内置饰品 · 头部"
+        case .roundGlasses: return "内置饰品 · 头部 · 晴天可自动佩戴"
         case .bowRibbon: return "内置饰品 · 头部"
         case .haloRing: return "内置饰品 · 头顶悬浮"
         case .miniWitchHat: return "内置饰品 · 头部"

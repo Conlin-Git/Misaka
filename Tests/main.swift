@@ -37,6 +37,12 @@ do {
         print("PASS")
         exit(0)
     }
+    if args.count == 2 && args[1] == "--optimizations" {
+        _ = NSApplication.shared
+        try checkOptimizations(Character(resources:Bundle.main.resourceURL!),scratch:FileManager.default.temporaryDirectory)
+        print("PASS")
+        exit(0)
+    }
     if args.count == 2 && args[1] == "--codex" {
         _=NSApplication.shared
         try checkCodexCompanion(Character(resources:Bundle.main.resourceURL!),scratch:FileManager.default.temporaryDirectory)
@@ -170,7 +176,9 @@ do {
     view.beginDrag(at:press,time:0,secondary:false)
     view.drag(to:NSPoint(x:press.x+1,y:press.y+1))
     try check(dragWindow.frame.origin == origin,"轻点保持桌宠窗口位置")
-    for i in 1...60 {
+    view.drag(to:NSPoint(x:press.x+4,y:press.y+2))
+    try check(dragWindow.frame.origin == origin,"不足五点不触发拖拽")
+    for i in 2...60 {
         let dx = CGFloat(i)*4, dy = CGFloat(i)*2
         view.drag(to:NSPoint(x:press.x+dx,y:press.y+dy))
         try check(dragWindow.frame.origin == NSPoint(x:origin.x+dx,y:origin.y+dy),"连续拖动保持鼠标抓取点")
@@ -463,6 +471,8 @@ do {
     try checkSprings(view)
     print("第十阶段通过：裙摆与头发弹簧骨骼在全部动作中稳定、会摆动、能回正，且不比动画更穿模。")
     try checkFeatures(c,scratch:out)
+    // Dress jobs populate the global outfit cache. Preserve the cold-start preview check above.
+    try checkOptimizations(c,scratch:out)
     print("第十一阶段通过：自定义全局快捷键的保存、清除、恢复默认与占用提示，收藏与最近播放，动作缩略图的后台生成与缓存，诊断包内容。")
     print("PASS")
 } catch {fputs(error.localizedDescription+"\n",stderr);exit(1)}
