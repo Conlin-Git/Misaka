@@ -22,6 +22,26 @@ func checkTools(_ output: URL, online: Bool) async throws {
         try check(!center[tool].enabled && center[tool].installed == nil,"不连接已安装的独立版")
         guard let seed = packages.builtIn(tool) else { throw PetError("缺少 \(tool.id) 内置包") }
         let url = packages.app(tool)
+        // Optionally exercise a full upgrade from the previous signed bundle, entirely offline.
+        let previousPackages = ToolPackages(root:packages.root,archives:output.appendingPathComponent("Previous"))
+        if let previous = previousPackages.builtIn(tool), ToolRelease.newer(seed.version,than:previous.version) {
+            try await previousPackages.install(previous)
+            let upgrading = ToolCenter(directory:scratch,defaults:defaults)
+            try check(upgrading[tool].installed == previous.version && upgrading.pending(tool) == seed,
+                      tool.id+" 识别内置新版")
+            upgrading.setEnabled(tool,true)
+            upgrading.install(tool)
+            for _ in 0..<300 {
+                if upgrading[tool].busy == nil { break }
+                try await Task.sleep(nanoseconds:50_000_000)
+            }
+            try check(upgrading[tool].installed == seed.version && upgrading.pending(tool) == nil,
+                      tool.id+" 升级后不重复提示")
+            try packages.verify(tool,at:url,expected:seed.version)
+            upgrading.setEnabled(tool,false)
+            try fm.removeItem(at:url)
+            print(tool.id,previous.version,"→",seed.version,"离线升级和验签通过")
+        }
         // Exercise both legacy settings and the 2.0.39 BarFold copy with hidden boundaries.
         let legacy = output.appendingPathComponent("Legacy/ToolArchives/").appendingPathComponent(seed.archive.lastPathComponent)
         if fm.fileExists(atPath:legacy.path) {

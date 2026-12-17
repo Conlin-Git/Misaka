@@ -1,5 +1,4 @@
 diff --git a/Resources/Info.plist b/Resources/Info.plist
-index fa605c0..23a46f4 100644
 --- a/Resources/Info.plist
 +++ b/Resources/Info.plist
 @@ -2,6 +2,8 @@
@@ -8,10 +7,10 @@ index fa605c0..23a46f4 100644
  <dict>
 +	<key>OtohaHostProtocol</key>
 +	<integer>2</integer>
- 	<key>SUPublicEDKey</key>
- 	<string>5Z0Rlpaauw6OpEE3aRBM8fYilyAznqOa2kVOOoFatxI=</string>
  	<key>CFBundleDevelopmentRegion</key>
-@@ -34,6 +36,10 @@
+ 	<string>zh-Hans</string>
+ 	<key>CFBundleDisplayName</key>
+@@ -32,6 +34,10 @@
  	<true/>
  	<key>NSHumanReadableCopyright</key>
  	<string>© 2026 Conlin · github.com/Conlin-Git/SnipGo</string>
@@ -21,12 +20,11 @@ index fa605c0..23a46f4 100644
 +	<string>开启录制系统声音后，将电脑播放的声音加入录屏。</string>
  	<key>NSMicrophoneUsageDescription</key>
  	<string>录制视频时需要录制麦克风声音。</string>
- </dict>
+ 	<key>SUPublicEDKey</key>
 diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
-index 24c495d..41d42dc 100644
 --- a/Sources/SnipGo/AppDelegate.swift
 +++ b/Sources/SnipGo/AppDelegate.swift
-@@ -3,6 +3,10 @@ import Carbon.HIToolbox
+@@ -3,6 +3,10 @@
  
  @MainActor
  final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -37,7 +35,7 @@ index 24c495d..41d42dc 100644
      private var statusItem: NSStatusItem!
      private let menu = NSMenu()
      private var keyMonitor: Any?
-@@ -13,7 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@@ -13,7 +17,7 @@
      func applicationDidFinishLaunching(_ notification: Notification) {
          AppSettings.registerDefaults()
          setupMainMenu()
@@ -46,7 +44,7 @@ index 24c495d..41d42dc 100644
          registerHotKeys()
          installKeyMonitor()
  
-@@ -38,6 +42,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@@ -43,6 +47,10 @@
              MainActor.assumeIsolated {
                  self?.updateGlobalEscape()
                  self?.updateStatusButton()
@@ -57,7 +55,7 @@ index 24c495d..41d42dc 100644
              }
          }
  
-@@ -45,11 +53,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@@ -50,11 +58,26 @@
              MainActor.assumeIsolated { self?.updateGlobalEscape() }
          }
  
@@ -86,8 +84,8 @@ index 24c495d..41d42dc 100644
          PreferencesWindowController.shared.show()
          return true
      }
-@@ -135,6 +158,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-     @objc private func stopRecording() { RecordingSession.stopCurrent() }
+@@ -146,6 +169,11 @@
+     }
  
      func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
 +        if hosted && RecordingSession.isRecording {
@@ -98,7 +96,7 @@ index 24c495d..41d42dc 100644
          Permissions.prepareForSettingsRelaunch()
          return .terminateNow
      }
-@@ -151,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@@ -164,7 +192,7 @@
      }
  
      @objc func openPreferences() {
@@ -107,7 +105,7 @@ index 24c495d..41d42dc 100644
      }
  
      @objc func checkForUpdates() {
-@@ -242,7 +270,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@@ -260,7 +288,7 @@
          menu.addItem(prefs)
          let update = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
          update.target = self
@@ -117,7 +115,6 @@ index 24c495d..41d42dc 100644
          menu.addItem(NSMenuItem(title: "退出 SnipGo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
      }
 diff --git a/Sources/SnipGo/Preferences/PreferencesView.swift b/Sources/SnipGo/Preferences/PreferencesView.swift
-index 2e60a8b..617a79e 100644
 --- a/Sources/SnipGo/Preferences/PreferencesView.swift
 +++ b/Sources/SnipGo/Preferences/PreferencesView.swift
 @@ -1,6 +1,7 @@
@@ -128,16 +125,20 @@ index 2e60a8b..617a79e 100644
  
  struct PreferencesView: View {
      @AppStorage(SettingsKey.playSound) private var playSound = true
-@@ -25,16 +26,17 @@ struct PreferencesView: View {
-     var body: some View {
+@@ -31,16 +32,17 @@
          // 参考样式：右对齐的标签列 + 左对齐的内容列，分组之间留出较大间距
-         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 26) {
+         ScrollView {
+         Grid(alignment: .topLeading, horizontalSpacing: 12, verticalSpacing: 18) {
 -            row("启动:") {
 -                VStack(alignment: .leading, spacing: 4) {
 -                    Toggle("开机自动运行 SnipGo", isOn: $launchAtLogin)
 -                        .onChange(of: launchAtLogin) { _, on in setLaunchAtLogin(on) }
 -                    if let launchError {
 -                        Text(launchError).font(.caption).foregroundStyle(.red)
+-                    }
+-                }
+-            }
+-
 +            if !AppDelegate.hosted {
 +                row("启动:") {
 +                    VStack(alignment: .leading, spacing: 4) {
@@ -146,14 +147,13 @@ index 2e60a8b..617a79e 100644
 +                        if let launchError {
 +                            Text(launchError).font(.caption).foregroundStyle(.red)
 +                        }
-                     }
-                 }
-             }
--
++                    }
++                }
++            }
              row("截图:") {
-                 Toggle("截图完成时播放提示音", isOn: $playSound)
-             }
-@@ -166,6 +168,9 @@ final class PreferencesWindowController: NSWindowController {
+                 VStack(alignment: .leading, spacing: 5) {
+                     Toggle("截图完成时播放提示音", isOn: $playSound)
+@@ -181,6 +183,9 @@
          tabs.addTabViewItem(Self.tab(PreferencesView(), label: "通用", symbol: "gearshape"))
          tabs.addTabViewItem(Self.tab(AboutView(), label: "关于", symbol: "info.circle"))
  
@@ -163,7 +163,7 @@ index 2e60a8b..617a79e 100644
          let window = NSWindow(contentViewController: tabs)
          window.title = "偏好设置"
          window.styleMask = [.titled, .closable]
-@@ -192,10 +197,65 @@ final class PreferencesWindowController: NSWindowController {
+@@ -207,10 +212,65 @@
          show()
      }
  
@@ -231,10 +231,9 @@ index 2e60a8b..617a79e 100644
 +    }
 +}
 diff --git a/Sources/SnipGo/Update/Updater.swift b/Sources/SnipGo/Update/Updater.swift
-index 90be3ab..3ab112b 100644
 --- a/Sources/SnipGo/Update/Updater.swift
 +++ b/Sources/SnipGo/Update/Updater.swift
-@@ -45,6 +45,10 @@ final class Updater: ObservableObject {
+@@ -45,6 +45,10 @@
  
      /// 检查更新；发现新版本时弹窗询问是否更新
      func check() {
