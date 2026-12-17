@@ -39,6 +39,7 @@ struct ToolRelease: Equatable {
     let version: String
     let archive: URL
     let size: Int
+    var notes = ""
 
     static func valid(_ version: String) -> Bool {
         let parts = version.split(separator:".",omittingEmptySubsequences:false)
@@ -53,11 +54,12 @@ struct ToolRelease: Equatable {
     static func parse(_ data: Data, for tool: OtohaTool) throws -> Self {
         struct Feed: Decodable {
             struct Asset: Decodable { let name: String, size: Int, browser_download_url: URL }
+            let body: String?
             let tag_name: String, draft: Bool, prerelease: Bool, assets: [Asset]
         }
         let feed = try JSONDecoder().decode(Feed.self,from:data)
         let v = String(feed.tag_name.dropFirst())
-        let name = "\(tool.id)-\(v)." + (tool == .snip ? "dmg" : "zip")
+        let name = "Otoha-\(tool.id)-\(v).zip"
         let base = "https://github.com/Conlin-Git/\(tool.id)/releases/download/v\(v)/"
         func asset(_ filename: String) -> Feed.Asset? {
             feed.assets.first { $0.name == filename && $0.browser_download_url.absoluteString == base + filename }
@@ -66,7 +68,7 @@ struct ToolRelease: Equatable {
               let file = asset(name), (1...128*1024*1024).contains(file.size),
               let sig = asset(name+".sig"), (1...128).contains(sig.size)
         else { throw PetError("未找到有签名的正式版安装包。") }
-        return Self(tool:tool,version:v,archive:file.browser_download_url,size:file.size)
+        return Self(tool:tool,version:v,archive:file.browser_download_url,size:file.size,notes:String((feed.body ?? "").prefix(800)))
     }
 
     static func latest(_ tool: OtohaTool, session: URLSession = .shared) async throws -> Self {
@@ -160,7 +162,7 @@ struct ToolPackages {
             "-R=identifier \"\(tool.identifier)\" and certificate leaf = H\"\(tool.fingerprint)\"",url.path])
     }
 
-    func install(_ release: ToolRelease) async throws {
+    func install(_ release: ToolRelease, beforeReplace: (@MainActor () async throws -> Void)? = nil) async throws {
         let tool = release.tool, fm = FileManager.default
         try fm.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
         let work = root.appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -174,15 +176,7 @@ struct ToolPackages {
             archive = try await release.download(in:work)
         }
         let staged = work.appendingPathComponent(tool.id+".app",isDirectory:true)
-        if archive.pathExtension == "dmg" {
-            let mount = work.appendingPathComponent("mount")
-            try fm.createDirectory(at:mount,withIntermediateDirectories:false)
-            try run("/usr/bin/hdiutil",["attach",archive.path,"-nobrowse","-noautoopen","-readonly","-mountpoint",mount.path])
-            defer { try? run("/usr/bin/hdiutil",["detach",mount.path]) }
-            try run("/usr/bin/ditto",[mount.appendingPathComponent(tool.id+".app").path,staged.path])
-        } else {
-            try run("/usr/bin/ditto",["-x","-k",archive.path,work.path])
-        }
+        try run("/usr/bin/ditto",["-x","-k",archive.path,work.path])
         try verify(tool,at:staged,expected:release.version)
         guard metadata(tool,at:staged)?.needsAdapterUpdate(for:tool) == false else {
             throw PetError("安装包缺少当前工具所需的音羽适配，已保留原有工具。")
@@ -190,6 +184,7 @@ struct ToolPackages {
         try Task.checkCancellation()
         let destination = app(tool)
         let replacing = fm.fileExists(atPath:destination.path)
+        let previous = version(tool)
         if replacing {
             // Same upstream version may receive a newer, signed built-in adapter.
             guard let old = metadata(tool),
@@ -199,6 +194,9 @@ struct ToolPackages {
             }
             try verify(tool,at:destination,expected:old.version)
         }
+        try await beforeReplace?()
+        try Task.checkCancellation()
+        guard version(tool) == previous else { throw PetError("工具版本已变化，请重新检查。") }
         guard !isRunning(tool) else { throw PetError("请先保存工作并退出音羽中的 \(tool.id)，再更新。") }
         // Same-volume atomic swap. The previous verified copy moves to our private staging directory.
         guard renamex_np(staged.path,destination.path,UInt32(replacing ? RENAME_SWAP : RENAME_EXCL)) == 0

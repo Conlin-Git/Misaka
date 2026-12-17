@@ -770,7 +770,9 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             editor.onActiveProfileRemoved={ [weak self] p in self?.apply(p,model:nil) }
             let content=SettingsView(studio:editor,library:library,notify:{[weak self] in
                 self?.reminders.requestNotifications{[weak self] message in if !message.isEmpty { self?.library.error=message }}
-            },update:{[weak self] in self?.checkUpdates()})
+            },update:{[weak self] in self?.checkUpdates()},automaticUpdates:Binding(
+                get:{[weak self] in self?.updater?.updater.automaticallyChecksForUpdates ?? false},
+                set:{[weak self] value in self?.updater?.updater.automaticallyChecksForUpdates = value}))
             let w=NSWindow(contentRect:NSRect(x:0,y:0,width:820,height:580),styleMask:[.titled,.closable,.resizable,.miniaturizable],backing:.buffered,defer:false)
             w.title="汐见音羽";w.isReleasedWhenClosed=false;w.contentView=NSHostingView(rootView:content)
             w.setFrameAutosaveName("OtohaSettingsWindow")
@@ -844,11 +846,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         NSApp.activate(ignoringOtherApps:true)
         updater?.checkForUpdates(nil)
     }
-    // Gentle reminders: a scheduled check that finds an update adds a menu entry rather than a window in front of the user.
+    // Sparkle presents the update. Retain the menu entry until the user sees it.
     var supportsGentleScheduledUpdateReminders:Bool {true}
-    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update:SUAppcastItem,andInImmediateFocus immediateFocus:Bool)->Bool {false}
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update:SUAppcastItem,andInImmediateFocus immediateFocus:Bool)->Bool {true}
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate:Bool,forUpdate update:SUAppcastItem,state:SPUUserUpdateState) {
-        guard !handleShowingUpdate else {return}
         waitingUpdate=update.displayVersionString
         item?.button?.toolTip="汐见音羽 · 有新版本 "+update.displayVersionString
     }

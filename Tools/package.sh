@@ -34,6 +34,11 @@ if [[ -z "$delta_tool" ]]; then
 fi
 version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 build=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
+codesign --verify --deep --strict '-R=identifier "local.misaka.desktop-pet" and certificate leaf = H"B64BFF4C4552F5323B04A80F26CB9406399DF8CF"' "$app"
+for key in CFBundleIdentifier CFBundleVersion CFBundleShortVersionString SUPublicEDKey SUFeedURL; do
+    [[ "$(plutil -extract "$key" raw "$app/Contents/Info.plist")" == "$(plutil -extract "$key" raw Info.plist)" ]] || exit 1
+done
+[[ "$("$(dirname "$signer")/generate_keys" --account Conlin-DeskMate -p)" == "$(plutil -extract SUPublicEDKey raw Info.plist)" ]] || exit 1
 name="ShiomiOtoha-${version}.zip"
 base="${OTOHA_ASSET_BASE:-https://github.com/Conlin-Git/Misaka/releases/download/v$version}"
 mkdir -p "$out"

@@ -402,6 +402,7 @@ struct SettingsView:View {
     @ObservedObject var studio:Studio
     @ObservedObject var library:Library
     let notify:()->Void,update:()->Void
+    var automaticUpdates:Binding<Bool> = .constant(true)
     @State private var showMap=false
     @State private var removingProfile:Profile?
     @State private var login=SMAppService.mainApp.status
@@ -424,7 +425,7 @@ struct SettingsView:View {
             TasksView(library:library,selection:$studio.taskPage,notify:notify).tabItem{Label("待办提醒",systemImage:"checklist")}.tag(1)
             generalForm.tabItem{Label("通用",systemImage:"gearshape")}.tag(2)
             ToolSettings(center:library.tools,selection:$studio.selectedTool).tabItem{Label("工具",systemImage:"wrench.and.screwdriver")}.tag(4)
-            AboutView(library:library,update:update).tabItem{Label("关于",systemImage:"info.circle")}.tag(3)
+            AboutView(library:library,update:update,automaticUpdates:automaticUpdates).tabItem{Label("关于",systemImage:"info.circle")}.tag(3)
         }.frame(minWidth:720,minHeight:540)
         .sheet(isPresented:$showMap){MappingView(studio:studio)}
         .confirmationDialog("移除导入角色？",isPresented:Binding(get:{removingProfile != nil},set:{if !$0 {removingProfile=nil}}),
@@ -1039,6 +1040,7 @@ private struct AboutView:View {
     @State private var copied: UUID?
     let library:Library
     let update:()->Void
+    let automaticUpdates:Binding<Bool>
     @State private var exporting=false
     private let authorURL=URL(string:"https://github.com/Conlin-Git")!
     private let projectURL=URL(string:"https://github.com/Conlin-Git/Misaka")!
@@ -1058,6 +1060,7 @@ private struct AboutView:View {
                     Text("汐见音羽").font(.system(size:28,weight:.semibold))
                     Text("版本 \(version)").foregroundStyle(.secondary)
                     Button("检查更新",action:update).padding(.top,4)
+                    Toggle("每天自动检查音羽更新",isOn:automaticUpdates)
                 }
                 Text("macOS 菜单栏桌宠 · 动作互动 · 待办提醒")
                     .foregroundStyle(.secondary).multilineTextAlignment(.center)

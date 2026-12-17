@@ -66,7 +66,7 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
          openingDocument = openingDocument || NSAppleEventManager.shared().currentAppleEvent?.eventID == kAEOpenDocuments
          let initial = NSDocumentController.shared.documents.first { $0.fileURL == nil && !$0.isDocumentEdited }
          DispatchQueue.main.async {
-@@ -41,27 +62,85 @@
+@@ -41,22 +62,59 @@
              }
              // 双击文件启动时只显示该文件；直接启动应用时弹出打开面板；开机自启动时静默
              DockPolicy.start()
@@ -126,11 +126,10 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
          if !flag {
              NSApp.activate()
              NSDocumentController.shared.openDocument(nil)
-         }
-         return false
-+    }
-+}
-+
+@@ -65,25 +123,42 @@
+     }
+ }
+ 
 +private struct HostedPreferences: View {
 +    @AppStorage(AppearanceMode.storageKey) private var appearance = AppearanceMode.system.rawValue
 +    @AppStorage(DocumentSession.zoomKey) private var zoom = 1.0
@@ -149,13 +148,23 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
 +            Button("恢复默认缩放") { zoom = 1 }
 +            Text("打开和保存文稿时可在文件选择窗口指定位置。").font(.caption).foregroundStyle(.secondary)
 +        }.padding(24).frame(width: 420)
-     }
- }
- 
-@@ -72,11 +151,14 @@
++    }
++}
++
+ struct MarkPeakCommands: Commands {
+-    @AppStorage("ConlinAutomaticUpdateChecks") private var automaticUpdates = true
+     @FocusedObject private var session: DocumentSession?
+     @AppStorage(AppearanceMode.storageKey) private var appearance = AppearanceMode.system.rawValue
+     @ObservedObject private var launchAtLogin = LaunchAtLogin.shared
  
      var body: some Commands {
          CommandGroup(after: .appInfo) {
+-            if !UpdateSchedule.hosted {
+-                Toggle("每天自动检查更新", isOn: Binding(get: { automaticUpdates }, set: { enabled in
+-                    automaticUpdates = enabled
+-                    Updater.shared.schedule.reschedule()
+-                }))
+-            }
 -            Button("检查更新…") { Task { await Updater.shared.check(userInitiated: true) } }
 +            if !hostedByOtoha {
 +                Button("检查更新…") { Task { await Updater.shared.check(userInitiated: true) } }

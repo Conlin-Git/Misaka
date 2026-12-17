@@ -35,16 +35,17 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
      private var statusItem: NSStatusItem!
      private let menu = NSMenu()
      private var keyMonitor: Any?
-@@ -13,7 +17,7 @@
+@@ -13,8 +17,7 @@
      func applicationDidFinishLaunching(_ notification: Notification) {
          AppSettings.registerDefaults()
          setupMainMenu()
+-        Updater.shared.start()
 -        setupStatusItem()
 +        if !hosted { setupStatusItem() }
          registerHotKeys()
          installKeyMonitor()
  
-@@ -43,6 +47,10 @@
+@@ -44,6 +47,10 @@
              MainActor.assumeIsolated {
                  self?.updateGlobalEscape()
                  self?.updateStatusButton()
@@ -55,7 +56,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
              }
          }
  
-@@ -50,11 +58,26 @@
+@@ -51,11 +58,26 @@
              MainActor.assumeIsolated { self?.updateGlobalEscape() }
          }
  
@@ -84,7 +85,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
          PreferencesWindowController.shared.show()
          return true
      }
-@@ -155,6 +178,11 @@
+@@ -156,6 +178,11 @@
      }
  
      func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -96,7 +97,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
          Permissions.prepareForSettingsRelaunch()
          return .terminateNow
      }
-@@ -173,7 +201,7 @@
+@@ -174,7 +201,7 @@
      }
  
      @objc func openPreferences() {
@@ -105,7 +106,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
      }
  
      @objc func checkForUpdates() {
-@@ -271,7 +299,7 @@
+@@ -272,7 +299,7 @@
          menu.addItem(prefs)
          let update = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
          update.target = self
@@ -230,17 +231,3 @@ diff --git a/Sources/SnipGo/Preferences/PreferencesView.swift b/Sources/SnipGo/P
 +        }
 +    }
 +}
-diff --git a/Sources/SnipGo/Update/Updater.swift b/Sources/SnipGo/Update/Updater.swift
---- a/Sources/SnipGo/Update/Updater.swift
-+++ b/Sources/SnipGo/Update/Updater.swift
-@@ -45,6 +45,10 @@
- 
-     /// 检查更新；发现新版本时弹窗询问是否更新
-     func check() {
-+        if AppDelegate.hosted {
-+            state = .failed("请从音羽的工具设置中检查更新。")
-+            return
-+        }
-         guard !isBusy else { return }
-         state = .checking
-         Task {

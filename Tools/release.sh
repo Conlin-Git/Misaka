@@ -1,7 +1,7 @@
 #!/bin/bash
 # Release Shiomi Otoha: bump the version, build for release, test, package, then publish on GitHub after confirmation.
 # Usage: release.sh <version> <release notes file>
-# Signs with OTOHA_SIGN_IDENTITY when it is set (see Tools/build.sh). Nothing is committed for you: the script stops and
+# Pin the release identity. Nothing is committed for you: the script stops and
 # prints the commit to make, and runs `gh release create` only after you type yes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,8 +28,10 @@ fi
 out="$PWD/Build/Release-$version"
 
 echo "==> 发布构建"
+export OTOHA_SIGN_IDENTITY=B64BFF4C4552F5323B04A80F26CB9406399DF8CF
 OTOHA_RELEASE=1 ./Tools/build.sh
 echo "==> 测试"
+Tests/run.sh --tools-live "$PWD/Build/release-$version-qa"
 Tests/run.sh /private/tmp/deskmate-fbx-test /private/tmp/deskmate-alt /private/tmp/deskmate-static "$PWD/Build/release-$version-qa"
 echo "==> 打包"
 ./Tools/package.sh "$PWD/Build/ShiomiOtoha.app" "$out" "$notes"
@@ -40,9 +42,9 @@ while IFS= read -r line; do [[ -n "$line" ]] && assets+=("$line"); done < "$out/
 while true; do
     sha=$(git rev-parse HEAD)
     problems=()
-    [[ -z "$(git status --porcelain -- Info.plist)" ]] || problems+=("Info.plist 的版本号还没提交")
+    [[ -z "$(git status --porcelain)" ]] || problems+=("仍有未提交的修改")
     [[ $(git show HEAD:Info.plist | plutil -extract CFBundleShortVersionString raw -o - - 2>/dev/null) == "$version" ]] || problems+=("HEAD 里的 Info.plist 不是 $version")
-    [[ -n "$(git branch -r --contains "$sha" 2>/dev/null)" ]] || problems+=("HEAD（${sha}）还没推送到远端")
+    [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$sha" ]] || problems+=("HEAD（${sha}）还没推送到远端")
     (( ${#problems[@]} == 0 )) && break
     printf '  - %s\n' "${problems[@]}"
     echo "请自行提交并推送，例如："
