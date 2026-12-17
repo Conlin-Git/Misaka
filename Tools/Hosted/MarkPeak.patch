@@ -31,14 +31,15 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
              StatusMenu()
          } label: {
              Image(nsImage: StatusMenu.icon)
-@@ -20,15 +23,33 @@
+@@ -20,6 +23,7 @@
      }
  }
  
 +@MainActor
  final class AppDelegate: NSObject, NSApplicationDelegate {
-     func applicationWillFinishLaunching(_ notification: Notification) {
-         AppearanceMode.current.apply()
+     private var openingDocument = false
+     private var didReopen = false
+@@ -30,9 +34,26 @@
          LaunchAtLogin.shared.detectLaunchSource()
      }
  
@@ -62,10 +63,10 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
  
      func applicationDidFinishLaunching(_ notification: Notification) {
 +        if hostedByOtoha { OtohaSettings.listen(self, action: #selector(hostedPreferences(_:))) }
+         openingDocument = openingDocument || NSAppleEventManager.shared().currentAppleEvent?.eventID == kAEOpenDocuments
          let initial = NSDocumentController.shared.documents.first { $0.fileURL == nil && !$0.isDocumentEdited }
          DispatchQueue.main.async {
-             if let initial, initial.fileURL == nil, !initial.isDocumentEdited {
-@@ -36,21 +57,78 @@
+@@ -41,27 +62,85 @@
              }
              // 双击文件启动时只显示该文件；直接启动应用时弹出打开面板；开机自启动时静默
              DockPolicy.start()
@@ -73,16 +74,19 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
 +                self.hostedPreferences()
 +                return
 +            }
-             if NSDocumentController.shared.documents.isEmpty, !LaunchAtLogin.shared.launchedAtLogin {
--                NSApp.activate()
--                NSDocumentController.shared.openDocument(nil)
--            }
-+                if hostedByOtoha { self.showToolMenu() }
-+                else {
-+                    NSApp.activate()
-+                    NSDocumentController.shared.openDocument(nil)
-+                }
-+            }
+             // Finder 的打开文稿事件可能晚于首帧，仅延后兜底面板。
+             if !self.openingDocument, !LaunchAtLogin.shared.launchedAtLogin, NSDocumentController.shared.documents.isEmpty {
+                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                     guard !self.didReopen, NSDocumentController.shared.documents.isEmpty,
+                           !NSApp.windows.contains(where: { $0 is NSOpenPanel && $0.isVisible }) else { return }
++                    if hostedByOtoha {
++                        if !CommandLine.arguments.contains("--otoha-background") { self.showToolMenu() }
++                        return
++                    }
+                     NSApp.activate()
+                     NSDocumentController.shared.openDocument(nil)
+                 }
+             }
 +            guard !hostedByOtoha else { return }
              DefaultHandler.promptIfNeeded()
              Updater.shared.checkOnLaunchIfNeeded()
@@ -117,6 +121,7 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
 +    }
 +
      func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+         didReopen = true
 +        if hostedByOtoha { showToolMenu(); return false }
          if !flag {
              NSApp.activate()
@@ -147,7 +152,7 @@ diff --git a/Sources/MarkPeak/MarkPeakApp.swift b/Sources/MarkPeak/MarkPeakApp.s
      }
  }
  
-@@ -61,11 +139,14 @@
+@@ -72,11 +151,14 @@
  
      var body: some Commands {
          CommandGroup(after: .appInfo) {

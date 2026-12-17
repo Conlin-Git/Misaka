@@ -84,7 +84,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
          PreferencesWindowController.shared.show()
          return true
      }
-@@ -146,6 +169,11 @@
+@@ -155,6 +178,11 @@
      }
  
      func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -96,7 +96,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
          Permissions.prepareForSettingsRelaunch()
          return .terminateNow
      }
-@@ -164,7 +192,7 @@
+@@ -173,7 +201,7 @@
      }
  
      @objc func openPreferences() {
@@ -105,7 +105,7 @@ diff --git a/Sources/SnipGo/AppDelegate.swift b/Sources/SnipGo/AppDelegate.swift
      }
  
      @objc func checkForUpdates() {
-@@ -260,7 +288,7 @@
+@@ -271,7 +299,7 @@
          menu.addItem(prefs)
          let update = NSMenuItem(title: "检查更新…", action: #selector(checkForUpdates), keyEquivalent: "")
          update.target = self

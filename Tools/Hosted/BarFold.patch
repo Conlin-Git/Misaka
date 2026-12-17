@@ -75,7 +75,7 @@ diff --git a/Sources/Coordinator.swift b/Sources/Coordinator.swift
      if let window, window.isVisible || window.isMiniaturized {
        if window.isMiniaturized { window.deminiaturize(nil) }
        window.makeKeyAndOrderFront(nil)
-@@ -1093,7 +1106,7 @@
+@@ -1095,7 +1108,7 @@
      default: collapse()
      }
    }
@@ -84,7 +84,7 @@ diff --git a/Sources/Coordinator.swift b/Sources/Coordinator.swift
      guard !menuOpen else { return }
      menuOpen = true
      defer {
-@@ -1106,8 +1119,9 @@
+@@ -1108,8 +1121,9 @@
        let row = (target ?? menu).addItem(withTitle: title, action: action, keyEquivalent: key)
        row.target = self
      }
@@ -96,7 +96,7 @@ diff --git a/Sources/Coordinator.swift b/Sources/Coordinator.swift
      add("偏好设置", #selector(settings), ",")
      if supported {
        let more = menu.addItem(withTitle: "菜单栏管理", action: nil, keyEquivalent: "")
-@@ -1127,7 +1141,7 @@
+@@ -1129,7 +1143,7 @@
      }
      menu.addItem(.separator())
      add("问题反馈", #selector(feedback))
@@ -105,7 +105,7 @@ diff --git a/Sources/Coordinator.swift b/Sources/Coordinator.swift
      menu.addItem(.separator())
      add("退出 BarFold", #selector(quit), "q")
      if fromStrip, let view = panel?.contentView {
-@@ -1136,9 +1150,18 @@
+@@ -1138,9 +1152,18 @@
          at: NSPoint(
            x: view.bounds.maxX - 36,
            y: view.isFlipped ? view.bounds.maxY : 0), in: view)
