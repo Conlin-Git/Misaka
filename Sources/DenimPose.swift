@@ -34,6 +34,7 @@ final class DenimPose {
     private var edges: [StripPoint] = []
     private var junction: [StripPoint] = []
     private var crotchJoin: [StripPoint] = []
+    private var riseFollow = [(vertex: Int, weight: Float)]()
     private var gluteWeights: [(vertex: Int, weight: Float, side: Float)] = []
     private var gluteOffset = Point.zero, gluteVelocity = Point.zero
     private var lastPelvisPos: Point?, lastPelvisRight: Point?, lastPelvisFwd: Point?, lastPelvisVel = Point.zero
@@ -154,6 +155,12 @@ final class DenimPose {
             return welded[i] != i && h>475 && h<615
         }
         heights=grid[0].keys.sorted()
+        let riseFile = BuiltinClothing.folder.appendingPathComponent("jeans-rise.bin")
+        if let data = try? Data(contentsOf:riseFile), data.count == positions.count {
+            for (i, weight) in data.enumerated() where weight > 0 && welded[i] == i {
+                riseFollow.append((i, Float(weight)/255))
+            }
+        }
         let file=BuiltinClothing.folder.appendingPathComponent("jeans-pelvis.bin")
         if let data=try? Data(contentsOf:file), data.count==positions.count*16 {
             data.withUnsafeBytes { bytes in
@@ -504,6 +511,33 @@ final class DenimPose {
                     positions[i]+=(target-positions[i])*mix
                 }
             }
+        }
+    }
+
+    // The two thigh transforms can cancel the pitch of the pelvis at the
+    // sewn rise. Recover depth in the pelvis frame without changing the
+    // lateral clearance between panels. Leave room for a folded or raised leg.
+    private func followRise(_ frame: simd_float4x4, up: Point, front: Point,
+                            stride: Point, amount: Float) {
+        let lateral = simd_dot(stride, unit(frame.columns.0.xyz))
+        let split = simd_length(SIMD2(simd_dot(stride, up), simd_dot(stride, front)))
+        // Deep flexion needs a wider stance before there is space for the
+        // rise to move. A long stride also needs slack on the lifted side.
+        let lift = max(legs[0].lift, legs[1].lift)
+        let folded = ease(1.30, 1.76, lift)
+        let open = ease(0.25+0.42*folded, 0.94+0.25*folded, lateral) * (1-ease(0.25,1.20,split))
+        let relaxed = 0.16 * (1-ease(0.70,1.35,lift))
+        let wide = 0.86 - 0.26*folded
+        let strength = (relaxed + (wide-relaxed)*open) * amount
+        guard strength > 0 else { return }
+        for (i, weight) in riseFollow {
+            let target = (frame * SIMD4(fit.positions[i],1)).xyz
+            let delta = target - positions[i]
+            let depth = simd_dot(delta,front) + gluteOffset.z
+            // A little vertical support keeps the lower curve from folding
+            // back on itself as the thighs rotate toward the waist.
+            let support = 0.60 * simd_dot(delta,up)
+            positions[i] += (front * depth + up * support) * (weight * strength)
         }
     }
 
@@ -894,6 +928,7 @@ final class DenimPose {
         let crouch = ease(0.65,1.85,min(legs[0].lift,legs[1].lift))*amount
         lap(up,amount:crouch*(1-ease(0.24,0.5,simd_distance(left,right))))
         easeSeam(action,time,transforms[hips],amount:amount)
+        followRise(transforms[hips], up:up, front:front, stride:left-right, amount:amount)
         let crotchFlex = max(spread, max(flex.x, flex.y)*amount)
         if crotchFlex > 0.05 {
             relax(crotchJoin, passes: 8, flex: SIMD2(repeating: min(1, crotchFlex * 1.15)))

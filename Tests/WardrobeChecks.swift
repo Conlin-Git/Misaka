@@ -381,6 +381,8 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
         try detail("深蹲背面",height:0.19,centre:character.bones[0].simdPosition.y,size:CGSize(width:920,height:640))
         view.resetView()
     }
+    actionClock += 20
+    try checkRiseFollow(view,pants:pants,chart:chart,vertices:Set(triangles),at:actionClock)
     view.player.resetToIdle(at:actionClock+20)
     view.tick(actionClock+20)
     for item in BuiltinClothing.items {
@@ -546,6 +548,40 @@ private func checkLapTransition(_ view: PetView, pants: SCNNode, chart: [SIMD4<F
         let tip = try joint("LeftHandMiddle4"), wrist = try joint("RightHand")
         try check(tip.y > wrist.y+0.025,"左手先越过膝盖和右手再放下")
     }
+}
+
+// Track both halves of the sewn rise against the back panels throughout a
+// wide-stance dance. Averaging the two panels cancels most of the yaw.
+private func checkRiseFollow(_ view: PetView, pants: SCNNode, chart: [SIMD4<Float>],
+                             vertices: Set<Int>, at time: Double) throws {
+    guard let action = PetAction(rawValue:"Dancing_Twerk") else { return }
+    func pair(row: Float, column: Float) throws -> (Int,Int) {
+        let ids = vertices.filter { i in
+            let x = (chart[i].x*1024).truncatingRemainder(dividingBy:512)
+            return abs(750-635*chart[i].y-row)<0.01 && abs((x-0.5)*64/511-column)<0.01
+        }
+        guard ids.count == 2, let a = ids.min(), let b = ids.max() else { throw PetError("裤装裁片采样点缺失") }
+        return (a,b)
+    }
+    let seam = try pair(row:615,column:48), back = try pair(row:655,column:27)
+    try view.player.character.prepare(action)
+    view.player.resetToIdle(at:time)
+    view.player.play(action,at:time,repeating:true)
+    let duration = view.player.character.duration(action)
+    var depth = [Float](), gap = [Float]()
+    for step in 1..<64 {
+        view.tick(time+view.player.entryDuration+duration*Double(step)/64)
+        guard !pants.isHidden, let source = pants.geometry?.sources(for:.vertex).first else {
+            throw PetError("舞蹈中缺少动作裤型")
+        }
+        let p = MeshReader.vectors(source)
+        try check(p[seam.0] == p[seam.1],"裤装中缝在摆动时保持闭合")
+        let z = (p[back.0].z+p[back.1].z)*0.5
+        depth.append(z)
+        gap.append(p[seam.0].z-z)
+    }
+    let travel = depth.max()! - depth.min()!
+    try check(travel > 0.05 && gap.max()! - gap.min()! < 0.8*travel,"裤装中缝随后片前后移动")
 }
 
 private func checkSquat(_ mesh: SCNGeometry, chart: [SIMD4<Float>], triangles: [Int], pelvis: SIMD3<Float>) throws {

@@ -76,6 +76,17 @@ def pelvic_support(obj, src, ids):
     def feather(x, start, end):
         u = np.clip((x-start)/(end-start),0,1)
         return u*u*(3-2*u)
+
+    # The rise is sewn across both panels. Paint the same falloff across
+    # their UV splits and keep the leg weights intact for the seated morph.
+    x = np.array([abs(v.co.x)*1000 for v in obj.data.vertices])
+    follow = feather(row,510,615)*feather(row,714,646)*feather(x,94,12)
+    group = obj.vertex_groups.new(name='Rise follow')
+    src.rise_follow = np.zeros(len(src.points),dtype=np.uint8)
+    for i, vertex in enumerate(ids):
+        if follow[i] > 0:
+            group.add([i],float(follow[i]),'REPLACE')
+            src.rise_follow[vertex] = round(255*group.weight(i))
     # Space the rows along the turn of the back panel, with extra
     # length under the pocket. Ease back towards the sewn centre so it
     # does not become the lowest point when both thighs are folded.

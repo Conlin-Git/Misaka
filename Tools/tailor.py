@@ -83,6 +83,7 @@ class Mesh:
         if name == 'jeans':
             assert len(self.support)==len(self.points) and np.isfinite(self.support).all()
             (out/'jeans-pelvis.bin').write_bytes(self.support.tobytes())
+            (out/'jeans-rise.bin').write_bytes(self.rise_follow.tobytes())
         pos = np.asarray(self.points, dtype=float)
         norms = np.zeros_like(pos)
         for group in self.parts.values():

@@ -20,12 +20,12 @@ offset = clip['offset'] * 4
 signature = [(j['name'], j['parent'], [round(x * 10000) for x in j['rest']]) for j in bones]
 key = hashlib.sha256(json.dumps(signature).encode()).digest()
 if '--install' in sys.argv:
-    # Both corrections use the vertex order of the bundled trousers.
+    # All corrections use the vertex order of the bundled trousers.
     # Refuse an incomplete build instead of silently dropping hip support.
     clothing = resource/'Clothing'
     pattern = plistlib.loads((clothing/'jeans.mesh').read_bytes())
     count = len(pattern['vertices'])//32
-    for name, stride in [('jeans-pelvis.bin', 16), ('jeans-seat.bin', 24)]:
+    for name, stride in [('jeans-pelvis.bin', 16), ('jeans-seat.bin', 24), ('jeans-rise.bin', 1)]:
         if not count or (clothing/name).stat().st_size != count*stride:
             raise ValueError(f'{name} does not match jeans.mesh')
     data = zlib.decompress(asset.read_bytes())
