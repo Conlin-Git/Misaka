@@ -7,7 +7,6 @@ enum BuiltinClothing {
     static let maryJanes = "otoha-patent-mary-janes"
     static let socks = "otoha-white-socks"
     static let bareLegs = "otoha-bare-legs"
-    static let pleatedSkirt = "otoha-pleated-skirt"
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("Clothing")
     static let denimSet = [
         WardrobeItem(id:tee,folder:folder,spec:.init(name:"纯白圆领短款 T 恤",slot:.top,mesh:"tee.mesh")),
@@ -18,7 +17,6 @@ enum BuiltinClothing {
         WardrobeItem(id:socks,folder:folder,spec:.init(name:"白色袜子",slot:.legwear,mesh:"socks.mesh")),
         WardrobeItem(id:bareLegs,folder:folder,spec:.init(name:"不穿袜子",slot:.legwear,mesh:"bare-legs.mesh"))
     ]
-    static let pleatedSkirtItem = WardrobeItem(id:pleatedSkirt,folder:folder,spec:.init(name:"百褶短裙",slot:.bottom,mesh:"skirt.mesh"))
     static let items = denimSet + legwearSet
 
     // The source has separate UV islands along the arm. A pair of
@@ -278,7 +276,7 @@ enum BuiltinClothing {
             cloth.shaderModifiers = [.surface:cottonFinish(thread:finish=="thread")]
             return cloth
         case "sock": m.diffuse.contents = color(231,228,225)
-        case "midriff":
+        case "midriff", "waistExtension":
             // Map a soft radial shadow to the indentation in the mesh. A continuous
             // ramp avoids hard triangle boundaries when the studio zooms in.
             let space = CGColorSpace(name:CGColorSpace.sRGB)!
@@ -367,61 +365,6 @@ enum BuiltinClothing {
                 _surface.diffuse.rgb *= ribs * topSeam * bottomTurn;
                 _surface.diffuse.rgb += float3(0.024, 0.018, 0.015) * fuzz;
                 """]
-        case "skirt":
-            // Rich wool-serge twill with crisp knife-pleat crease normals, valley AO, and woven heather.
-            m.diffuse.contents = color(82,73,65)
-            m.shaderModifiers = [.surface:"""
-                #pragma body
-                float2 uv = _surface.diffuseTexcoord;
-                float p = fract(uv.x);
-                float v = uv.y;
-                // Fine 2x2 diagonal wool-serge twill + subtle warp heather, anti-aliased cleanly.
-                float2 yarn = float2(uv.x * 30.0, v * 175.0);
-                float diag = yarn.x + yarn.y * 0.85;
-                float aa = 1.0 - smoothstep(0.24, 0.62, fwidth(diag));
-                float twill = sin(diag * 6.283185);
-                float crossWeft = cos(yarn.y * 6.283185) * cos(yarn.x * 6.283185);
-                float weave = aa * (0.072 * twill + 0.028 * crossWeft);
-                // Crisp 3D normal tilt across each knife pleat so directional light defines sharp edges.
-                float depth = smoothstep(0.0, 0.22, v);
-                float3 N = normalize(_surface.normal);
-                float3 dp1 = dfdx(_surface.position), dp2 = dfdy(_surface.position);
-                float2 du1 = dfdx(uv), du2 = dfdy(uv);
-                float3 T = cross(dp2, N) * du1.x + cross(N, dp1) * du2.x;
-                float lt = length(T);
-                if (lt > 1e-12) {
-                    float creaseTilt = (p < 0.54 ? 0.14 : -0.34) * depth;
-                    _surface.normal = normalize(N + (T / lt) * creaseTilt);
-                }
-                // Deep under-fold valley AO + sharp highlight right along the outer knife edge.
-                float valley = smoothstep(0.54, 0.68, p) * (1.0 - smoothstep(0.84, 1.0, p));
-                float crest = exp(-pow((p - 0.51) / 0.048, 2.0));
-                float topShade = 0.16 * (1.0 - smoothstep(0.0, 0.08, v));
-                float hemStitch = 0.075 * exp(-pow((v - 0.962) / 0.007, 2.0));
-                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
-                float nap = (1.0 - facing) * (1.0 - facing);
-                float tone = 1.0 + weave - 0.42 * valley * depth + 0.10 * crest * depth - topShade - hemStitch;
-                _surface.diffuse.rgb *= tone;
-                _surface.diffuse.rgb += float3(0.030, 0.026, 0.023) * nap;
-                """]
-        case "skirtBand":
-            m.diffuse.contents = color(75,67,60)
-            m.shaderModifiers = [.surface:"""
-                #pragma body
-                float2 uv = _surface.diffuseTexcoord;
-                float2 yarn = float2(uv.x * 360.0, uv.y * 42.0);
-                float diag = yarn.x + yarn.y * 0.85;
-                float aa = 1.0 - smoothstep(0.24, 0.62, fwidth(diag));
-                float twill = aa * 0.045 * sin(diag * 6.283185);
-                // Neat top & bottom waistband topstitching.
-                float stitch = 0.07 * (exp(-pow((uv.y - 0.16) / 0.025, 2.0)) + exp(-pow((uv.y - 0.86) / 0.025, 2.0)));
-                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
-                float nap = (1.0 - facing) * (1.0 - facing);
-                _surface.diffuse.rgb *= 1.0 + twill - stitch;
-                _surface.diffuse.rgb += float3(0.022, 0.020, 0.018) * nap;
-                """]
-        case "skirtLiner":
-            m.diffuse.contents = color(38,35,36)
         case "sockRib":
             m.diffuse.contents = color(236,234,232)
             m.shaderModifiers = [.surface:"""
@@ -510,7 +453,7 @@ enum BuiltinClothing {
     /// Adapt exposed panels across all mix-and-match combinations, keeping cached
     /// fits intact. Both tops use the original skirt; the school uniform top preserves
     /// its original sculpted sweater hem over smooth, un-pinched jeans.
-    static func layer(_ garments: [GarmentLibrary.Dressed]) -> [GarmentLibrary.Dressed] {
+    static func layer(_ garments: [GarmentLibrary.Dressed], on body: GarmentBody) -> [GarmentLibrary.Dressed] {
         let denim = garments.contains { $0.item == jeans }
         let hasTee = garments.contains { $0.item == tee }
         let uniformTop = !hasTee
@@ -519,20 +462,21 @@ enum BuiltinClothing {
         let wearingSocks = hasSocks || (!denim && !hasBareLegs)
         return garments.map { garment in
             if !denim && garment.item == tee {
-                // Smoothly taper the skirt waistband into the bare midriff at the top
-                // (no hard shelf) while wrapping cleanly over the original skirt pleat roots.
                 var fit = garment.fit
-                let edges = fit.parts.filter { ["waistband","waistExtension"].contains($0.material.name ?? "") }
-                for id in Set(edges.flatMap(\.triangles)) {
-                    let i=Int(id), p=fit.positions[i]
-                    switch Int((p.y*1000).rounded()) {
-                    case 682:
-                        fit.positions[i]=SIMD3(p.x*1.105,0.683,(p.z+0.010)*1.17-0.016)
-                    case 694:
-                        fit.positions[i]=SIMD3(p.x*1.026,0.705,(p.z+0.009)*1.045-0.010)
-                    case 708:
-                        fit.positions[i].y=0.711
-                    default: break
+                // Blender cut this panel from the same faces the tee masks.
+                // The lower edge has the original skirt's four weights. Only the
+                // concealed upper lip follows the tee's rigid midriff.
+                if !garments.contains(where: { $0.fit.hidesLining }),
+                   let panel = readPattern(folder.appendingPathComponent("school-waist.mesh"),on:body,denim:false) {
+                    fit.parts.removeAll { $0.material.name == "waistband" }
+                    let offset = UInt32(fit.positions.count)
+                    fit.positions += panel.positions
+                    fit.normals += panel.normals
+                    fit.uvs += panel.uvs
+                    fit.joints += panel.joints
+                    fit.weights += panel.weights
+                    for part in panel.parts {
+                        fit.parts.append(.init(triangles:part.triangles.map { $0+offset },material:part.material))
                     }
                 }
                 var materials = garment.materials
@@ -596,8 +540,12 @@ enum BuiltinClothing {
     }
 
     static func fit(_ item: WardrobeItem, on body: GarmentBody) -> GarmentFit? {
-        guard body.key == "builtin", let url = item.file(item.spec.mesh),
-              let data = try? Data(contentsOf:url),
+        guard let url = item.file(item.spec.mesh) else { return nil }
+        return readPattern(url,on:body,denim:item.id == jeans)
+    }
+
+    private static func readPattern(_ url: URL, on body: GarmentBody, denim: Bool) -> GarmentFit? {
+        guard body.key == "builtin", let data = try? Data(contentsOf:url),
               let pattern = try? PropertyListDecoder().decode(Pattern.self,from:data),
               pattern.faceCount == body.parts.first?.geometry.elements.first?.primitiveCount,
               pattern.hidden.count == (pattern.faceCount+7)/8 else { return nil }
@@ -625,14 +573,13 @@ enum BuiltinClothing {
         let rows = stride(from:0,to:count*8,by:8)
         var positions = rows.map { SIMD3(vertices[$0],vertices[$0+1],vertices[$0+2]) }
         var normals = rows.map { SIMD3(vertices[$0+3],vertices[$0+4],vertices[$0+5]) }
-        if item.id == jeans, let denim = parts.first(where: { $0.material.name == "denim" }) {
+        if denim, let denim = parts.first(where: { $0.material.name == "denim" }) {
             liftSeat(&positions,&normals,triangles:denim.triangles)
         }
-        let hidesLining = item.id == jeans || item.id == pleatedSkirt
         return GarmentFit(positions:positions,normals:normals,
                           uvs:rows.map { SIMD2(vertices[$0+6],vertices[$0+7]) },parts:parts,joints:joints,
                           weights:pattern.weights.withUnsafeBytes { Array($0.bindMemory(to:SIMD4<Float>.self)) },
-                          anchors:[],hidden:[0:hidden],covers:[:],hidesLining:hidesLining,follow:.limbs,weightSource:.own)
+                          anchors:[],hidden:[0:hidden],covers:[:],hidesLining:denim,follow:.limbs,weightSource:.own)
     }
 
     /// Round the seat of the jeans a little further back above the gluteal fold and draw the fold
@@ -844,5 +791,62 @@ enum BuiltinClothing {
                           parts:[.init(triangles:triangles,material:body.parts[0].geometry.materials[0])],
                           joints:joints,weights:original.map { surface.weights[$0] },anchors:[],hidden:[:],
                           covers:[:],hidesLining:true,follow:.limbs)
+    }
+}
+
+/// Blender corrective in original vertex order. Only the skirt body and
+/// its cropped-tee panel get a key. Jeans have their own independent morphs.
+private struct SchoolBend: Decodable {
+    let body, tee, thigh: Data
+    let bodyCount, teeCount: Int
+    static let shared: Self? = {
+        guard let data = try? Data(contentsOf:BuiltinClothing.folder.appendingPathComponent("school-bend.bin")) else { return nil }
+        return try? PropertyListDecoder().decode(Self.self,from:data)
+    }()
+}
+
+extension BuiltinClothing {
+    /// Copy on write. Only the school skin uses the corrected thigh bindings.
+    static func bindSchoolLegs(_ indices: inout Data, boneCount: Int) throws {
+        guard let key=SchoolBend.shared, key.bodyCount == indices.count/8, key.thigh.count%20 == 0 else {
+            throw PetError("校裙腿部蒙皮数据不完整")
+        }
+        try indices.withUnsafeMutableBytes { dest in
+            try key.thigh.withUnsafeBytes { src in
+                let ids=dest.bindMemory(to:UInt16.self), patch=src.bindMemory(to:UInt32.self)
+                for i in stride(from:0,to:patch.count,by:5) {
+                    let vertex=Int(patch[i])
+                    guard vertex<key.bodyCount else { throw PetError("校裙腿部顶点越界") }
+                    for slot in 0..<4 {
+                        let bone=patch[i+1+slot]
+                        guard bone<boneCount else { throw PetError("校裙腿部骨骼越界") }
+                        ids[vertex*4+slot]=UInt16(bone)
+                    }
+                }
+            }
+        }
+    }
+
+    static func schoolBend(on node: SCNNode, tee: Bool) -> SCNMorpher? {
+        guard let key = SchoolBend.shared, let geometry=node.geometry,
+              let source=geometry.sources(for:.vertex).first,
+              source.vectorCount == (tee ? key.teeCount : key.bodyCount) else { return nil }
+        var positions = MeshReader.vectors(source)
+        let rows = tee ? key.tee : key.body
+        guard rows.count % 16 == 0, rows.withUnsafeBytes({ bytes in
+            for row in bytes.bindMemory(to:SIMD4<Float>.self) {
+                guard let i=Int(exactly:row.x), positions.indices.contains(i) else { return false }
+                positions[i] = SIMD4(row.y,row.z,row.w,0)
+            }
+            return true
+        }) else { return nil }
+        let vertices=SCNGeometrySource(data:positions.withUnsafeBytes { Data($0) },semantic:.vertex,
+            vectorCount:positions.count,usesFloatComponents:true,componentsPerVector:3,
+            bytesPerComponent:4,dataOffset:0,dataStride:MemoryLayout<SIMD4<Float>>.stride)
+        let morph=SCNMorpher()
+        morph.calculationMode = .normalized
+        morph.targets = [SCNGeometry(sources:[vertices],elements:geometry.elements)]
+        node.morpher=morph
+        return morph
     }
 }

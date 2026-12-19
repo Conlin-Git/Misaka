@@ -130,13 +130,14 @@ final class PetView: NSView {
     private static let painter=DispatchQueue(label:"otoha.outfit",qos:.userInitiated)
     private let latestPaint=OSAllocatedUnfairLock(initialState:0)
     private func undress() {
-        if !garmentNodes.isEmpty && imported == nil { player.character.dress(nil) }
+        // Painted layers can change the base mesh without adding a garment node.
+        if imported == nil { player.character.dress(nil) }
         outfitKey=nil;dressedKey=nil;outfitJob+=1
         let job=outfitJob;latestPaint.withLock {$0=job}
         accessoryNodes.forEach {$0.removeFromParentNode()};accessoryNodes=[]
         tempHeadphonesNode?.removeFromParentNode();tempHeadphonesNode=nil
         wornAccessoryIDs.removeAll()
-        removeDenim()
+        removeClothingEffects()
         garmentNodes.forEach {$0.removeFromParentNode()};garmentNodes=[]
     }
     /// Bone roles that accessories can follow on the character shown now.
@@ -167,20 +168,38 @@ final class PetView: NSView {
     /// The original clothing has skirt bones that a garment can replace.
     var hasSkirt:Bool {bodyParts.first?.skin.bones.contains {GarmentFitter.isSkirtBone($0.name)} ?? false}
     private var garmentNodes:[SCNNode]=[]
+    private weak var schoolTop: SCNNode?
+    private var schoolMorphs: [SCNMorpher] = []
+    private var schoolBend: CGFloat = 0
+    private func fitSchoolWaist() {
+        guard let pose=player.wardrobePose else { return }
+        let bend=pose.schoolBend(player.pose)
+        guard bend != schoolBend, let body=player.character.bodyNode else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions=true
+        if schoolMorphs.isEmpty {
+            if let key=BuiltinClothing.schoolBend(on:body,tee:false) { schoolMorphs.append(key) }
+            if let schoolTop, let key=BuiltinClothing.schoolBend(on:schoolTop,tee:true) { schoolMorphs.append(key) }
+        }
+        for key in schoolMorphs { key.setWeight(bend,forTargetAt:0) }
+        schoolBend=bend
+        SCNTransaction.commit()
+    }
     private var denimPose: DenimPose?
-    private var skirtPose: SkirtPose?
     private weak var seatedDenim: SCNMorpher?
     private weak var seatedRib: SCNMorpher?
     private weak var denimMaterial: SCNMaterial?
-    private func removeDenim() {
+    private func removeClothingEffects() {
+        if !schoolMorphs.isEmpty { player.character.bodyNode?.morpher=nil }
+        schoolMorphs=[]
+        schoolTop=nil
+        schoolBend=0
         if let seatedRib, player.character.bodyNode?.morpher === seatedRib {
             player.character.bodyNode?.morpher=nil
         }
         seatedRib=nil
         denimPose?.draw.removeFromParentNode()
         denimPose=nil
-        skirtPose?.draw.removeFromParentNode()
-        skirtPose=nil
         seatedDenim=nil
         denimMaterial=nil
     }
@@ -190,7 +209,6 @@ final class PetView: NSView {
         // hidden for window perching. Use only the final part of the bend.
         let t = CGFloat(min(1,max(0,(player.pose[seatIndex].scale.x-0.5)*2)))
         let weight = t*t*(3-2*t)
-        skirtPose?.update(seated:Float(weight))
         guard let seatedDenim else { return }
         denimPose?.update(seat:Float(weight),action:player.action,time:player.clipTime)
         let lift=CGFloat(denimPose?.hemLift ?? 0)*(1-weight)
@@ -216,7 +234,6 @@ final class PetView: NSView {
         let uniformTop: Bool
         let separated: GarmentFit?
         let silhouette: PetSilhouette?
-        let userIDs: Set<String>
     }
     private final class CachedOutfit {
         let value: PreparedOutfit
@@ -242,7 +259,7 @@ final class PetView: NSView {
 
     private func applyPrepared(_ prep: PreparedOutfit, key: String, model: ImportedModel?) {
         self.drawer.expectNewContent(for: 0.25)
-        self.removeDenim()
+        self.removeClothingEffects()
         if let model {
             let names=model.skinnedParts.map(\.name)
             model.dress(prep.painted,hidden:Dictionary(uniqueKeysWithValues:prep.hidden.compactMap {k,v in names.indices.contains(k) ? (names[k],v):nil}))
@@ -257,12 +274,11 @@ final class PetView: NSView {
             }
             self.player.wardrobePose=WardrobePose(self.player.character,denim:prep.jeans,
                 tee:prep.dressed.contains { $0.item == BuiltinClothing.tee })
-            let includeSkirt = !prep.jeans && !prep.dressed.contains { $0.item == BuiltinClothing.pleatedSkirt }
             self.springs?.restorePose()
-            self.buildSprings(includeSkirt:includeSkirt,garments:prep.dressed.map(\.fit))
+            self.buildSprings(includeSkirt:!prep.jeans,garments:prep.dressed.map(\.fit))
         }
         self.dressedKey=key
-        self.garmentStatus=Dictionary(prep.dressed.filter { prep.userIDs.contains($0.item) }.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
+        self.garmentStatus=Dictionary(prep.dressed.map {($0.item,$0.fit.status)},uniquingKeysWith:{a,_ in a})
         self.garmentNodes.forEach {$0.removeFromParentNode()};self.garmentNodes=[]
         if let first=self.bodyParts.first,let parent=first.node.parent {
             for garment in prep.dressed where !garment.fit.parts.isEmpty {
@@ -270,7 +286,9 @@ final class PetView: NSView {
                     let material = garment.materials[ObjectIdentifier(part.material)] ?? part.material
                     return self.nightwear ? Nightwear.fabric(material) : material
                 }
-                if garment.item == BuiltinClothing.jeans {
+                if garment.item == BuiltinClothing.tee && !prep.lining {
+                    self.schoolTop=node
+                } else if garment.item == BuiltinClothing.jeans {
                     self.seatedDenim = BuiltinClothing.seatCorrection(for:node,coveredWaist:prep.uniformTop)
                     self.denimMaterial = node.geometry?.materials.first { $0.name == "denim" && $0.shaderModifiers != nil }
                     if let drape=DenimPose(node,fit:garment.fit,character:self.player.character,vest:prep.uniformTop ? prep.separated : nil) {
@@ -278,16 +296,11 @@ final class PetView: NSView {
                         parent.addChildNode(drape.draw)
                     }
                     self.fitDenim()
-                } else if garment.item == BuiltinClothing.pleatedSkirt {
-                    if let drape = SkirtPose(node, fit: garment.fit, character: self.player.character) {
-                        self.skirtPose = drape
-                        parent.addChildNode(drape.draw)
-                        self.fitDenim()
-                    }
                 }
                 parent.addChildNode(node);self.garmentNodes.append(node)
             }
         }
+        if model == nil && !prep.lining { fitSchoolWaist() }
         self.needsDisplay=true
         self.onDressed?()
     }
@@ -350,15 +363,14 @@ final class PetView: NSView {
         }
         let work=surfaces.compactMap {s in groups[s.part].map {(s.part,s.texture,$0)}}
         let body=garmentBody
-        var garments=worn.garments
-        if model == nil && !garments.contains(where: { $0.spec.slot == .bottom }) {
-            garments.append(BuiltinClothing.pleatedSkirtItem)
-        }
+        // The original skirt and vest share one surface. An empty bottom slot
+        // keeps that surface, its lining and its keyed skirt bones intact.
+        let garments=worn.garments
         Self.painter.async { [weak self] in
             guard self != nil,latest.withLock({$0})==job else {return}
             var painted:[String:OutfitTexture]=[:]
             for (part,url,layers) in work {painted[part]=OutfitPainter.paint(base:url,layers:layers)}
-            let dressed=BuiltinClothing.layer(garments.compactMap {GarmentLibrary.shared.dressed($0,on:body)})
+            let dressed=BuiltinClothing.layer(garments.compactMap {GarmentLibrary.shared.dressed($0,on:body)},on:body)
             var hidden=[Int:IndexSet]()
             for garment in dressed { for (part,set) in garment.fit.hidden {hidden[part,default:[]].formUnion(set)} }
             let lining=dressed.contains {$0.fit.hidesLining}
@@ -378,7 +390,7 @@ final class PetView: NSView {
             let prep = PreparedOutfit(
                 painted: painted, dressed: dressed, hidden: hidden, lining: lining,
                 jeans: jeans, uniformTop: uniformTop, separated: separated,
-                silhouette: silhouette, userIDs: Set(garments.map(\.id))
+                silhouette: silhouette
             )
             let cached = CachedOutfit(prep)
             let cost = cached.cost
@@ -439,7 +451,8 @@ final class PetView: NSView {
         if !poseFrozen {
             player.tick(time)
         }
-        fitDenim()
+        if seatedDenim != nil { fitDenim() }
+        else if imported == nil && player.character.usesSkirtSit { fitSchoolWaist() }
         updateFootShadow()
         hitCache = nil
         if !preview && !poseMode {followMouse(time:time)}
@@ -497,10 +510,12 @@ final class PetView: NSView {
     }
     /// Secondary motion of the character shown now.
     private(set) var springs:SpringRig?
-    private var skirtActive = true
+    private lazy var schoolBody: GarmentBody? = {
+        guard let skin=player.character.schoolSkin, let mesh=skin.baseGeometry else { return nil }
+        return GarmentBody(key:"builtin-school",parts:[(mesh,skin)])
+    }()
     private func buildSprings(includeSkirt:Bool = true, garments:[GarmentFit] = []) {
-        skirtActive = includeSkirt
-        let body=garmentBody
+        let body = imported == nil && includeSkirt ? (schoolBody ?? garmentBody) : garmentBody
         guard let skin=body.parts.first?.skin,
               let surfaces=GarmentLibrary.shared.bodySurfaces(body) else {springs=nil;return}
         let inverses=(skin.boneInverseBindTransforms ?? []).map {simd_float4x4($0.scnMatrix4Value)}

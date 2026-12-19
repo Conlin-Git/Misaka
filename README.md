@@ -98,7 +98,9 @@ open -g 'otoha://codex/clear'
 
 内置音羽可以点「穿上短 T、牛仔裤和玛丽珍鞋」，也可以单独选择纯白圆领短款 T 恤、水洗蓝直筒九分牛仔裤或漆皮厚底玛丽珍鞋。穿上牛仔裤后，模型会分离原裙摆、内衬和被替换的腿部网格，停用裙摆弹簧。下装切回「原样」即可恢复。
 
-两件上衣、两件下装和两双鞋共可搭出 8 种组合。校服背心的针织下摆盖在牛仔裤腰头外，短 T 保留露出裤腰的原版长度。换装时，膝盖、脚踝和脚掌沿用同一套动作，手臂和腰部会按上衣与下装的组合调整。玛丽珍鞋配校裙时会接上原来的白袜，配牛仔裤时会露出脚踝。
+两件上衣、两件下装、三种袜子选项和两双鞋共可搭出 24 种组合。袜子选「原样」时，校裙保留白袜，牛仔裤露出脚踝。也可以单独选择白袜或不穿袜子。
+
+校服背心和校裙沿用 v2.0.23 的一体网格、内衬和贴图。短 T 配校裙时，腰头和原裙共用接缝处的骨骼权重。深蹲时腰头随屈髋程度抬高，前后裙褶分别跟随大腿和骨盆。校服背心配牛仔裤时，针织下摆盖在裤腰外。短 T 配牛仔裤时保留露出裤腰的原版长度。
 
 「导入」菜单支持以下五种自备素材。
 
@@ -139,7 +141,7 @@ open -g 'otoha://codex/clear'
 
 不属于人体骨架的骨骼，比如裙摆、头发、尾巴，会自动加上弹簧：跟随动作时有惯性，停下后回到动画姿势。双腿、双手、头和胸口是碰撞体，弹簧不会让裙摆或头发比动画本身更深地插进它们。跟随裙摆的服装也会一起摆动。导入角色身上的这类骨骼同样生效。
 
-内置音羽有 11 根弹簧骨骼，分别带动 6 处裙摆、右侧刘海、两侧发尾、后发和上衣下摆。验证程序以每秒 60 帧播放全部 203 个动作。摆角不超过上限，跑步时平均摆动约 15°，停下 2 秒后回到 0.2° 以内，比动画多插进碰撞体最多 3 毫米。
+内置音羽穿校服套装时有 10 根弹簧骨骼，分别带动 6 处裙摆、右侧刘海、两侧发尾和后发。穿牛仔裤时停用裙摆弹簧，保留上衣下摆的独立摆动。验证程序以每秒 60 帧播放全部 203 个动作。校服套装跑步时平均摆动约 12°，停下 2 秒后回到 0.2° 以内，比动画多插进碰撞体最多 3 毫米。
 
 已知限制：
 
@@ -205,6 +207,7 @@ open Build/ShiomiOtoha.app
 
 ```sh
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-clothes.blend
+python3 Tools/bake_school_waist.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/SchoolWaist.blend
 python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources --project Build/seat-panels.bin
 swiftc -O Tools/project_denim.swift -o Build/project_denim
 Build/project_denim "$SEATED_REFERENCE" Resources/Clothing/denim.jpg Build/seat-panels.bin Resources/Clothing/denim-seat.jpg
@@ -212,6 +215,13 @@ Build/project_denim "$SEATED_REFERENCE" Resources/Clothing/denim.jpg Build/seat-
 ```
 
 侧坐动作、牛仔裤修形和侧面贴图已预先烘焙。仅在重做坐姿贴图时，将 \`SEATED_REFERENCE\` 指向本人提供的 1536 × 1440 侧坐参考图。只改手臂姿态时，可单独运行 \`python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources\`。构建时仅替换 \`SideSit\` 的帧段。
+
+只调整校裙的混搭腰头、大腿蒙皮和蹲姿形态键时，单独运行 `bake_school_waist.py` 后重新构建即可。构建后可执行以下两组检查。第一组覆盖 24 种搭配的所有动作并输出多角度样张。第二组按每秒 30 帧播放每个动作，检查换装接缝、骨骼变换、弹簧和动态裤型。局部遮挡和褶皱效果需要结合样张判断。
+
+```sh
+Tests/run.sh --outfits "$PWD/Build/outfit-views"
+OTOHA_JOBS=6 Tests/run.sh --outfit-frames
+```
 
 舞蹈扩展的素材清单位于 `Assets/mixamo-dances.json`。用 Python 下载本地制作素材，再用已安装 Blender `bpy` 的 Python 环境烘焙。第二条命令使用 v2.0.0 解压后原始的 `桌伴.app/Contents/Resources` 目录。
 

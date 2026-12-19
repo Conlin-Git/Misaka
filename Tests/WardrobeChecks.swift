@@ -392,11 +392,10 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
         let until = Date().addingTimeInterval(10)
         while !view.outfitSettled && Date()<until { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) }
         let jeans = item.id == BuiltinClothing.jeans
-        let expected = jeans ? [item.id] : [item.id, BuiltinClothing.pleatedSkirt]
-        try check(view.outfitSettled && Set(view.garmentStatus.keys) == Set(expected) &&
-                  view.springs?.names.contains("SkirtFollow_Hips") == false &&
-                  character.root.childNodes.filter { $0.name == "skirt-fitted" && !$0.isHidden }.count == (jeans ? 0 : 1),
-                  "单穿时保留默认百褶裙，裤装移除裙摆，两者均停用旧裙摆弹簧 "+item.id)
+        try check(view.outfitSettled && Set(view.garmentStatus.keys) == [item.id] &&
+                  view.springs?.names.contains("SkirtFollow_Hips") == !jeans &&
+                  character.bodyNode?.geometry?.elements.count == (jeans ? 1 : 2),
+                  "单穿时保留原裙、内衬和弹簧，裤装移除裙摆 "+item.id)
         try check(hasWaistExtension() == (item.id == BuiltinClothing.tee),"白 T 搭原版短裙时保留腰部衔接面")
         try check((fittedPants() != nil) == (item.id == BuiltinClothing.jeans),"换装同步移除动作裤型")
         if item.id == BuiltinClothing.jeans {
@@ -412,10 +411,9 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     while !view.outfitSettled && Date()<restored { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) }
     try check(skirt.allSatisfy { character.bones[$0].parent === character.bones[character.info.bones[$0].parent] },
               "换回校服后恢复每支裙骨的父节点")
-    let restoredSkirt = character.root.childNodes.first { $0.name == "skirt-fitted" && !$0.isHidden }
-    try check(view.outfitSettled && fittedPants() == nil && Array(view.garmentStatus.keys) == [BuiltinClothing.pleatedSkirt] &&
-              restoredSkirt?.geometry?.materials.contains { $0.name == "skirtLiner" } == true &&
-              character.bodyNode?.geometry?.elements.count == 1,"脱下牛仔套装还原百褶裙和内衬")
+    try check(view.outfitSettled && fittedPants() == nil && view.garmentStatus.isEmpty &&
+              character.bodyNode?.skinner === character.schoolSkin &&
+              character.bodyNode?.geometry?.elements.count == 2,"脱下牛仔套装还原一体校服和内衬")
     try seatedDetails("校服坐姿")
     try checkInitialStudioOutfit(character,library:library)
     try files.removeItem(at:library.wardrobeFolder(profile))
@@ -424,19 +422,21 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
 
 /// Check the same clip and frame after changing one garment at a time.
 /// Shared joint corrections must survive changing tops, skirt or shoes.
-private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at start:Double) throws {
+func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at start:Double,snapshots:URL?=nil,framePair:Int?=nil) throws {
     let character=view.player.character
     let names=["LeftLeg","LeftFoot","LeftToeBase","RightLeg","RightFoot","RightToeBase"]
     let joints=names.compactMap { name in character.bones.first(where:{$0.name=="mixamorig:"+name}) }
     try check(joints.count==6,"两侧膝、踝、前掌骨骼齐全")
     var reference=[String:[SIMD3<Float>]]()
-    var now=start, samples=0
+    var now=start, samples=0, outfits=0
     let shoes:[String?]=[nil,BuiltinClothing.maryJanes]
     let legwearChoices:[String?]=[nil,BuiltinClothing.socks,BuiltinClothing.bareLegs]
     for pants in [false,true] {
         for tee in [false,true] {
-            for legwear in legwearChoices {
-                for shoe in shoes {
+            for (li,legwear) in legwearChoices.enumerated() {
+                for (si,shoe) in shoes.enumerated() {
+                    if let framePair, li*shoes.count+si != framePair { continue }
+                    outfits+=1
                     var worn=Outfit()
                     if tee {worn.worn["top"]=BuiltinClothing.tee}
                     if pants {worn.worn["bottom"]=BuiltinClothing.jeans}
@@ -445,8 +445,7 @@ private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at sta
                     view.dress(worn,items:items)
                     let timeout=Date().addingTimeInterval(12)
                     while !view.outfitSettled && Date()<timeout { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
-                    var expectedItems = Set(worn.worn.values)
-                    if !pants { expectedItems.insert(BuiltinClothing.pleatedSkirt) }
+                    let expectedItems = Set(worn.worn.values)
                     try check(view.outfitSettled && expectedItems == Set(view.garmentStatus.keys),
                               "内置服装自由搭配全部生效")
                     let liveSkirt=character.bodyNode?.skinner?.bones.contains { GarmentFitter.isSkirtBone($0.name) } ?? false
@@ -473,11 +472,22 @@ private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at sta
                             }
                         }
                     }
-                    // Run full action sweep on default legwear and key poses on explicit socks/bare legs.
-                    let actionsToCheck: [PetAction] = legwear == nil
-                        ? PetAction.allCases
-                        : [PetAction.sit, PetAction.run, PetAction.kick, PetAction(rawValue:"Air_Squat")].compactMap { $0 }
-                    for action in actionsToCheck {
+                    if !pants {
+                        try checkSchoolSurface(character,tee:tee)
+                    }
+                    if let framePair {
+                        let label = "袜鞋组 \(framePair) " + (tee ? "白T" : "校服") + (pants ? "牛仔裤" : "校裙")
+                        let frames=try playOutfitFrames(view,label:label,pants:pants,now:&now)
+                        samples+=frames
+                        print("\(label) 通过 \(PetAction.allCases.count) 个动作，\(frames) 帧")
+                        fflush(stdout)
+                        continue
+                    }
+                    if let snapshots, legwear == nil, shoe == nil {
+                        let label = (tee ? "T" : "Vest") + (pants ? "Jeans" : "Skirt")
+                        try checkOutfitViews(view,label:label,folder:snapshots,now:&now)
+                    }
+                    for action in PetAction.allCases {
                         try autoreleasepool {
                             try character.prepare(action)
                             now+=60
@@ -487,7 +497,7 @@ private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at sta
                             view.tick(now+view.player.entryDuration+character.duration(action)*phase)
                             let p=joints.map { $0.simdConvertPosition(.zero,to:character.root) }
                             try check(p.allSatisfy {simd_length_squared($0).isFinite},"混搭关节数据有效")
-                            if let rib=body?.morpher {
+                            if pants, let rib=body?.morpher {
                                 try check(rib.targets.count==2 && rib.weight(forTargetAt:0)+rib.weight(forTargetAt:1)<=1.0001,
                                           "抬腿与坐姿的下摆收拢不会叠加过量")
                                 if action == .sit {
@@ -500,6 +510,7 @@ private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at sta
                                           "切换衣物后下肢姿态保持一致 "+action.rawValue)
                             } else {reference[refKey]=p}
                             if action.rawValue=="Air_Squat" {
+                                if !pants { try checkSquatWaist(character,tee:tee) }
                                 for i in [0,3] {
                                     let shin=p[i]-p[i+1]
                                     try check(shin.y>0 && abs(atan2(shin.z,shin.y))<0.65 && abs(p[i+2].y)<0.009,
@@ -514,7 +525,8 @@ private func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at sta
         }
     }
     view.player.resetToIdle(at:now+60)
-    print("混搭回归通过，\(4*legwearChoices.count*shoes.count) 种上衣、下装、袜子和鞋的组合，合计 \(samples) 个动作姿势")
+    try check(outfits == (framePair == nil ? 24 : 4) && samples >= outfits*PetAction.allCases.count,"未覆盖全部组合")
+    print("混搭回归通过，\(outfits) 种上衣、下装、袜子和鞋的组合，合计 \(samples) 个动作姿势")
 }
 
 /// Check the facing panels while the shin is still crossing the other knee.
@@ -656,5 +668,165 @@ func checkInitialStudioOutfit(_ character:Character,library:Library) throws {
     }
     try awaitOutfit([BuiltinClothing.tee,BuiltinClothing.jeans])
     studio.choose(.original)
-    try awaitOutfit([BuiltinClothing.pleatedSkirt])
+    try awaitOutfit([])
+}
+
+private func checkOutfitViews(_ view: PetView, label: String, folder: URL, now: inout Double) throws {
+    guard let gpu=MTLCreateSystemDefaultDevice() else { throw PetError("需要 Metal 渲染混搭样张") }
+    let renderer=SCNRenderer(device:gpu,options:nil)
+    renderer.scene=view.scene
+    renderer.pointOfView=view.pointOfView
+    view.scene?.background.contents=NSColor(white:0.85,alpha:1)
+    defer { view.resetView(); view.scene?.background.contents=NSColor.clear }
+    let character=view.player.character
+    for (name,phase) in [("Idle",0.0),("SideSit",0.60),("Air_Squat",0.43),("Run",0.22),
+                         ("VendingKick",0.49),("Dancing_Twerk",0.48),("Crouch_Idle_02_Looking_Around",0.5)] {
+        now+=60
+        view.player.resetToIdle(at:now)
+        if name != "Idle", let action=PetAction(rawValue:name) {
+            try character.prepare(action)
+            view.player.play(action,at:now,repeating:true)
+            let duration = view.player.entryDuration+phase*character.duration(action)
+            for frame in 0...Int(duration*60) { view.tick(now+Double(frame)/60) }
+            now+=duration
+        }
+        view.tick(now)
+        let pelvis=character.bones[0].simdConvertPosition(.zero,to:character.root)
+        var views = [("front",0.0),("side",-Double.pi/0.026),("back",Double.pi/0.013)]
+        if name=="Air_Squat" || name=="Crouch_Idle_02_Looking_Around" {
+            views += [("other-side",Double.pi/0.026),("three-quarter",-Double.pi/0.019)]
+        }
+        for (angle,dx) in views {
+            view.resetView()
+            view.orbit(dx:dx)
+            view.cameraNode.camera?.orthographicScale=0.22
+            view.cameraNode.simdPosition=pelvis + SIMD3(0,0.008,0) + view.cameraNode.simdOrientation.act(SIMD3(0,0,2))
+            let closeup = (name=="Air_Squat" && angle=="side") ||
+                          (name=="Crouch_Idle_02_Looking_Around" && angle=="three-quarter")
+            let size = closeup ? CGSize(width:1280,height:1200) : CGSize(width:640,height:600)
+            let still=renderer.snapshot(atTime:now,with:size,antialiasingMode:.multisampling4X)
+            guard let image=still.cgImage(forProposedRect:nil,context:nil,hints:nil) else { throw PetError("混搭样张失败") }
+            try OutfitPainter.writePNG(image,to:folder.appendingPathComponent("\(label)-\(name)-\(angle).png"))
+        }
+    }
+}
+
+// A seam that shares positions, influences and bone nodes cannot open under
+// linear skinning, even between sampled frames or during an interrupted clip.
+private func checkSchoolSurface(_ character: Character, tee: Bool) throws {
+    guard let skin=character.bodyNode?.skinner, let geometry=character.bodyNode?.geometry,
+          let original=character.schoolSkin?.baseGeometry, geometry.elements.count==2,
+          let body=SkinnedSurface(geometry:geometry,skin:skin) else { throw PetError("校服缺少蒙皮或内衬") }
+    try check(geometry.elements[1].data==original.elements[1].data,"完整保留校服原内衬")
+    let all=MeshReader.indices(original.elements[0])
+    let visible=Set(body.triangles)
+    let waist=Set(all.filter { id in
+        let p=body.positions[Int(id)]
+        return (0.66...0.74).contains(p.y) && abs(p.x)<0.125
+    })
+    if !tee {
+        try check(!waist.isEmpty && waist.isSubset(of:visible),"上衣和校裙保留一体腰线")
+        return
+    }
+    guard let node=character.root.childNodes.first(where: { $0.geometry?.material(named:"waistband") != nil }),
+          let g=node.geometry, let s=node.skinner, let panel=SkinnedSurface(geometry:g,skin:s),
+          let band=g.materials.firstIndex(where: { $0.name=="waistband" }) else { throw PetError("缺少原裙腰头") }
+    let attached=Set(MeshReader.indices(g.elements[band]))
+    let lookup=Dictionary(grouping:attached,by:{panel.positions[Int($0)]})
+    var seam=Set<UInt32>()
+    for t in stride(from:0,to:all.count,by:3) {
+        let tri=all[t..<t+3]
+        if tri.contains(where:{ !visible.contains($0) }) {
+            seam.formUnion(tri.filter { visible.contains($0) && waist.contains($0) })
+        }
+    }
+    try check(seam.count>100 && seam.allSatisfy { id in
+        let i=Int(id)
+        return lookup[body.positions[i]]?.contains { v in
+            let k=Int(v)
+            return panel.weights[k]==body.weights[i] && (0..<4).allSatisfy { slot in
+                s.bones[Int(panel.joints[k][slot])] === skin.bones[Int(body.joints[i][slot])]
+            }
+        } == true
+    },"短 T 混搭腰头和原裙接缝共用位置、骨骼和权重")
+}
+
+private func checkSquatWaist(_ character:Character,tee:Bool) throws {
+    guard let morph=character.bodyNode?.morpher, morph.targets.count==1,
+          morph.weight(forTargetAt:0)>0.98 else { throw PetError("深蹲时未抬起校裙腰线") }
+    guard tee else { return }
+    guard let node=character.root.childNodes.first(where: { $0.geometry?.material(named:"waistband") != nil }),
+          let g=node.geometry, let skin=node.skinner, let panel=SkinnedSurface(geometry:g,skin:skin),
+          let key=node.morpher, key.weight(forTargetAt:0)==morph.weight(forTargetAt:0),
+          let target=key.targets.first?.sources(for:.vertex).first,
+          let band=g.materials.firstIndex(where:{ $0.name=="waistband" }),
+          let inverse=skin.boneInverseBindTransforms else { throw PetError("短 T 与原裙蹲姿未同步") }
+    let raised=MeshReader.vectors(target)
+    let root=character.root.simdWorldTransform.inverse
+    let matrices=zip(skin.bones,inverse).map { root * $0.0.simdWorldTransform * simd_float4x4($0.1.scnMatrix4Value) }
+    let hips=skin.bones.filter { ["mixamorig:LeftUpLeg","mixamorig:RightUpLeg"].contains($0.name) }
+    let heights=hips.map { $0.simdConvertPosition(.zero,to:character.root).y }
+    var rim=[Float]()
+    for id in Set(MeshReader.indices(g.elements[band])) {
+        let i=Int(id)
+        guard abs(panel.positions[i].y-0.714)<0.00001 else { continue }
+        let v=SIMD4<Float>(raised[i].x,raised[i].y,raised[i].z,1)
+        var y:Float=0
+        for k in 0..<4 { y += (matrices[Int(panel.joints[i][k])]*v).y*panel.weights[i][k] }
+        rim.append(y)
+    }
+    guard let low=rim.min(), let high=rim.max(), let thigh=heights.max() else { throw PetError("缺少蹲姿腰头或大腿骨") }
+    try check(heights.count==2 && rim.count>=128 && low>thigh+0.018 && high-low<0.025,
+              "深蹲时腰头应在两侧腿根上方且不过度倾斜")
+}
+
+private func playOutfitFrames(_ view:PetView,label:String,pants:Bool,now:inout Double) throws -> Int {
+    let character=view.player.character
+    let dynamic=character.root.childNodes.first { $0.name=="denim-fitted" }
+    let jeans=character.root.childNodes.first { $0.geometry?.material(named:"denim") != nil && $0.name=="garment" }
+    guard let rig=view.springs, (dynamic != nil)==pants, (jeans != nil)==pants,
+          rig.names.contains("SkirtFollow_Hips") != pants else { throw PetError(label+" 骨骼或下装错误") }
+    let joints=character.skinBones.filter { $0.parent != nil }
+    var frames=0
+    for action in PetAction.allCases {
+        try character.prepare(action)
+        view.player.play(action,at:now,repeating:true)
+        let length=character.duration(action)
+        let last=Int((length*30).rounded())
+        let start=now+view.player.entryDuration
+        let squat=action.rawValue=="Air_Squat" || action.rawValue=="Crouch_Idle_02_Looking_Around"
+        var previousBend:CGFloat?
+        try check(last>0 && view.player.action==action,"动作未加载 "+action.rawValue)
+        for frame in -Int(view.player.entryDuration*30)...last {
+            try autoreleasepool {
+                let phase=min(length-0.000001,max(0.000001,Double(frame)/30))
+                view.tick(start+(frame<0 ? Double(frame)/30 : phase))
+                if !pants && squat {
+                    let bend=character.bodyNode?.morpher?.weight(forTargetAt:0) ?? 0
+                    try check((0...1).contains(bend) && abs(bend-(previousBend ?? bend))<0.25,
+                              "蹲下或起身时腰头跳变 " + label + action.rawValue)
+                    previousBend=bend
+                }
+                guard rig.lastSwing.isFinite && rig.extraDepth.isFinite,
+                      joints.allSatisfy({ simd_length_squared($0.simdWorldPosition).isFinite &&
+                                          simd_length_squared($0.simdOrientation.vector).isFinite }) else {
+                    throw PetError("\(label) \(action.rawValue) 第 \(frame) 帧骨骼或弹簧无效")
+                }
+                if let dynamic, let jeans {
+                    guard dynamic.isHidden != jeans.isHidden else { throw PetError(label+" 裤型切换重叠或缺失") }
+                    if !dynamic.isHidden {
+                        guard let v=dynamic.geometry?.sources(for:.vertex).first, v.vectorCount>0,
+                              v.dataStride==MemoryLayout<SIMD3<Float>>.stride,
+                              v.data.withUnsafeBytes({ $0.bindMemory(to:SIMD3<Float>.self).allSatisfy {
+                                  simd_length_squared($0).isFinite && simd_length_squared($0)<100
+                              } }) else { throw PetError("\(label) \(action.rawValue) 第 \(frame) 帧裤型坐标异常") }
+                    }
+                }
+            }
+            if frame>=0 { frames+=1 }
+        }
+        now=start+length
+        SCNTransaction.flush()
+    }
+    return frames
 }

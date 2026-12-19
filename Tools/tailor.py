@@ -32,9 +32,6 @@ _skin_face = (_frgb[:,0] > 208) & (_frgb[:,1] > 164) & (_frgb[:,0] - _frgb[:,2] 
 _loafer_face = (cy < 78) & (_frgb[:,0] > _frgb[:,1] * 1.22) & (_frgb[:,0] < 165)
 sock_faces = (cy > 48) & (cy < 282) & (ax < 130) & ~_skin_face & ~_loafer_face
 skirt_faces = (cy > 575) & (cy < 725) & (ax < 145) & (_frgb[:,0] < 115) & (_frgb[:,1] < 105) & (_frgb[:,2] < 100)
-# Also hide inner pelvis/glute skin completely enclosed inside the top of the skirt.
-inner_seat = (cy > 645) & (cy < 708) & (ax < 95) & (cz < -35) & _skin_face
-skirt_hide = skirt_faces | inner_seat
 # Preserve the original school uniform sweater vest & ribbed hem along its exact
 # bright-beige boundary (R >= 145), excluding dark skirt-shadow transition faces.
 vest_faces = (cy > 674) & (cy < 760) & (ax < 130) & (_frgb[:,0] >= 145) & ~_skin_face
@@ -545,125 +542,6 @@ def mary_janes():
     mesh.save('mary-janes',shoe)
 
 
-def pleated_skirt():
-    mesh = Mesh()
-
-    def skirt_rise(angle):
-        c = np.cos(angle)
-        return 733 - 3.2*c - 1.2*max(c,0)**2
-
-    def waist_ring(angle, drop, offset=0):
-        s, c = np.sin(angle), np.cos(angle)
-        h = skirt_rise(angle) - drop
-        rx, rz, z = torso(h)
-        welt = .38*(np.exp(-((drop-3.5)/1.1)**2) + np.exp(-((drop-22.5)/1.1)**2))
-        ease = 2.0 + .9*smooth(drop,0,22)
-        d = ease + welt + offset
-        return np.array([(rx+d)*s, h, z+(rz+d)*c])
-
-    # Fitted waistband with a rolled upper lip that tucks into the bare waist skin,
-    # eliminating any hard step or shelf in front, side or back views.
-    previous = None
-    for drop, offset, v in [(-0.2,-1.6,0.0), (-0.4,-0.4,0.06), (0.2,0.2,0.12),
-                            (3.5,0.2,0.24), (9.0,0.1,0.44), (16.0,0.15,0.68),
-                            (22.5,0.35,0.90), (25.5,0.0,1.0)]:
-        ring = []
-        for s, c, u in ellipse(96):
-            angle = 2*np.pi*u
-            ring.append((waist_ring(angle, drop, offset), {'Hips': 1.0}, (u, v)))
-        previous = mesh.row(ring, 'skirtBand', previous)
-
-    # 18 crisp knife pleats, stitched flat under the waistband and flaring into
-    # an A-line mini-skirt with generous thigh clearance.
-    pleats = 18
-    sub = 8
-    cols = pleats * sub
-    # Within each pleat (0..sub-1): outer face rises to crisp crease, then tucks back.
-    # (radial_factor, angle_shift_in_pleats)
-    pleat_profile = [
-        (-0.25,  0.00),
-        ( 0.05,  0.00),
-        ( 0.35,  0.01),
-        ( 0.68,  0.02),
-        ( 1.00,  0.04),  # outer knife crest
-        ( 0.15, -0.05),  # crisp under-fold return
-        (-0.85, -0.08),  # inner valley
-        (-0.55, -0.03),
-    ]
-    top_h, bot_h = 710.0, 582.0
-    heights = list(np.linspace(top_h, bot_h, 24)) + [bot_h - 0.8, bot_h + 1.8]
-    previous = None
-    for idx, h in enumerate(heights):
-        hem_turn = idx >= 24
-        v = np.clip((top_h - h) / (top_h - bot_h), 0.0, 1.0)
-        rx0, rz0, zc0 = torso(top_h)
-        rx = (rx0 + 2.5) + 39.0*(0.24*v + 0.76*(v**0.88))
-        rz = (rz0 + 3.5) + 31.0*(0.24*v + 0.76*(v**0.88))
-        zc = zc0 - 7.0*v
-        if idx == 24:
-            rx -= 0.7; rz -= 0.7
-        elif idx == 25:
-            rx -= 2.4; rz -= 2.4
-        amp = (0.35 + 7.2*smooth(v, 0.0, 0.36)*(0.74 + 0.26*v)) * (0.65 if idx == 25 else 1.0)
-        ring = []
-        for k in range(cols + 1):
-            p_idx = k % sub
-            dr_f, da_f = pleat_profile[p_idx]
-            base_u = k / cols
-            angle = 2*np.pi*(base_u + da_f * (0.25 + 0.75*v) / pleats)
-            s, c = np.sin(angle), np.cos(angle)
-            # Slightly higher rise in front matching waistband curve, easing to level hem.
-            y = h + (skirt_rise(angle) - 733) * (1.0 - v) * 0.85
-            r_add = amp * dr_f
-            x = (rx + r_add) * s
-            z = zc + (rz + r_add) * c
-            # Directional weighting: front pleats follow the raised thighs naturally onto the lap
-            # (squat/sit/run/kick), while back pleats stay smoothly anchored over the seat.
-            front_f = smooth(c, -0.55, 0.55)
-            leg_w = mix(0.15, 0.88, front_f) * smooth(v, mix(0.16, 0.03, front_f), mix(0.80, 0.42, front_f))
-            if leg_w < 1e-4:
-                weights = {'Hips': 1.0}
-            else:
-                side_l = smooth(x, -36.0, 36.0)
-                weights = {'Hips': 1.0 - leg_w,
-                           'LeftUpLeg': leg_w * side_l,
-                           'RightUpLeg': leg_w * (1.0 - side_l)}
-            # Encode pleat phase directly in u (0..18) so the shader gets crisp crease AO.
-            uv_v = 1.0 if hem_turn else v
-            ring.append(((x, y, z), weights, (k / sub, uv_v)))
-        previous = mesh.row(ring, 'skirt', previous)
-
-    # Dark inner safety shorts tucked snugly inside the pleats so low angles
-    # never expose white lining and the liner never pokes through the pleats.
-    for side, leg, opp in [(1,'Left','Right'),(-1,'Right','Left')]:
-        previous = None
-        for h, cx_l, rx_l, cz_l, rz_l in [
-                (638, 51, 37, -12, 38), (656, 51, 39, -12, 41),
-                (678, 50, 42, -10, 44), (704, 48, 44, -9, 46)]:
-            merge = smooth(h, 646, 682)
-            hip = smooth(h, 650, 700)
-            ring = []
-            for sn, cs, u in ellipse(32):
-                if h > 670 and u > 0.5:
-                    break
-                x = mix(cx_l + rx_l*sn, (cx_l + rx_l)*max(sn, 0), merge)
-                if h >= 678:
-                    rx_t, rz_t, zc_t = torso(h)
-                    ang = side * 2*np.pi*u
-                    x = abs((rx_t - 4.0) * np.sin(ang))
-                    z = zc_t + (rz_t - 4.0) * np.cos(ang)
-                else:
-                    z = cz_l + rz_l*cs
-                same = mix(1.0, 0.5 + 0.5*smooth(x, 0, 28), merge)
-                weights = {'Hips': hip,
-                           leg+'UpLeg': (1 - hip)*same,
-                           opp+'UpLeg': (1 - hip)*(1 - same)}
-                ring.append(((side*x, h, z), weights, (u, (704 - h)/70)))
-            previous = mesh.row(ring, 'skirtLiner', previous, side < 0)
-
-    mesh.save('skirt', skirt_hide)
-
-
 def _sample_shin_contour(side, y_plane, n=36):
     # Intersect the original bare shin triangles at y = y_plane and cast n rays
     # matching ellipse(n) ordering so the lower bare leg joins the untouched
@@ -792,7 +670,6 @@ def crew_socks():
 jeans()
 tee()
 mary_janes()
-pleated_skirt()
 bare_legs()
 crew_socks()
 blender.save(project)

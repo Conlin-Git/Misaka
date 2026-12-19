@@ -140,7 +140,7 @@ struct WardrobeItem: Identifiable, Equatable {
         !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains(":")
     }
     var isAccessory: Bool { spec.slot == .accessory }
-    var isBuiltin: Bool { id == BuiltinClothing.pleatedSkirt || BuiltinClothing.items.contains { $0.id == id } || BuiltinAccessory(rawValue: id) != nil }
+    var isBuiltin: Bool { BuiltinClothing.items.contains { $0.id == id } || BuiltinAccessory(rawValue: id) != nil }
     var isGarment: Bool { !isAccessory && spec.mesh != nil }
     var paints: Bool { !isAccessory && !isGarment && (spec.overlay != nil || spec.mask != nil) }
     /// Everything that changes how the garment is fitted to the body.

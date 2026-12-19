@@ -40,7 +40,7 @@ enum SecondaryBinding {
     ]
 
     static func paint(_ mask: Data, vertices: Data, weights: inout Data, indices: inout Data,
-                      first: Int, fringe: Int?) throws {
+                      first: Int, fringe: Int?, hair: Bool) throws {
         guard mask.count == vertices.count/32 else { throw PetError("内置服饰权重与角色网格不匹配") }
         mask.withUnsafeBytes { maskRaw in vertices.withUnsafeBytes { raw in
             weights.withUnsafeMutableBytes { wRaw in indices.withUnsafeMutableBytes { idRaw in
@@ -48,6 +48,7 @@ enum SecondaryBinding {
                 let w = wRaw.bindMemory(to:Float.self), ids = idRaw.bindMemory(to:UInt16.self)
                 for i in amounts.indices where amounts[i] > 0 {
                     let x = v[8*i], z = v[8*i+2], isHair = v[8*i+1] > 0.90
+                    guard isHair == hair else { continue }
                     let amount = Float(amounts[i])/255
                     var added: Float = 0
                     var influences = [(UInt16,Float)]()

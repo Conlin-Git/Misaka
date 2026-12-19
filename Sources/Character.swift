@@ -256,7 +256,9 @@ final class Character {
     private var seatVertices: Data?
     /// The body texture and its untouched material; outfits paint over copies of both.
     private(set) var textureURL: URL?
-    private var bodyMaterial: SCNMaterial?
+    // Immutable school geometry and weights from before the separates were
+    // fitted. The denim fitter still reads the smoothed, hem-weighted bodySkin.
+    private(set) var schoolSkin: SCNSkinner?
     /// The unfiltered body geometry; outfits hide covered triangles on copies of it.
     private(set) var bodySource: SCNGeometry?
     private lazy var skirtArms: [(side: Float, arm: Int, elbow: Int, wrist: Int, handPoints: [Int], thigh: Int, knee: Int)] = {
@@ -365,18 +367,30 @@ final class Character {
             }
             var shaped = mesh.name=="character" ? try bytes("character.figure") : vertices
             guard shaped.count==vertices.count else {throw PetError("角色比例网格不完整")}
+            var schoolSources: [SCNGeometrySource] = []
+            var schoolWeights = Data(), schoolIndices = Data()
             if mesh.name == "character" {
+                // .mappedIfSafe can be backed by a read-only file. Copy before painting.
+                weights = weights.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
+                ids = ids.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
+                bindEyes(vertices:vertices,weights:&weights,indices:&ids,head:headIndex,driver:count)
+                let mask = try bytes("Clothing/secondary.weights")
+                let fringe = info.bones.firstIndex { $0.name == "Fringe_R" }
+                try SecondaryBinding.paint(mask,vertices:shaped,weights:&weights,indices:&ids,
+                                           first:count+1,fringe:fringe,hair:true)
+                schoolSources = [source(shaped,.vertex,3,4,0,32),source(shaped,.normal,3,4,12,32),
+                                 source(vertices,.texcoord,2,4,24,32)]
+                schoolWeights = weights
+                schoolIndices = ids
+                try BuiltinClothing.bindSchoolLegs(&schoolIndices,boneCount:count)
                 BuiltinClothing.smoothArms(&shaped,indices:&ids,weights:&weights,names:info.bones.map(\.name))
+                try SecondaryBinding.paint(mask,vertices:shaped,weights:&weights,indices:&ids,
+                                           first:count+1,fringe:fringe,hair:false)
             }
             if mesh.name == "chair" { seatVertices = vertices }
             let sources = [source(shaped,.vertex,3,4,0,32),source(shaped,.normal,3,4,12,32),
                                                 source(vertices,.texcoord,2,4,24,32)]
             if mesh.name == "character" {
-                weights = weights.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-                ids = ids.withUnsafeBytes { Data(bytes: $0.baseAddress!, count: $0.count) }
-                bindEyes(vertices: vertices, weights: &weights, indices: &ids, head: headIndex, driver: bones.count)
-                try SecondaryBinding.paint(bytes("Clothing/secondary.weights"),vertices:shaped,weights:&weights,indices:&ids,
-                                           first:count+1,fringe:info.bones.firstIndex { $0.name=="Fringe_R" })
                 let decals = try PaintedFace(raw:vertices, shaped:shaped, triangles:triangles, weights:weights, boneIDs:ids,
                                              bones:skinBones, inverses:skinInverses, resources:resources)
                 root.addChildNode(decals.root)
@@ -384,6 +398,7 @@ final class Character {
             }
             var elements = [SCNGeometryElement(data:triangles,primitiveType:.triangles,primitiveCount:mesh.triangles,bytesPerIndex:4)]
             var silhouetteTriangles = triangles
+            var schoolMaterial: SCNMaterial?
             let mat = SCNMaterial()
             mat.lightingModel = .blinn
             mat.specular.contents = NSColor(calibratedWhite:0.055,alpha:1)
@@ -394,6 +409,12 @@ final class Character {
                 mat.diffuse.contentsTransform=SCNMatrix4MakeScale(1,-1,1)
                 mat.diffuse.wrapS = .repeat; mat.diffuse.wrapT = .repeat
                 mat.diffuse.mipFilter = .linear
+                guard let school = mat.copy() as? SCNMaterial,
+                      let atlas = NSImage(contentsOf:resources.appendingPathComponent("Clothing/school.jpg")) else {
+                    throw PetError("原版校服贴图缺失")
+                }
+                school.diffuse.contents = atlas
+                schoolMaterial = school
                 mat.diffuse.maxAnisotropy = 16
                 let grain = resources.appendingPathComponent("Clothing/uniform-weave.png")
                 mat.multiply.contents = NSImage(contentsOf:grain)
@@ -427,7 +448,6 @@ final class Character {
                     }
                     """]
                 textureURL = resources.appendingPathComponent("uniform.jpg")
-                bodyMaterial = mat
             } else if mesh.name == "chair" {
                 mat.diffuse.contents = NSColor(srgbRed:0.51,green:0.33,blue:0.22,alpha:1)
             } else { mat.diffuse.contents = NSColor(calibratedRed:0.84,green:0.57,blue:0.19,alpha:1) }
@@ -452,7 +472,16 @@ final class Character {
             node.name = mesh.name
             node.skinner = SCNSkinner(baseGeometry:geometry,bones:skinBones,boneInverseBindTransforms:skinInverses,
                 boneWeights:source(weights,.boneWeights,4,4,0,16),boneIndices:source(ids,.boneIndices,4,2,0,8,false))
-            if mesh.name == "character" { bodySkin = node.skinner }
+            if let schoolMaterial {
+                bodySkin = node.skinner
+                node.skinner = nil
+                let school = SCNGeometry(sources:schoolSources,elements:elements)
+                school.materials = [schoolMaterial] + materials.dropFirst()
+                schoolSkin = SCNSkinner(baseGeometry:school,bones:skinBones,boneInverseBindTransforms:skinInverses,
+                    boneWeights:source(schoolWeights,.boneWeights,4,4,0,16),boneIndices:source(schoolIndices,.boneIndices,4,2,0,8,false))
+                node.geometry = school
+                node.skinner = schoolSkin
+            }
             root.addChildNode(node)
         }
     }
@@ -463,7 +492,7 @@ final class Character {
         skirtSitFrames=source.skirtSitFrames; skirtSitTangents=source.skirtSitTangents
         rest=source.rest; spineIndex=source.spineIndex; actionGaze=source.actionGaze
         seatVertices=source.seatVertices
-        textureURL=source.textureURL; bodyMaterial=source.bodyMaterial; bodySource=source.bodySource
+        textureURL=source.textureURL; bodySource=source.bodySource
         bones=info.bones.map { joint in let node=SCNNode();node.name=joint.name;return node }
         head=bones[actionGaze.chain.last!]
         for (index,joint) in info.bones.enumerated() {
@@ -489,7 +518,15 @@ final class Character {
             node.skinner=SCNSkinner(baseGeometry:geometry,bones:skinBones,
                 boneInverseBindTransforms:skin.boneInverseBindTransforms,
                 boneWeights:skin.boneWeights,boneIndices:skin.boneIndices)
-            if mesh.name == "character" { bodySkin = node.skinner }
+            if mesh.name == "character", let school = source.schoolSkin {
+                bodySkin = node.skinner
+                node.skinner = nil
+                schoolSkin = SCNSkinner(baseGeometry:school.baseGeometry,bones:skinBones,
+                    boneInverseBindTransforms:school.boneInverseBindTransforms,
+                    boneWeights:school.boneWeights,boneIndices:school.boneIndices)
+                node.geometry = school.baseGeometry
+                node.skinner = schoolSkin
+            }
             root.addChildNode(node)
         }
     }
@@ -503,7 +540,7 @@ final class Character {
     /// Keep the source mesh unmodified for switching outfits and creating previews.
     func dress(_ texture: OutfitTexture?, hidden: IndexSet = [], hidesLining: Bool = false,
                separated: GarmentFit? = nil, silhouette: PetSilhouette? = nil) {
-        guard let node = bodyNode, let skin = bodySkin, let original = bodySource, let body = bodyMaterial,
+        guard let node = bodyNode, let skin = schoolSkin, let original = skin.baseGeometry, let body = original.firstMaterial,
               !original.elements.isEmpty else { return }
         for i in skirtLeaves {
             if separated != nil {
@@ -514,6 +551,9 @@ final class Character {
             }
         }
         dressedSilhouette = silhouette
+        // Setting geometry on a skinned node also replaces its skinner's baseGeometry.
+        // Detach first so cached school geometry survives masks, custom painting and jeans.
+        node.skinner = nil
         if let separated {
             let fitted = separated.makeNode(bones:skin.bones,inverses:skin.boneInverseBindTransforms ?? [],compact:true) {
                 // Painted layers use the original body atlas. The turned
@@ -522,6 +562,11 @@ final class Character {
             }
             node.geometry = fitted.geometry
             node.skinner = fitted.skinner
+            return
+        }
+        if texture == nil && hidden.isEmpty && !hidesLining {
+            node.geometry = original
+            node.skinner = skin
             return
         }
         var elements = original.elements, materials = original.materials

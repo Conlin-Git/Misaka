@@ -1,3 +1,4 @@
+import Foundation
 import simd
 
 /// Shared by the school uniform and the separate tops, bottoms and shoes.
@@ -8,6 +9,7 @@ final class WardrobePose {
     private let character: Character
     private let hips: Int
     private let chains: [[Int]]
+    private let backPleats: [Int]
     private let arms: DenimArms
     private let hands: [ArmChain]
     private let rightWrist: Int?
@@ -27,6 +29,7 @@ final class WardrobePose {
         }
         guard chains.allSatisfy({$0.count==3}) else {return nil}
         let indices=Dictionary(uniqueKeysWithValues:bones.enumerated().map { ($0.element.name,$0.offset) })
+        backPleats=["Left","Right"].compactMap { indices["SkirtBack_"+$0+"UpLeg"] }
         rightWrist=indices["mixamorig:RightHand"]
         hands=["Left","Right"].compactMap { ArmChain($0,indices:indices,rest:character.rest) }
         arms=DenimArms(character)
@@ -50,6 +53,9 @@ final class WardrobePose {
         }
         feet.fit(&pose,action:action,time:time)
         waist.fit(&pose,action:action,time:time,denim:denim,tee:tee)
+        if !denim && (action.rawValue == "Air_Squat" || action.rawValue == "Crouch_Idle_02_Looking_Around") {
+            drapeSquat(&pose)
+        }
         if action == .sit && !denim { fitSkirtSitHands(&pose) }
         // The source salsa capture flips palm roll across the ±180°
         // branch in a single frame. Follow the shorter arc between the
@@ -61,6 +67,36 @@ final class WardrobePose {
         }
         for hand in hands { hand.fit(&pose,rest:character.rest) }
         arms.fit(&pose,action:action,time:time,denim:denim,tee:tee)
+    }
+
+    // The hem's vertical stretch is already interpolated by the player,
+    // including on interruptions. Drive both halves of the waist with it.
+    private let hemStretch: Float = 0.19
+    func schoolBend(_ pose: [Transform]) -> CGFloat {
+        guard !denim, backPleats.count == 2 else { return 0 }
+        let lift=(pose[backPleats[0]].scale.y+pose[backPleats[1]].scale.y)*0.5-1
+        return CGFloat(ease(0.001,hemStretch,lift))
+    }
+
+    // The rear guides are children of the thighs. At full flexion that
+    // swings the entire back hem toward the knees. Let it hang from the
+    // pelvis while the front pleats continue to ride over the thighs.
+    private func drapeSquat(_ pose:inout [Transform]) {
+        guard backPleats.count == chains.count else { return }
+        for (chain,back) in zip(chains,backPleats) {
+            let thigh=pose[chain[0]]
+            let axis=unit(thigh.rotation.act(pose[chain[1]].position))
+            let t=ease(-0.77,0.14,axis.y)*ease(0.26,0.69,axis.z)
+            guard t>0 else { continue }
+            let spread=ease(0.12,0.55,abs(axis.x))
+            let pitch=simd_quatf(angle:-0.70-0.39*spread,axis:Point(1,0,0))
+            let pivot=Point(0,-0.026+0.030*spread,-0.006)/pose[hips].scale
+            let local=thigh.rotation.inverse.act(pivot-thigh.position)/thigh.scale
+            let bind=character.rest[chain[0]].rotation*character.rest[back].rotation
+            pose[back].position+=(local-pose[back].position)*t
+            pose[back].rotation=simd_slerp(pose[back].rotation,thigh.rotation.inverse*pitch*bind,t)
+            pose[back].scale+=(Point(1.055,1+hemStretch,1)-pose[back].scale)*t
+        }
     }
 
     // Measure the shin in the shoe's frame so a high kick or a floor

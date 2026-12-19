@@ -25,6 +25,27 @@ do {
         }
         RunLoop.main.run()
     }
+    if args.count == 3 && args[1] == "--outfit-frames", let pair=Int(args[2]), (0..<6).contains(pair) {
+        _ = NSApplication.shared
+        let view=PetView(character:try Character(resources:Bundle.main.resourceURL!))
+        view.preview=true
+        view.show(nil,profile:.original)
+        try checkBuiltinCombinations(view,items:BuiltinClothing.items,at:1000,framePair:pair)
+        print("PASS")
+        exit(0)
+    }
+    if args.count == 3 && args[1] == "--outfits" {
+        _ = NSApplication.shared
+        let out=URL(fileURLWithPath:args[2])
+        try FileManager.default.createDirectory(at:out,withIntermediateDirectories:true)
+        let view=PetView(character:try Character(resources:Bundle.main.resourceURL!))
+        view.preview=true
+        view.show(nil,profile:.original)
+        view.lightingMode = .day
+        try checkBuiltinCombinations(view,items:BuiltinClothing.items,at:1000,snapshots:out)
+        print("PASS")
+        exit(0)
+    }
     if args.count == 3 && args[1] == "--settings" {
         _ = NSApplication.shared
         try MainActor.assumeIsolated { try checkSettings(URL(fileURLWithPath: args[2])) }

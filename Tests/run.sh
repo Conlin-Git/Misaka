@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 QA=$(mktemp -d "${TMPDIR:-/tmp}/OtohaQA.XXXXXX")
+trap 'rm -rf "$QA"' EXIT
 APP="$QA/OtohaValidation.app"
 BUILD="${OTOHA_BUILD_DIR:-$PWD/Build}"
 ditto "$BUILD/ShiomiOtoha.app" "$APP"
@@ -14,7 +15,7 @@ OBJ="$BUILD/cache/obj/Validation"
 mkdir -p "$OBJ"
 sources=()
 sources+=("$PWD/Sources/CodexFeed.swift" "$PWD/Sources/CodexCompanion.swift" "$PWD/Sources/CodexViews.swift" "$PWD/Sources/CodexOverlay.swift")
-for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,SkirtPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/ToolChecks.swift Tests/LifeChecks.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
+for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/ToolChecks.swift Tests/LifeChecks.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
 {
     printf '{"":{"swift-dependencies":"%s/module.swiftdeps"}' "$OBJ"
     for f in "${sources[@]}"; do
@@ -25,4 +26,17 @@ for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,Te
 } > "$OBJ/output-file-map.json"
 swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-cache-path "$BUILD/swift-cache" -lsqlite3 "${sources[@]}" -o "$APP/Contents/MacOS/ShiomiOtoha"
 codesign --force --sign - "$APP"
+if [[ $# == 1 && "$1" == "--outfit-frames" ]]; then
+    # Each process owns its SceneKit scene on its main thread. Split by sock/shoe pair.
+    status=0
+    for ((i=0; i<6; i+=JOBS)); do
+        pids=()
+        for ((j=i; j<6 && j<i+JOBS; ++j)); do
+            "$APP/Contents/MacOS/ShiomiOtoha" --outfit-frames "$j" &
+            pids+=("$!")
+        done
+        for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+    done
+    exit "$status"
+fi
 "$APP/Contents/MacOS/ShiomiOtoha" "$@"
