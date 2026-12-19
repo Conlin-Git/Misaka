@@ -23,11 +23,13 @@ if '--install' in sys.argv:
     # All corrections use the vertex order of the bundled trousers.
     # Refuse an incomplete build instead of silently dropping hip support.
     clothing = resource/'Clothing'
-    pattern = plistlib.loads((clothing/'jeans.mesh').read_bytes())
-    count = len(pattern['vertices'])//32
-    for name, stride in [('jeans-pelvis.bin', 16), ('jeans-seat.bin', 24), ('jeans-rise.bin', 1)]:
-        if not count or (clothing/name).stat().st_size != count*stride:
-            raise ValueError(f'{name} does not match jeans.mesh')
+    for cut in ('jeans', 'joggers'):
+        pattern = plistlib.loads((clothing/(cut+'.mesh')).read_bytes())
+        count = len(pattern['vertices'])//32
+        for part, stride in [('pelvis', 16), ('seat', 24), ('rise', 1)]:
+            name = f'{cut}-{part}.bin'
+            if not count or (clothing/name).stat().st_size != count*stride:
+                raise ValueError(f'{name} does not match {cut}.mesh')
     data = zlib.decompress(asset.read_bytes())
     motion = resource / 'motion.bin'
     if data[:32] != key or len(data) != size+32 or motion.stat().st_size < offset+size:

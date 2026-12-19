@@ -4,6 +4,10 @@ import simd
 enum BuiltinClothing {
     static let tee = "otoha-cotton-tee"
     static let jeans = "otoha-straight-jeans"
+    static let loungeTee = "otoha-ivory-tee"
+    static let joggers = "otoha-blue-joggers"
+    static func isTee(_ id:String) -> Bool { id == tee || id == loungeTee }
+    static func isTrousers(_ id:String) -> Bool { id == jeans || id == joggers }
     static let maryJanes = "otoha-patent-mary-janes"
     static let socks = "otoha-white-socks"
     static let bareLegs = "otoha-bare-legs"
@@ -17,7 +21,11 @@ enum BuiltinClothing {
         WardrobeItem(id:socks,folder:folder,spec:.init(name:"白色袜子",slot:.legwear,mesh:"socks.mesh")),
         WardrobeItem(id:bareLegs,folder:folder,spec:.init(name:"不穿袜子",slot:.legwear,mesh:"bare-legs.mesh"))
     ]
-    static let items = denimSet + legwearSet
+    static let loungeSet = [
+        WardrobeItem(id:loungeTee,folder:folder,spec:.init(name:"米白刺绣宽松短袖 T 恤",slot:.top,mesh:"lounge-tee.mesh")),
+        WardrobeItem(id:joggers,folder:folder,spec:.init(name:"浅蓝抽绳束脚卫裤",slot:.bottom,mesh:"joggers.mesh"))
+    ]
+    static let items = denimSet + legwearSet + loungeSet
 
     // The source has separate UV islands along the arm. A pair of
     // coincident points must still rotate as one at the elbow and wrist.
@@ -81,27 +89,15 @@ enum BuiltinClothing {
         let parts:[Panel]
     }
 
-    // The fitted target shares the original panel topology and UVs. SceneKit
-    // blends it before skinning, so the knees still follow the animated joints.
-    static func seatCorrection(for node: SCNNode, coveredWaist: Bool) -> SCNMorpher? {
+    private static func seatData(joggers: Bool, count: Int) -> Data? {
+        let file = folder.appendingPathComponent(joggers ? "joggers-seat.bin" : "jeans-seat.bin")
+        guard let data = try? Data(contentsOf:file,options:.mappedIfSafe), data.count == count*24 else { return nil }
+        return data
+    }
+
+    static func seatCorrection(for node: SCNNode, tuckedVest: Bool, joggers: Bool = false) -> SCNMorpher? {
         guard let geometry = node.geometry, let count = geometry.sources(for:.vertex).first?.vectorCount,
-              let raw = try? Data(contentsOf:folder.appendingPathComponent("jeans-seat.bin"),options:.mappedIfSafe),
-              raw.count == count*24 else { return nil }
-        var data = raw
-        if coveredWaist {
-            var floats = raw.withUnsafeBytes { Array($0.bindMemory(to:Float.self)) }
-            for i in 0..<count {
-                let o = i*6
-                let x = floats[o], y = floats[o+1], z = floats[o+2]
-                let t = simd_smoothstep(Float(0.684), 0.724, y)
-                if t > 0 {
-                    let k = 1 - 0.125 * t
-                    floats[o] = x * k
-                    floats[o+2] = (z + 0.008) * k - 0.008
-                }
-            }
-            data = floats.withUnsafeBytes { Data($0) }
-        }
+              let data = seatData(joggers:joggers,count:count) else { return nil }
         func source(_ semantic: SCNGeometrySource.Semantic, _ offset:Int) -> SCNGeometrySource {
             SCNGeometrySource(data:data,semantic:semantic,vectorCount:count,usesFloatComponents:true,
                               componentsPerVector:3,bytesPerComponent:4,dataOffset:offset,dataStride:24)
@@ -143,7 +139,7 @@ enum BuiltinClothing {
                 float welting = exp(-seam*seam*2500.0);
                 float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
                 float fuzz = (1.0-facing)*(1.0-facing);
-                float shade = \(coveredWaist ? "0.26" : "0.0") * (1.0 - smoothstep(0.082, 0.142, uv.y));
+                float shade = \(tuckedVest ? "0.20" : "0.0") * (1.0 - smoothstep(0.0, 0.013, uv.y));
                 _surface.diffuse.rgb *= 1.0 + detail*weave - 0.038*welting - shade;
                 _surface.diffuse.rgb += float3(0.013,0.017,0.024)*fuzz*(1.0-0.38*fade);
                 """]
@@ -244,6 +240,16 @@ enum BuiltinClothing {
             NSColor(srgbRed:r/255,green:g/255,blue:b/255,alpha:1)
         }
         switch finish {
+        case "ivory", "fleece":
+            m.diffuse.contents = OutfitPainter.image(folder.appendingPathComponent(finish + ".png"))
+            m.diffuse.mipFilter = .linear
+            m.diffuse.maxAnisotropy = 16
+            m.specular.contents = color(27,25,24)
+            m.shininess = 0.045
+            m.shaderModifiers = [.surface:cottonFinish(thread:false)]
+        case "drawcord": m.diffuse.contents = color(183,191,213)
+        case "cordEye": m.diffuse.contents = color(107,120,149)
+        case "tip": m.diffuse.contents = color(199,200,214)
         case "denim", "loops":
             m.diffuse.contents = OutfitPainter.image(folder.appendingPathComponent("denim.jpg"))
             m.diffuse.mipFilter = .linear
@@ -451,23 +457,38 @@ enum BuiltinClothing {
     }
 
     /// Adapt exposed panels across all mix-and-match combinations, keeping cached
-    /// fits intact. Both tops use the original skirt; the school uniform top preserves
-    /// its original sculpted sweater hem over smooth, un-pinched jeans.
-    static func layer(_ garments: [GarmentLibrary.Dressed], on body: GarmentBody) -> [GarmentLibrary.Dressed] {
-        let denim = garments.contains { $0.item == jeans }
-        let hasTee = garments.contains { $0.item == tee }
-        let uniformTop = !hasTee
+    /// fits intact. A tucked vest exposes the original waistband and fastenings.
+    static func layer(_ garments: [GarmentLibrary.Dressed], on body: GarmentBody, uniformTop: Bool) -> [GarmentLibrary.Dressed] {
+        let pants = garments.contains { isTrousers($0.item) }
+        let longTee = garments.contains { $0.item == loungeTee }
         let hasSocks = garments.contains { $0.item == socks }
         let hasBareLegs = garments.contains { $0.item == bareLegs }
-        let wearingSocks = hasSocks || (!denim && !hasBareLegs)
+        let wearingSocks = hasSocks || (!pants && !hasBareLegs)
         return garments.map { garment in
-            if !denim && garment.item == tee {
+            if !pants && isTee(garment.item) {
                 var fit = garment.fit
+                if longTee, let cloth = fit.parts.first(where: { $0.material.name == "ivory" }),
+                   let rest = try? Data(contentsOf:folder.appendingPathComponent("lounge-skirt.bin"),options:.mappedIfSafe) {
+                    // Let down the front tuck to meet the lower skirt waist.
+                    rest.withUnsafeBytes { bytes in
+                        for row in bytes.bindMemory(to:SIMD4<Float>.self) {
+                            guard let i=Int(exactly:row.x), fit.positions.indices.contains(i) else { continue }
+                            fit.positions[i] = SIMD3(row.y,row.z,row.w)
+                        }
+                        // The hidden return faced into the waistband. Its normals
+                        // must face outwards again when that panel hangs loose.
+                        let normals = faceNormals(fit.positions, cloth.triangles)
+                        for row in bytes.bindMemory(to:SIMD4<Float>.self) {
+                            guard let i=Int(exactly:row.x), normals.indices.contains(i), normals[i] != .zero else { continue }
+                            fit.normals[i] = normals[i]
+                        }
+                    }
+                }
                 // Blender cut this panel from the same faces the tee masks.
                 // The lower edge has the original skirt's four weights. Only the
                 // concealed upper lip follows the tee's rigid midriff.
                 if !garments.contains(where: { $0.fit.hidesLining }),
-                   let panel = readPattern(folder.appendingPathComponent("school-waist.mesh"),on:body,denim:false) {
+                   let panel = readPattern(folder.appendingPathComponent("school-waist.mesh"),on:body,trousers:false) {
                     fit.parts.removeAll { $0.material.name == "waistband" }
                     let offset = UInt32(fit.positions.count)
                     fit.positions += panel.positions
@@ -485,46 +506,50 @@ enum BuiltinClothing {
                     shaded.shaderModifiers = [.surface:waistShadow(denim:false)]
                     materials[ObjectIdentifier(body)] = shaded
                 }
-                return .init(item:tee,fit:fit,materials:materials)
+                return .init(item:garment.item,fit:fit,materials:materials)
             }
-            if denim && garment.item == tee {
+            if pants && isTee(garment.item) {
                 var fit = garment.fit
-                fit.parts.removeAll { $0.material.name == "waistExtension" || $0.material.name == "waistband" }
+                fit.parts.removeAll { $0.material.name == "waistExtension" || $0.material.name == "waistband"
+                    || (longTee && $0.material.name == "midriff") }
                 var materials = garment.materials
                 if let body = fit.parts.first(where: { $0.material.name == "midriff" })?.material,
                    let shaded = body.copy() as? SCNMaterial {
                     shaded.shaderModifiers = [.surface:waistShadow(denim:true)]
                     materials[ObjectIdentifier(body)] = shaded
                 }
-                return .init(item:tee,fit:fit,materials:materials)
+                return .init(item:garment.item,fit:fit,materials:materials)
             }
-            if garment.item == jeans {
+            if isTrousers(garment.item) {
                 var fit = garment.fit
                 if hasSocks {
                     // Socks replace the bare ankles inside cropped jeans, preventing Z-fighting.
                     fit.parts.removeAll { $0.material.name == "skin" }
                 }
-                if uniformTop {
-                    // Keep the jeans hip silhouette 100% smooth; only hide belt loops & button
-                    // and gently tuck the very top waistband completely inside the sweater vest.
-                    fit.parts.removeAll { ["loops","button","buttonEdge"].contains($0.material.name ?? "") }
-                    for i in fit.positions.indices {
-                        let p = fit.positions[i]
-                        let t = simd_smoothstep(Float(0.684), 0.724, p.y)
-                        if t > 0 {
-                            let k = 1 - 0.125 * t
-                            fit.positions[i] = SIMD3(p.x * k, p.y, (p.z + 0.008) * k - 0.008)
-                        }
-                    }
+                var materials = garment.materials
+                if (longTee || uniformTop), let cloth = fit.parts.first(where: { $0.material.name == "fleece" })?.material,
+                   let shaded = cloth.copy() as? SCNMaterial {
+                    // Contact at the turned lip for the vest, at the hanging hem for the tee.
+                    let contact = uniformTop ? """
+                    _surface.diffuse.rgb *= 0.79 + 0.21*smoothstep(0.0,0.013,_surface.diffuseTexcoord.y);
+                    """ : """
+                    float2 panel = _surface.diffuseTexcoord;
+                    float front = max(0.0,cos(12.56637*panel.x));
+                    float hem = 680.0 + 69.0*pow(front,3.4);
+                    float gap = hem - (750.0 - 635.0*panel.y);
+                    _surface.diffuse.rgb *= 0.73 + 0.27*smoothstep(-4.0,14.0,gap);
+                    """
+                    shaded.shaderModifiers = [.surface:cottonFinish(thread:false) + contact]
+                    materials[ObjectIdentifier(cloth)] = shaded
                 }
-                return .init(item:jeans,fit:fit,materials:garment.materials)
+                return .init(item:garment.item,fit:fit,materials:materials)
             }
-            if garment.item == bareLegs && denim {
+            if garment.item == bareLegs && pants {
                 var fit = garment.fit
                 fit.parts.removeAll()
                 return .init(item:bareLegs,fit:fit,materials:garment.materials)
             }
-            if garment.item == socks && !denim {
+            if garment.item == socks && !pants {
                 var fit = garment.fit
                 fit.parts.removeAll()
                 return .init(item:socks,fit:fit,materials:garment.materials)
@@ -541,10 +566,10 @@ enum BuiltinClothing {
 
     static func fit(_ item: WardrobeItem, on body: GarmentBody) -> GarmentFit? {
         guard let url = item.file(item.spec.mesh) else { return nil }
-        return readPattern(url,on:body,denim:item.id == jeans)
+        return readPattern(url,on:body,trousers:isTrousers(item.id))
     }
 
-    private static func readPattern(_ url: URL, on body: GarmentBody, denim: Bool) -> GarmentFit? {
+    private static func readPattern(_ url: URL, on body: GarmentBody, trousers: Bool) -> GarmentFit? {
         guard body.key == "builtin", let data = try? Data(contentsOf:url),
               let pattern = try? PropertyListDecoder().decode(Pattern.self,from:data),
               pattern.faceCount == body.parts.first?.geometry.elements.first?.primitiveCount,
@@ -573,13 +598,13 @@ enum BuiltinClothing {
         let rows = stride(from:0,to:count*8,by:8)
         var positions = rows.map { SIMD3(vertices[$0],vertices[$0+1],vertices[$0+2]) }
         var normals = rows.map { SIMD3(vertices[$0+3],vertices[$0+4],vertices[$0+5]) }
-        if denim, let denim = parts.first(where: { $0.material.name == "denim" }) {
+        if trousers, let denim = parts.first(where: { $0.material.name == "denim" }) {
             liftSeat(&positions,&normals,triangles:denim.triangles)
         }
         return GarmentFit(positions:positions,normals:normals,
                           uvs:rows.map { SIMD2(vertices[$0+6],vertices[$0+7]) },parts:parts,joints:joints,
                           weights:pattern.weights.withUnsafeBytes { Array($0.bindMemory(to:SIMD4<Float>.self)) },
-                          anchors:[],hidden:[0:hidden],covers:[:],hidesLining:denim,follow:.limbs,weightSource:.own)
+                          anchors:[],hidden:[0:hidden],covers:[:],hidesLining:trousers,follow:.limbs,weightSource:.own)
     }
 
     /// Round the seat of the jeans a little further back above the gluteal fold and draw the fold
@@ -635,80 +660,94 @@ enum BuiltinClothing {
         }
     }
 
-    // Soft, inward-hugging 1x1 knit ribbing that tucks smoothly under the bloused
-    // uniform vest and rests snugly over the jeans waistband without flaring out.
-    private static func addRibbing(_ fit: inout GarmentFit, hips: UInt16, spine: UInt16) {
-        let sections = 128
-        let profile: [(Float, Float, Float)] = [
-            // Height fraction (0=bottom, 1=top), radial offset (mm), normal pitch
-            (1.00, -1.8,  0.55), (0.96, -0.4,  0.22),
-            (0.88,  0.5,  0.06), (0.74,  0.9,  0.02),
-            (0.55,  1.1,  0.00), (0.34,  1.0, -0.04),
-            (0.16,  0.5, -0.14), (0.06, -0.3, -0.35),
-            (0.00, -1.0, -0.72), (0.03, -1.6, -0.88),
-            (0.12, -1.9, -0.78)
-        ]
-        var triangles = [UInt32]()
-        for (row, s) in profile.enumerated() {
-            for column in 0...sections {
-                let u = Float(column)/Float(sections)
-                let a = 2*Float.pi*u, x = sin(a), z = cos(a)
-                let front = max(z,0)
-                let wave = 0.9*sin(3*a+0.8) + 0.55*cos(5*a)
-                let bottom: Float = 723.0 + 1.8*front + wave
-                let top: Float = 753.0 + 3.0*front + wave
-                let h = bottom + (top - bottom)*s.0
-                let dr = s.1 + 0.35*sin(a*8) + 0.28*cos(a*11)
-                // Gently taper inward at the bottom edge while staying clear of the button & loops.
-                let rx: Float = 84.6 - 1.2*s.0 + dr
-                let rz: Float = 61.4 - 0.8*s.0 + dr + 1.0*front*front
-                let offset: Float = -5.8 + 0.5*s.0
-                let position = SIMD3(x*rx, h, offset + z*rz)*0.001
-                let normal = simd_normalize(SIMD3(x*rz/rx, s.2, z))
-                let i = UInt32(fit.positions.count)
-                fit.positions.append(position)
-                fit.normals.append(normal)
-                let spineShare = simd_smoothstep(Float(0.68), 1.0, s.0) * 0.22
-                fit.joints.append(SIMD4(hips, spine, 0, 0))
-                fit.weights.append(SIMD4(1 - spineShare, spineShare, 0, 0))
-                fit.uvs.append(SIMD2(u, s.0))
-                if column > 0 && row > 0 {
-                    let a = i - UInt32(sections + 1)
-                    triangles += [a-1, i-1, i, a-1, i, a]
+    /// Sample the turned lip of the actual trouser pattern, including the
+    /// chair pose. The two half charts share their front and back columns.
+    struct VestWaist {
+        private var rim = [SIMD3<Float>](repeating: .zero, count: 64)
+        private var tilt = [SIMD3<Float>](repeating: .zero, count: 64)
+
+        init?(_ pants: GarmentLibrary.Dressed) {
+            let fit = pants.fit
+            let denim = pants.item == jeans
+            guard let panel = fit.parts.first(where: { $0.material.name == (denim ? "denim" : "fleece") }),
+                  let data = seatData(joggers: !denim, count: fit.positions.count) else { return nil }
+            data.withUnsafeBytes { raw in
+                let seat = raw.bindMemory(to: Float.self)
+                for index in panel.triangles {
+                    let i = Int(index), uv = fit.uvs[i]
+                    guard uv.y < 0.0001 else { continue }
+                    let u = uv.x * 1024 - (uv.x >= 0.5 ? 512 : 0)
+                    let column = Int(((u - 0.5) * 64 / 511).rounded())
+                    guard (0...32).contains(column) else { continue }
+                    let k = uv.x >= 0.5 ? column : (64 - column) % 64
+                    rim[k] = fit.positions[i]
+                    tilt[k] = SIMD3(seat[i*6],seat[i*6+1],seat[i*6+2]) - rim[k]
                 }
             }
+            guard rim.allSatisfy({ $0.y > 0.73 && $0.y < 0.77 }) else { return nil }
         }
-        fit.parts.append(.init(triangles:triangles, material:material("vestRib")))
+
+        private func sample(_ p: SIMD3<Float>) -> (rim: SIMD3<Float>, tilt: SIMD3<Float>, angle: Float) {
+            let angle = atan2(p.x / 0.078, (p.z + 0.005) / 0.056)
+            let u = angle * (32 / Float.pi) + 64
+            let a = Int(u) % 64, b = (a + 1) % 64, t = u - floor(u)
+            return (rim[a] + (rim[b]-rim[a])*t, tilt[a] + (tilt[b]-tilt[a])*t, angle)
+        }
+
+        // Turn the rib inside the belt, then roll the original knit out
+        // above it. Keep some of the sculpted folds and all atlas seams.
+        func tuck(_ p: SIMD3<Float>) -> (point: SIMD3<Float>, anchor: Float) {
+            let (edge, _, a) = sample(p)
+            let c = cos(a), s = sin(a)
+            let d = p.y - (0.731 - 0.006*c)
+            let roll = simd_smoothstep(Float(-0.009), 0.019, d)
+            let free = simd_smoothstep(Float(0.014), 0.078, d)
+            let ripple = 0.0016*sin(a*5+0.7) + 0.0011*cos(a*9-0.3)
+            let height = edge.y + 0.70*d + ripple*roll
+            let radial = SIMD3(s, Float(0), c)
+            let relief = simd_dot(p - edge, radial) - 0.006
+            // Less slack at the side seams. Let the front gather softly
+            // over the fastening without making a shelf above the hips.
+            let slack = 0.0078 + 0.0022*c*c
+            let ease = -0.0065 + slack*roll + (0.08 + 0.28*roll)*max(-0.014,min(0.014,relief))
+            var folded = edge + radial*(ease + roll*ripple)
+            folded.y = height
+            let q = folded + (p - folded)*free
+            let anchor = 1 - simd_smoothstep(Float(0.008), 0.054, q.y - edge.y)
+            return (q, anchor)
+        }
+
+        func deltas(_ p: SIMD3<Float>) -> (bent: SIMD3<Float>, seated: SIMD3<Float>) {
+            guard abs(p.x) < 0.12, p.y > 0.66, p.y < 0.835 else { return (.zero, .zero) }
+            let (edge, tilt, a) = sample(p)
+            let d = p.y - edge.y
+            let anchored = 1 - simd_smoothstep(Float(0.008), 0.072, d)
+            let gather = simd_smoothstep(Float(0.002), 0.020, d)*anchored*max(0,cos(a))
+            let bend = SIMD3<Float>(0,0.004,-0.002)*gather
+            return (bend, tilt*anchored + bend*0.5)
+        }
     }
 
-    /// Per-vertex morph deltas on the school uniform sweater vest hem for bent (target 0) and seated (target 1).
-    static func vestHemMorphDeltas(_ p: SIMD3<Float>) -> (bent: SIMD3<Float>, seated: SIMD3<Float>) {
-        guard p.y > 0.692, p.y < 0.774, abs(p.x) < 0.132 else { return (.zero, .zero) }
-        let vertical = 1 - simd_smoothstep(Float(0.700), 0.772, p.y)
-        guard vertical > 0 else { return (.zero, .zero) }
-        let norm = simd_normalize(SIMD2(p.x / 0.088, (p.z + 0.008) / 0.064))
-        let front = max(Float(0), norm.y)
-        let back = max(Float(0), -norm.y)
-        let sideFront = max(Float(0), 0.76 * norm.y + 0.65 * norm.x)
-        let bent = SIMD3<Float>(0, 0.015 * front * vertical, 0.006 * front * vertical)
-        let lift = (0.022 * front + 0.018 * sideFront * sideFront) * vertical
-        let out = (0.011 * front + 0.009 * sideFront) * vertical
-        let seated = SIMD3<Float>(norm.x * (out * 0.55 - 0.004 * back * vertical),
-                                  lift,
-                                  norm.y * out + 0.005 * back * vertical)
-        return (bent, seated)
+    // The tee hangs lower than the vest at the back. Let it lift over
+    // the hip in a squat, clearing the crossed thigh while seated.
+    static func loungeDeltas(_ p: SIMD3<Float>) -> (bent: SIMD3<Float>, seated: SIMD3<Float>) {
+        let t = 1-simd_smoothstep(Float(0.687),0.790,p.y)
+        guard t>0 else { return (.zero,.zero) }
+        let f = simd_smoothstep(Float(-0.045),0.055,p.z)
+        let out = SIMD3(p.x,0,p.z+0.008)
+        let bend = (SIMD3<Float>(0,0.021-0.009*f,0)+out*0.025)*t
+        let seat = (SIMD3<Float>(0,0.019+0.014*f,0)+out*0.05)*t
+        return (bend,seat)
     }
 
-    /// Three forms share the same topology on the original sweater vest hem.
-    /// Gather and lift the front as either thigh rises (Run, Squat, Kick), then
-    /// lift over the crossed left thigh and tuck the lower back cleanly when seated.
-    static func seatedRib(_ fit: GarmentFit, on node: SCNNode) -> SCNMorpher? {
+    /// The tee hangs over the hip, while the tucked vest follows the rising band.
+    static func seatedRib(_ fit: GarmentFit, on node: SCNNode, waist: VestWaist? = nil) -> SCNMorpher? {
         guard let geometry=node.geometry else { return nil }
         var bent=fit.positions, seated=fit.positions
         var changed = false
         for i in fit.positions.indices {
             let p = fit.positions[i]
-            let deltas = vestHemMorphDeltas(p)
+            let deltas = waist?.deltas(p) ?? loungeDeltas(p)
             guard simd_length_squared(deltas.bent) > 0 || simd_length_squared(deltas.seated) > 0 else { continue }
             bent[i] = p + deltas.bent
             seated[i] = p + deltas.seated
@@ -729,8 +768,8 @@ enum BuiltinClothing {
 
     /// Re-index only the retained faces. The old skirt is sewn to the waist and legs,
     /// so even exposed border vertices may carry some skirt weight. Pin that share to
-    /// the pelvis while keeping the original school uniform top silhouette 100% intact.
-    static func separateBody(_ body: GarmentBody, hidden: IndexSet, uniformTop: Bool) -> GarmentFit? {
+    /// the pelvis and only reshape the vest when it is paired with trousers.
+    static func separateBody(_ body: GarmentBody, hidden: IndexSet, waist: VestWaist?) -> GarmentFit? {
         guard let surface = GarmentLibrary.shared.bodySurfaces(body)?.first,
               let texture = body.parts.first?.geometry.sources(for:.texcoord).first,
               let hips = body.boneNames.firstIndex(of:"mixamorig:Hips") else { return nil }
@@ -757,26 +796,35 @@ enum BuiltinClothing {
                 triangles.append(lookup[v])
             }
         }
-        let joints = original.map { v -> SIMD4<UInt16> in
+        var joints = original.map { v -> SIMD4<UInt16> in
             var indices = surface.joints[v]
-            let map = (uniformTop && surface.positions[v].y > 0.640) ? upperTarget : target
+            let map = (waist != nil && surface.positions[v].y > 0.640) ? upperTarget : target
             for k in 0..<4 { indices[k] = map[Int(indices[k])] }
             return indices
         }
         var positions = original.map { surface.positions[$0] }
         var normals = original.map { surface.normals[$0] }
-        // Preserve the original school uniform sweater vest & sculpted ribbed hem,
-        // easing it gently over smooth un-pinched jeans without flaring into a stiff cone.
-        if uniformTop {
+        var weights = original.map { surface.weights[$0] }
+        if let waist {
             let before = faceNormals(positions, triangles)
             for i in positions.indices {
                 let p = positions[i]
-                guard p.y > 0.670, p.y < 0.746, abs(p.x) < 0.128 else { continue }
-                let ease = 1 - simd_smoothstep(Float(0.682), 0.744, p.y)
-                let depth = p.z + 0.008
-                let front = max(Float(0), depth)
-                let k = 1 + 0.058 * ease
-                positions[i] = SIMD3(p.x * k, p.y, depth * k - 0.008 + 0.035 * front * ease)
+                guard p.y > 0.640, p.y < 0.820, abs(p.x) < 0.120 else { continue }
+                let (point, anchor) = waist.tuck(p)
+                positions[i] = point
+                // The hidden rib and the waistband must turn as one. Fade
+                // back to the original spine weights above the gathered knit.
+                guard anchor > 0 else { continue }
+                if let slot = (0..<4).first(where: { joints[i][$0] == UInt16(hips) }) {
+                    weights[i] *= 1-anchor
+                    weights[i][slot] += anchor
+                } else {
+                    let slot = (0..<4).min { weights[i][$0] < weights[i][$1] }!
+                    joints[i][slot] = UInt16(hips)
+                    weights[i][slot] = 0
+                    weights[i] *= (1-anchor)/max(0.001, weights[i].sum())
+                    weights[i][slot] = anchor
+                }
             }
             let after = faceNormals(positions, triangles)
             for i in normals.indices {
@@ -789,7 +837,7 @@ enum BuiltinClothing {
         return GarmentFit(positions:positions,normals:normals,
                           uvs:original.map { SIMD2(uv[$0].x,uv[$0].y) },
                           parts:[.init(triangles:triangles,material:body.parts[0].geometry.materials[0])],
-                          joints:joints,weights:original.map { surface.weights[$0] },anchors:[],hidden:[:],
+                          joints:joints,weights:weights,anchors:[],hidden:[:],
                           covers:[:],hidesLining:true,follow:.limbs)
     }
 }
@@ -829,10 +877,16 @@ extension BuiltinClothing {
 
     static func schoolBend(on node: SCNNode, tee: Bool) -> SCNMorpher? {
         guard let key = SchoolBend.shared, let geometry=node.geometry,
-              let source=geometry.sources(for:.vertex).first,
-              source.vectorCount == (tee ? key.teeCount : key.bodyCount) else { return nil }
+              let source=geometry.sources(for:.vertex).first else { return nil }
         var positions = MeshReader.vectors(source)
-        let rows = tee ? key.tee : key.body
+        let rows: Data
+        if tee && geometry.material(named:"ivory") != nil {
+            guard let data = try? Data(contentsOf:folder.appendingPathComponent("lounge-bend.bin"),options:.mappedIfSafe) else { return nil }
+            rows = data
+        } else {
+            guard source.vectorCount == (tee ? key.teeCount : key.bodyCount) else { return nil }
+            rows = tee ? key.tee : key.body
+        }
         guard rows.count % 16 == 0, rows.withUnsafeBytes({ bytes in
             for row in bytes.bindMemory(to:SIMD4<Float>.self) {
                 guard let i=Int(exactly:row.x), positions.indices.contains(i) else { return false }

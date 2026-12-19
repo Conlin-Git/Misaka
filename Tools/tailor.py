@@ -13,7 +13,8 @@ import numpy as np
 import bpy
 import finish_clothing as blender
 
-source, out, project = map(Path, sys.argv[1:])
+lounge = sys.argv[-1] == '--lounge'
+source, out, project = map(Path, sys.argv[1:-1] if lounge else sys.argv[1:])
 blender.start(out)
 vertices = np.fromfile(source/'character.figure', '<f4').reshape(-1, 8)
 faces = np.fromfile(source/'character.tri', '<u4').reshape(-1, 3)
@@ -75,13 +76,8 @@ class Mesh:
                 self.parts[material].extend([(a,b+1,a+1),(a,b,b+1)] if flip else [(a,a+1,b+1),(a,b+1,b)])
         return start
 
-    def save(self, name, hide):
-        blender.finish(self, name)
-        if name == 'jeans':
-            assert len(self.support)==len(self.points) and np.isfinite(self.support).all()
-            (out/'jeans-pelvis.bin').write_bytes(self.support.tobytes())
-            (out/'jeans-rise.bin').write_bytes(self.rise_follow.tobytes())
-        pos = np.asarray(self.points, dtype=float)
+    def vertices(self, points):
+        pos = np.asarray(points, dtype=float)
         norms = np.zeros_like(pos)
         for group in self.parts.values():
             corners = pos[np.asarray(group)]
@@ -95,6 +91,15 @@ class Mesh:
         normals = summed[weld]
         normals /= np.maximum(np.linalg.norm(normals,axis=1,keepdims=True),1e-9)
         data = np.column_stack([pos*.001,normals,self.uv]).astype('<f4')
+        return data
+
+    def save(self, name, hide):
+        blender.finish(self, name)
+        if name == 'jeans':
+            assert len(self.support)==len(self.points) and np.isfinite(self.support).all()
+            (out/'jeans-pelvis.bin').write_bytes(self.support.tobytes())
+            (out/'jeans-rise.bin').write_bytes(self.rise_follow.tobytes())
+        data = self.vertices(self.points)
         ids = np.zeros((len(data),4),dtype='<u2')
         weights = np.zeros((len(data),4),dtype='<f4')
         for i, influences in enumerate(self.weights):
@@ -151,7 +156,7 @@ def band(angle, drop, offset=0):
     return np.array([(rx+d)*s,h,z+(rz+d)*c])
 
 
-def jeans():
+def cut_jeans():
     mesh = Mesh()
     # Ring controls: elevation, centre of leg, half width, centre depth, half depth.
     shape = np.array([
@@ -226,11 +231,16 @@ def jeans():
             previous = mesh.row([((side*61+r*s,h,depth+(r+3)*c),
                                   {leg+'Leg':shin,leg+'Foot':1-shin},(u,h*.006))
                                  for s,c,u in ellipse(32)],'skin',previous)
+    return mesh
+
+
+def jeans():
+    mesh = cut_jeans()
     blender.tailor_band(mesh,band)
     mesh.save('jeans',lower & ~shoe)
 
 
-def tee():
+def cut_tee():
     mesh = Mesh()
     # Layout in bake_jersey.swift. The two sleeves have their own grain
     # and cuff direction. Leave a gutter between charts for mip filtering.
@@ -388,6 +398,11 @@ def tee():
                     (73.0,36.1),(79,36.4),(82,36.2),(82,33.6),(78,33.2)]:
             finish = 'thread' if t in (71.0,72.2) else 'binding' if t>=70 else 'cotton'
             previous = mesh.row(list(section(t,r)),finish,previous,side>0)
+    return mesh, rows
+
+
+def tee():
+    mesh, _ = cut_tee()
     mesh.save('tee',upper)
 
 
@@ -667,9 +682,13 @@ def crew_socks():
     mesh.save('socks', np.zeros(len(faces), dtype=bool))
 
 
-jeans()
-tee()
-mary_janes()
-bare_legs()
-crew_socks()
-blender.save(project)
+if lounge:
+    import lounge_clothing
+    lounge_clothing.bake(out, project, cut_tee(), cut_jeans(), upper, lower & ~shoe)
+else:
+    jeans()
+    tee()
+    mary_janes()
+    bare_legs()
+    crew_socks()
+    blender.save(project)

@@ -319,23 +319,7 @@ final class LifeScene {
 
 enum Nightwear {
     static func outfit(_ base: Outfit?) -> Outfit {
-        Outfit(worn: ["top":BuiltinClothing.tee,"bottom":BuiltinClothing.jeans],
+        Outfit(worn: ["top":BuiltinClothing.loungeTee,"bottom":BuiltinClothing.joggers],
                accessories: base?.accessories ?? [])
-    }
-    /// Soft polka-dot knit using existing fitted meshes. Never mutate a shared garment material.
-    static func fabric(_ original: SCNMaterial) -> SCNMaterial {
-        guard ["cotton","binding","armhole","thread","loops","denim","button","buttonEdge"].contains(original.name ?? "") else { return original }
-        let m = SCNMaterial()
-        m.name = "night-" + (original.name ?? "")
-        m.isDoubleSided = true
-        m.lightingModel = .blinn
-        m.diffuse.contents = NSColor(srgbRed:0.66,green:0.58,blue:0.9,alpha:1)
-        m.shaderModifiers = [.surface: """
-        #pragma body
-        float2 uv = fract(_surface.diffuseTexcoord * 14.0) - 0.5;
-        float dotAmount = 1.0 - smoothstep(0.10,0.15,length(uv));
-        _surface.diffuse.rgb = mix(_surface.diffuse.rgb,float3(1.0,0.87,0.83),dotAmount);
-        """]
-        return m
     }
 }

@@ -1,7 +1,7 @@
 import SceneKit
 import simd
 
-/// Correct the built-in straight cut in posed space. A single weight at the
+/// Correct the two built-in trouser cuts in posed space. A single weight at the
 /// pelvis cannot describe two legs folding independently. Keep the original
 /// welded borders and materials.
 final class DenimPose {
@@ -59,21 +59,21 @@ final class DenimPose {
     private var previous = [simd_float4x4]()
     private var lastSeat: Float = -1
     private(set) var hemLift: Float = 0
-    private struct VestPoint {
+    private struct HemPoint {
         let base, bent, seated: Point
         let joints: SIMD4<UInt16>
         let weights: SIMD4<Float>
     }
-    private var vestHem: [VestPoint] = []
+    private var teeHem: [HemPoint] = []
     private var upperJeans: [Int] = []
     private let spine: Int?
     private let heights: [Int]
     private let chains: [[Int]]
     private let hips: Int
 
-    init?(_ node:SCNNode, fit:GarmentFit, character:Character, vest:GarmentFit? = nil) {
+    init?(_ node:SCNNode, fit:GarmentFit, character:Character, tee:GarmentFit? = nil) {
         guard let mesh=node.geometry,let tex=mesh.sources(for:.texcoord).first,
-              let panel=fit.parts.first(where:{$0.material.name=="denim"}),
+              let panel=fit.parts.first(where:{$0.material.name=="denim" || $0.material.name=="fleece"}),
               let pose=node.morpher?.targets.first?.sources(for:.vertex).first,
               let shading=node.morpher?.targets.first?.sources(for:.normal).first,
               let hips=character.skinBones.firstIndex(where:{$0.name=="mixamorig:Hips"}) else { return nil }
@@ -97,29 +97,31 @@ final class DenimPose {
               seatedNormals.count==fit.normals.count, chains.allSatisfy({$0.count==3}) else { return nil }
         var used=Set<Int>()
         for j in fit.joints { for i in 0..<4 {used.insert(Int(j[i]))} }
-        if let vest {
+        if let tee, let jersey = tee.parts.first(where: { $0.material.name == "ivory" }) {
             if let spine { used.insert(spine) }
-            // Keep a compact sample of ONLY the school uniform sweater vest hem
-            // (strictly torso bones Hips/Spine/Spine1 — never arms/hands!)
+            // Only the outer fabric forms the envelope. The tee also has
+            // a waist insert, which must never constrain the waistband.
             let torsoBones = Set(bones.indices.filter { i in
                 let n = bones[i].name ?? ""
                 return n == "mixamorig:Hips" || n == "mixamorig:Spine" || n == "mixamorig:Spine1"
             })
-            var seenVest = Set<SIMD3<Int32>>()
-            for i in vest.positions.indices {
-                let p = vest.positions[i]
+            var seenHem = Set<SIMD3<Int32>>()
+            let surface = Set(jersey.triangles)
+            for i in tee.positions.indices {
+                if !surface.contains(UInt32(i)) { continue }
+                let p = tee.positions[i]
                 guard p.y > 0.670, p.y < 0.770, abs(p.x) < 0.125 else { continue }
-                let j = vest.joints[i], w = vest.weights[i]
+                let j = tee.joints[i], w = tee.weights[i]
                 var isTorso = true
                 for k in 0..<4 where w[k] > 0.01 {
                     if !torsoBones.contains(Int(j[k])) { isTorso = false; break }
                 }
                 guard isTorso else { continue }
                 let qkey = SIMD3<Int32>((p * 500).rounded(.toNearestOrAwayFromZero)) // 2mm dedup grid
-                guard seenVest.insert(qkey).inserted else { continue }
+                guard seenHem.insert(qkey).inserted else { continue }
                 for k in 0..<4 where w[k] > 0 { used.insert(Int(j[k])) }
-                let deltas = BuiltinClothing.vestHemMorphDeltas(p)
-                vestHem.append(VestPoint(base: p, bent: deltas.bent, seated: deltas.seated, joints: j, weights: w))
+                let deltas = BuiltinClothing.loungeDeltas(p)
+                teeHem.append(HemPoint(base: p, bent: deltas.bent, seated: deltas.seated, joints: j, weights: w))
             }
         }
         guard used.allSatisfy({bones.indices.contains($0)}) else {return nil}
@@ -145,9 +147,10 @@ final class DenimPose {
             if r<=722 && j>=0 && j<64 {grid[side][r,default:Array(repeating:-1,count:64)][j]=i}
         }
         weld=welded
-        if !vestHem.isEmpty {
+        if !teeHem.isEmpty {
+            let cloth = Set(triangles)
             upperJeans = welded.indices.filter { i in
-                welded[i] == i && fit.positions[i].y >= 0.635
+                welded[i] == i && fit.positions[i].y >= 0.635 && cloth.contains(UInt32(i))
             }
         }
         seamCopies = welded.indices.filter { i in
@@ -155,13 +158,14 @@ final class DenimPose {
             return welded[i] != i && h>475 && h<615
         }
         heights=grid[0].keys.sorted()
-        let riseFile = BuiltinClothing.folder.appendingPathComponent("jeans-rise.bin")
+        let pattern = panel.material.name == "fleece" ? "joggers" : "jeans"
+        let riseFile = BuiltinClothing.folder.appendingPathComponent(pattern + "-rise.bin")
         if let data = try? Data(contentsOf:riseFile), data.count == positions.count {
             for (i, weight) in data.enumerated() where weight > 0 && welded[i] == i {
                 riseFollow.append((i, Float(weight)/255))
             }
         }
-        let file=BuiltinClothing.folder.appendingPathComponent("jeans-pelvis.bin")
+        let file=BuiltinClothing.folder.appendingPathComponent(pattern + "-pelvis.bin")
         if let data=try? Data(contentsOf:file), data.count==positions.count*16 {
             data.withUnsafeBytes { bytes in
                 for (i,delta) in bytes.bindMemory(to:SIMD4<Float>.self).enumerated()
@@ -194,7 +198,7 @@ final class DenimPose {
         // The lower edge of a standing pocket rolls underneath the thigh
         // during a squat. Shorten its run across the curve while leaving
         // the yoke, fly, inseam and hardware on the original UV chart.
-        for (k,height) in heights.enumerated() where height>458 && height<722 {
+        for (k,height) in heights.enumerated() where pattern == "jeans" && height>458 && height<722 {
             let h=Float(height)
             let hem=ease(458,655,h)*(1-ease(655,702,h))
             let fold=ease(466,568,h)*(1-ease(612,695,h))
@@ -700,11 +704,10 @@ final class DenimPose {
         }
     }
 
-    /// Guarantee that the upper jeans stay cleanly inside the posed school uniform
-    /// sweater vest hem (including Spine bend/twist and seatedRib morpher) on every frame,
-    /// with a smooth vertical feather below the hem so the hip silhouette stays natural.
-    private func tuckUnderVest(pelvis:simd_float4x4, transforms:[simd_float4x4], seat:Float, lift:Float) {
-        guard !vestHem.isEmpty, !upperJeans.isEmpty else { return }
+    /// Only the long tee hangs over the trousers. The vest is inside the
+    /// waistband and never contracts the pants, belt loops or drawcord.
+    private func tuckUnderTee(pelvis:simd_float4x4, transforms:[simd_float4x4], seat:Float, lift:Float) {
+        guard !teeHem.isEmpty, !upperJeans.isEmpty else { return }
         let invPelvis = pelvis.inverse
         let bentW = lift * (1 - seat)
         let nAng = 48
@@ -712,8 +715,8 @@ final class DenimPose {
         var minY = Float.greatestFiniteMagnitude
         var maxY = -Float.greatestFiniteMagnitude
         var vLocal = [Point]()
-        vLocal.reserveCapacity(vestHem.count)
-        for vp in vestHem {
+        vLocal.reserveCapacity(teeHem.count)
+        for vp in teeHem {
             let pt = vp.base + vp.bent * bentW + vp.seated * seat
             let j = vp.joints, w = vp.weights
             var m = transforms[Int(j.x)] * w.x
@@ -780,7 +783,7 @@ final class DenimPose {
         for ai in 0..<nAng {
             smoothMinY[ai] = 0.25 * colMinY[(ai + nAng - 1) % nAng] + 0.50 * colMinY[ai] + 0.25 * colMinY[(ai + 1) % nAng]
         }
-        let margin: Float = 0.0055
+        let margin: Float = 0.003
         for i in upperJeans {
             var q = (invPelvis * SIMD4(positions[i], 1)).xyz
             let cx = q.x, cz = q.z + 0.008
@@ -792,7 +795,10 @@ final class DenimPose {
             let fa = angF - floor(angF)
             let bottom = smoothMinY[a0] * (1 - fa) + smoothMinY[a1] * fa
             if q.y < bottom - 0.018 { continue }
-            let vWeight = ease(bottom - 0.018, bottom - 0.002, q.y)
+            // The front of the relaxed tee goes inside the trousers.
+            // Leave the casing and ties outside the shirt at the tuck.
+            let tuck = ease(0.48,0.76,abs(atan2(cx,cz)))
+            let vWeight = ease(bottom - 0.018, bottom - 0.002, q.y)*tuck
             let yF = max(0, min(Float(nY - 1), (q.y - minY) * invSpanY))
             let y0 = min(nY - 2, Int(floor(yF)))
             let y1 = y0 + 1
@@ -871,7 +877,7 @@ final class DenimPose {
         // Ease into the correction at small bends to avoid a visible
         // switch between CPU-fitted and SceneKit-skinned trousers.
         var spineTilt: Float = 0
-        if !vestHem.isEmpty, let s = spine {
+        if !teeHem.isEmpty, let s = spine {
             let spineUp = unit(transforms[s].columns.1.xyz)
             let spineFront = unit(transforms[s].columns.2.xyz)
             spineTilt = max(acos(min(1, max(-1, simd_dot(up, spineUp)))),
@@ -934,7 +940,7 @@ final class DenimPose {
             relax(crotchJoin, passes: 8, flex: SIMD2(repeating: min(1, crotchFlex * 1.15)))
         }
         applyGluteBounce(transforms[hips], amount: 1 - seat)
-        tuckUnderVest(pelvis:transforms[hips],transforms:transforms,seat:seat,lift:hemLift)
+        tuckUnderTee(pelvis:transforms[hips],transforms:transforms,seat:seat,lift:hemLift)
         for i in positions.indices where i != weld[i] {positions[i]=positions[weld[i]]}
         for i in stride(from:0,to:triangles.count,by:3) {
             let a=weld[Int(triangles[i])],b=weld[Int(triangles[i+1])],c=weld[Int(triangles[i+2])]

@@ -180,7 +180,12 @@ import UniformTypeIdentifiers
     view.dress(Nightwear.outfit(nil),items:BuiltinClothing.items,pajamas:true)
     let until = Date().addingTimeInterval(15)
     while !finished && Date() < until { RunLoop.main.run(until:Date().addingTimeInterval(0.02)) }
-    try check(finished,"睡衣完成")
+    try check(finished && view.nightwear && Set(view.garmentStatus.keys)==[BuiltinClothing.loungeTee,BuiltinClothing.joggers],
+              "自动换上米白刺绣 T 恤和浅蓝卫裤")
+    let day = Outfit(worn:["top":BuiltinClothing.tee],accessories:["charm"])
+    try check(Nightwear.outfit(day).accessories == day.accessories &&
+              OutfitPreset.originalDefaults.contains { $0.isBuiltin && $0.outfit == Nightwear.outfit(nil) },
+              "自动换装保留饰品，服装预设与夜间套装一致")
     scene.routine = .sleep
     try sample("sleep")
     try check(scene.eyelids > 0.95,"闭眼")

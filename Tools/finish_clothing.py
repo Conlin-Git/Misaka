@@ -119,7 +119,7 @@ def pelvic_support(obj, src, ids):
         obj.vertex_groups.new(name=group).add(np.flatnonzero(mask).tolist(),1,'REPLACE')
 
 
-def panel(src, finishes, name):
+def panel(src, finishes, name, order=None):
     ids, faces, slots = {}, [], []
     for slot,finish in enumerate(finishes):
         tris = src.parts[finish]
@@ -154,7 +154,11 @@ def panel(src, finishes, name):
                 groups[bone] = obj.vertex_groups.new(name=bone)
             groups[bone].add([i],float(w),'REPLACE')
     data.update()
-    if finishes == ['denim']:
+    if order is not None:
+        # A reversed pair of triangles visits the vertices in a different
+        # order from the sewn quad. Preserve the actual Blender-to-source map.
+        order.extend(ids)
+    if finishes in (['denim'], ['fleece']):
         pelvic_support(obj,src,ids)
     return obj
 
@@ -374,11 +378,11 @@ def finish(src,name):
         export(socks_obj,src)
 
 
-def save(path):
+def save(path, active='01  Cropped tee', height=.74, distance=.72):
     scene = bpy.context.scene
     scene.world = bpy.data.worlds.new('Studio')
     scene.world.color = (.18,.18,.18)
-    shirt = bpy.data.objects['01  Cropped tee']
+    shirt = bpy.data.objects[active]
     bpy.context.view_layer.objects.active = shirt
     shirt.select_set(True)
     for screen in bpy.data.screens:
@@ -386,7 +390,7 @@ def save(path):
             if area.type=='VIEW_3D':
                 space = area.spaces.active
                 space.shading.color_type = 'TEXTURE'
-                space.region_3d.view_location = (0,0,.74)
-                space.region_3d.view_distance = .72
+                space.region_3d.view_location = (0,0,height)
+                space.region_3d.view_distance = distance
                 space.region_3d.view_rotation = (Vector((-.38,1,-.11))).to_track_quat('-Z','Y')
     bpy.ops.wm.save_as_mainfile(filepath=str(path.resolve()),compress=True)

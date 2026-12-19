@@ -96,11 +96,13 @@ open -g 'otoha://codex/clear'
 
 「角色与动作」右栏顶部可在「动作」和「服装」之间切换。服装按角色分开保存，分为上衣、下装、袜子、鞋子四个部位和饰品：每个部位选一件或保持「原样」，饰品可以同时戴多件。左侧实时预览会马上换上，点「应用到桌面」后桌宠生效。
 
-内置音羽可以点「穿上短 T、牛仔裤和玛丽珍鞋」，也可以单独选择纯白圆领短款 T 恤、水洗蓝直筒九分牛仔裤或漆皮厚底玛丽珍鞋。穿上牛仔裤后，模型会分离原裙摆、内衬和被替换的腿部网格，停用裙摆弹簧。下装切回「原样」即可恢复。
+内置音羽的「套装预设」提供「校服原版」「休闲牛仔」和「居家睡衣」。睡衣的米白刺绣宽松短袖 T 恤和浅蓝抽绳束脚卫裤也能在「上衣」「下装」中单独选择。开启日常作息后，夜间自动换上同款睡衣并保留饰品。
 
-两件上衣、两件下装、三种袜子选项和两双鞋共可搭出 24 种组合。袜子选「原样」时，校裙保留白袜，牛仔裤露出脚踝。也可以单独选择白袜或不穿袜子。
+米白 T 恤配卫裤或牛仔裤时，前摆塞进裤腰，侧后摆自然垂下。搭校裙时前摆放下，盖住较低的裙腰。校服背心配这两款裤装时，下摆整圈塞进裤腰，露出卫裤的抽绳或牛仔裤的纽扣和裤袢。坐下时，背心下摆跟随各自的裤腰抬起。
 
-校服背心和校裙沿用 v2.0.23 的一体网格、内衬和贴图。短 T 配校裙时，腰头和原裙共用接缝处的骨骼权重。深蹲时腰头随屈髋程度抬高，前后裙褶分别跟随大腿和骨盆。校服背心配牛仔裤时，针织下摆盖在裤腰外。短 T 配牛仔裤时保留露出裤腰的原版长度。
+三件上衣、三件下装、三种袜子选项和两双鞋共可搭出 54 种组合。袜子选「原样」时，校裙保留白袜，两款裤装露出脚踝。也可以单独选择白袜或不穿袜子。
+
+穿上任一内置裤装都会分离原裙摆、内衬和被替换的腿部网格，停用裙摆弹簧。下装切回「原样」即可恢复。校服背心和校裙沿用 v2.0.23 的一体网格、内衬和贴图。短 T 配校裙时，腰头和原裙共用接缝处的骨骼权重。深蹲时腰头随屈髋程度抬高，前后裙褶分别跟随大腿和骨盆。短 T 配牛仔裤时保留露出裤腰的原版长度。
 
 「导入」菜单支持以下五种自备素材。
 
@@ -211,12 +213,20 @@ python3 Tools/bake_school_waist.py Build/ShiomiOtoha.app/Contents/Resources Reso
 python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources --project Build/seat-panels.bin
 swiftc -O Tools/project_denim.swift -o Build/project_denim
 Build/project_denim "$SEATED_REFERENCE" Resources/Clothing/denim.jpg Build/seat-panels.bin Resources/Clothing/denim-seat.jpg
+python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-Lounge.blend --lounge
+./Tools/build.sh
+```
+
+单独重做居家睡衣时，在 Blender 4.5 的 Python 环境运行下列命令。睡衣使用校裙腰头的接缝和裤装的侧坐数据。重做这些基础数据后也要重新生成睡衣，再构建应用。Blender 工程中可在上衣的「Front tuck」形态键调节前摆塞入程度。工程保留四个正交机位、灯光、贴图和蒙皮顶点组。
+
+```sh
+python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-Lounge.blend --lounge
 ./Tools/build.sh
 ```
 
 侧坐动作、牛仔裤修形和侧面贴图已预先烘焙。仅在重做坐姿贴图时，将 \`SEATED_REFERENCE\` 指向本人提供的 1536 × 1440 侧坐参考图。只改手臂姿态时，可单独运行 \`python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources\`。构建时仅替换 \`SideSit\` 的帧段。
 
-只调整校裙的混搭腰头、大腿蒙皮和蹲姿形态键时，单独运行 `bake_school_waist.py` 后重新构建即可。构建后可执行以下两组检查。第一组覆盖 24 种搭配的所有动作并输出多角度样张。第二组按每秒 30 帧播放每个动作，检查换装接缝、骨骼变换、弹簧和动态裤型。局部遮挡和褶皱效果需要结合样张判断。
+只调整校裙的混搭腰头、大腿蒙皮和蹲姿形态键时，先运行 `bake_school_waist.py`，再按上面的命令重新生成居家睡衣并构建。构建后可执行以下两组检查。第一组覆盖 54 种搭配的所有动作并输出多角度样张。第二组按每秒 30 帧播放每个动作，检查换装接缝、骨骼变换、弹簧和动态裤型。局部遮挡和褶皱效果需要结合样张判断。
 
 ```sh
 Tests/run.sh --outfits "$PWD/Build/outfit-views"

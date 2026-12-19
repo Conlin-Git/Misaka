@@ -231,7 +231,8 @@ struct OutfitPreset: Codable, Equatable, Identifiable {
         for item in BuiltinClothing.denimSet { casual.worn[item.spec.slot.rawValue] = item.id }
         return [
             OutfitPreset(id: "preset-school", name: "校服原版", outfit: Outfit(), isBuiltin: true),
-            OutfitPreset(id: "preset-casual", name: "休闲牛仔", outfit: casual, isBuiltin: true)
+            OutfitPreset(id: "preset-casual", name: "休闲牛仔", outfit: casual, isBuiltin: true),
+            OutfitPreset(id: "preset-lounge", name: "居家睡衣", outfit: Nightwear.outfit(nil), isBuiltin: true)
         ]
     }()
 }

@@ -380,7 +380,9 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
     let unlocked = CompanionMilestone.unlockedAccessories(for: stats)
     try check(unlocked.contains(.musicHeadphones) && unlocked.contains(.starHairclip) && unlocked.contains(.coolSunglasses),"里程碑解锁对应内置饰品")
     let presetsBefore = library.outfitPresets(for: "original")
-    try check(presetsBefore.count >= 2,"默认包含校服与休闲牛仔套装预设")
+    try check(Set(presetsBefore.filter(\.isBuiltin).map(\.id)).isSuperset(of:["preset-school","preset-casual","preset-lounge"]) &&
+              !library.outfitPresets(for:"custom").contains { $0.id == "preset-lounge" },
+              "内置角色提供校服、休闲牛仔和居家睡衣预设，导入角色保留自己的衣橱")
     let savedPreset = library.saveOutfitPreset(name: "舞台装", outfit: Outfit(accessories: [BuiltinAccessory.musicHeadphones.rawValue]), profile: "original")
     try check(library.outfitPresets(for: "original").contains(where: { $0.id == savedPreset.id }),"自定义套装预设可保存")
     library.deleteOutfitPreset(id: savedPreset.id, profile: "original")
