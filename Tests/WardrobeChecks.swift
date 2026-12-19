@@ -691,9 +691,8 @@ func checkInitialStudioOutfit(_ character:Character,library:Library) throws {
     try awaitOutfit([])
 }
 
-// Check the actual layer order, not just the selected item identifiers.
-/// Check the shirt against the actual belt in each of the three morph
-/// states. A flared cuff outside the waistband fails even if it covers skin.
+/// The vest goes behind the fastening only. Check the side and back
+/// overlap independently at rest, in a squat and when sitting down.
 private func checkVestWaist(_ body: SCNNode?, _ garments: [SCNNode], joggers: Bool) throws {
     let fabric = joggers ? "fleece" : "denim"
     guard let node = garments.first(where: { $0.geometry?.material(named:fabric) != nil }),
@@ -710,7 +709,8 @@ private func checkVestWaist(_ body: SCNNode?, _ garments: [SCNNode], joggers: Bo
     for (top, bottom) in [(knit,pantsSource),(bent,pantsSource),(seated,seatSource)] {
         let v = MeshReader.vectors(bottom)
         let belt = cloth.map { v[$0] }.filter { $0.y > 0.730 }
-        let hem = MeshReader.vectors(top).filter { $0.y > 0.680 && $0.y < 0.820 && abs($0.x) < 0.120 }
+        let hem = MeshReader.vectors(top).filter { $0.y > 0.640 && $0.y < 0.820 && abs($0.x) < 0.120 }
+        try check(hem.allSatisfy { $0.z >= -0.024 || $0.y > 0.680 }, "校服后摆下方无校裙残片 " + fabric)
         for axis in [0,2] {
             for sign: Float in [-1,1] {
                 func near(_ p: SIMD4<Float>) -> Bool {
@@ -718,10 +718,15 @@ private func checkVestWaist(_ body: SCNNode?, _ garments: [SCNNode], joggers: Bo
                 }
                 guard let edge = belt.filter(near).max(by: { $0.y < $1.y }) else { throw PetError("缺少裤腰边缘") }
                 let section = hem.filter(near)
-                let inside = section.filter { $0.y < edge.y - 0.005 }
-                try check(!inside.isEmpty && inside.allSatisfy { ($0[axis]-edge[axis])*sign < -0.001 } &&
-                          section.contains { $0.y > edge.y && $0.y < edge.y+0.018 && abs($0[axis]-edge[axis]) < 0.009 },
-                          "校服下摆在前后左右均塞入裤腰并自然回折 " + fabric)
+                if axis == 2 && sign > 0 {
+                    let inside = section.filter { $0.y < edge.y - 0.005 }
+                    try check(!inside.isEmpty && inside.allSatisfy { $0.z < edge.z - 0.001 } &&
+                              section.contains { $0.y > edge.y && $0.y < edge.y+0.018 && abs($0.z-edge.z) < 0.009 },
+                              "校服前摆塞入正面裤腰 " + fabric)
+                } else {
+                    try check(section.contains { $0.y < edge.y - 0.032 && ($0[axis]-edge[axis])*sign > 0.012 },
+                              "校服两侧和后摆垂在裤腰外 " + fabric)
+                }
             }
         }
     }

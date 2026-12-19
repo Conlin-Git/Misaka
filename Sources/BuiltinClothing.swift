@@ -95,6 +95,16 @@ enum BuiltinClothing {
         return data
     }
 
+    // Both trouser charts run from the fastening to the back seam.
+    // Follow the exposed edge of the knit as it drops past the pockets.
+    private static let vestContact = """
+        float2 vestPanel = _surface.diffuseTexcoord;
+        float vestFront = max(0.0,cos(12.56637*vestPanel.x));
+        float vestHem = 684.0 + 66.0*pow(vestFront,2.45) + 10.0*smoothstep(0.68,0.95,vestFront);
+        float vestGap = min(750.0,vestHem) - (750.0 - 635.0*vestPanel.y);
+        _surface.diffuse.rgb *= 0.73 + 0.27*smoothstep(-3.0,14.0,vestGap);
+        """
+
     static func seatCorrection(for node: SCNNode, tuckedVest: Bool, joggers: Bool = false) -> SCNMorpher? {
         guard let geometry = node.geometry, let count = geometry.sources(for:.vertex).first?.vectorCount,
               let data = seatData(joggers:joggers,count:count) else { return nil }
@@ -139,8 +149,8 @@ enum BuiltinClothing {
                 float welting = exp(-seam*seam*2500.0);
                 float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
                 float fuzz = (1.0-facing)*(1.0-facing);
-                float shade = \(tuckedVest ? "0.20" : "0.0") * (1.0 - smoothstep(0.0, 0.013, uv.y));
-                _surface.diffuse.rgb *= 1.0 + detail*weave - 0.038*welting - shade;
+                _surface.diffuse.rgb *= 1.0 + detail*weave - 0.038*welting;
+                \(tuckedVest ? vestContact : "")
                 _surface.diffuse.rgb += float3(0.013,0.017,0.024)*fuzz*(1.0-0.38*fade);
                 """]
             for key in ["seatFold","kneeLeft","kneeRight","hipLeft","hipRight"] { fabric.setValue(Float(0),forKey:key) }
@@ -529,10 +539,7 @@ enum BuiltinClothing {
                 var materials = garment.materials
                 if (longTee || uniformTop), let cloth = fit.parts.first(where: { $0.material.name == "fleece" })?.material,
                    let shaded = cloth.copy() as? SCNMaterial {
-                    // Contact at the turned lip for the vest, at the hanging hem for the tee.
-                    let contact = uniformTop ? """
-                    _surface.diffuse.rgb *= 0.79 + 0.21*smoothstep(0.0,0.013,_surface.diffuseTexcoord.y);
-                    """ : """
+                    let contact = uniformTop ? vestContact : """
                     float2 panel = _surface.diffuseTexcoord;
                     float front = max(0.0,cos(12.56637*panel.x));
                     float hem = 680.0 + 69.0*pow(front,3.4);
@@ -687,15 +694,29 @@ enum BuiltinClothing {
             guard rim.allSatisfy({ $0.y > 0.73 && $0.y < 0.77 }) else { return nil }
         }
 
+        private static func azimuth(_ p: SIMD3<Float>) -> Float {
+            atan2(p.x / 0.078, (p.z + 0.005) / 0.056)
+        }
+
+        // The original rib rises 22 mm from the front to the back.
+        private static func hemHeight(_ cosine: Float) -> Float {
+            0.701 - 0.011*cosine
+        }
+
+        static func belowHem(_ p: SIMD3<Float>) -> Bool {
+            guard p.y > 0.64, p.y < 0.712, abs(p.x) < 0.12 else { return false }
+            return p.y < hemHeight(cos(azimuth(p))) - 0.0015
+        }
+
         private func sample(_ p: SIMD3<Float>) -> (rim: SIMD3<Float>, tilt: SIMD3<Float>, angle: Float) {
-            let angle = atan2(p.x / 0.078, (p.z + 0.005) / 0.056)
+            let angle = Self.azimuth(p)
             let u = angle * (32 / Float.pi) + 64
             let a = Int(u) % 64, b = (a + 1) % 64, t = u - floor(u)
             return (rim[a] + (rim[b]-rim[a])*t, tilt[a] + (tilt[b]-tilt[a])*t, angle)
         }
 
-        // Turn the rib inside the belt, then roll the original knit out
-        // above it. Keep some of the sculpted folds and all atlas seams.
+        // The middle of the rib turns into the belt. Release the cloth
+        // across the front pockets, keeping the side seams and back loose.
         func tuck(_ p: SIMD3<Float>) -> (point: SIMD3<Float>, anchor: Float) {
             let (edge, _, a) = sample(p)
             let c = cos(a), s = sin(a)
@@ -712,7 +733,29 @@ enum BuiltinClothing {
             let ease = -0.0065 + slack*roll + (0.08 + 0.28*roll)*max(-0.014,min(0.014,relief))
             var folded = edge + radial*(ease + roll*ripple)
             folded.y = height
-            let q = folded + (p - folded)*free
+            let tucked = folded + (p - folded)*free
+
+            // Lift the rib to the lip before turning it out over each pocket.
+            let rise = p.y - Self.hemHeight(c)
+            let angle = abs(a - 0.018)
+            let release = simd_smoothstep(Float(0.235), 0.60, angle)
+            let crown = 0.010 * simd_smoothstep(Float(0.68), 0.95, c)
+            let fall = 0.684 + (edge.y - 0.682)*pow(max(0,c), 2.45) + crown
+            let hanging = fall + rise + ripple
+            let lip = simd_smoothstep(Float(0.105), 0.315, angle)
+            let opening = lip + (release-lip)*simd_smoothstep(Float(0), 0.069, rise)
+            let fade = simd_smoothstep(Float(0.001), 0.109, rise)
+            let y = hanging + (p.y-hanging)*fade
+            let low = 1 - simd_smoothstep(Float(0.666), 0.783, y)
+            let folds = max(-0.002, min(0.004, relief*0.30))
+            let rib = 1 - simd_smoothstep(Float(0), 0.018, rise)
+            let width = 0.079 + 0.030*low + folds - 0.0028*rib
+            let depth = 0.064 + 0.015*low + folds - 0.0035*rib
+            var drape = SIMD3(s*width, y, c*depth - 0.005 - 0.006*low)
+            let blend = simd_smoothstep(Float(0.751), 0.812, y)
+            drape += (p-drape)*blend
+            var q = tucked + (drape-tucked)*release
+            q.y = tucked.y + (y-tucked.y)*opening
             let anchor = 1 - simd_smoothstep(Float(0.008), 0.054, q.y - edge.y)
             return (q, anchor)
         }
@@ -724,11 +767,14 @@ enum BuiltinClothing {
             let anchored = 1 - simd_smoothstep(Float(0.008), 0.072, d)
             let gather = simd_smoothstep(Float(0.002), 0.020, d)*anchored*max(0,cos(a))
             let bend = SIMD3<Float>(0,0.004,-0.002)*gather
-            return (bend, tilt*anchored + bend*0.5)
+            let seat = tilt*anchored + bend*0.5
+            let loose = loungeDeltas(p)
+            let release = simd_smoothstep(Float(0.22), 0.74, abs(a - 0.018))
+            return (bend + (loose.bent-bend)*release, seat + (loose.seated-seat)*release)
         }
     }
 
-    // The tee hangs lower than the vest at the back. Let it lift over
+    // Let the loose sides and back of both tops lift over
     // the hip in a squat, clearing the crossed thigh while seated.
     static func loungeDeltas(_ p: SIMD3<Float>) -> (bent: SIMD3<Float>, seated: SIMD3<Float>) {
         let t = 1-simd_smoothstep(Float(0.687),0.790,p.y)
@@ -740,7 +786,7 @@ enum BuiltinClothing {
         return (bend,seat)
     }
 
-    /// The tee hangs over the hip, while the tucked vest follows the rising band.
+    /// Both tops leave the sides loose over the hip.
     static func seatedRib(_ fit: GarmentFit, on node: SCNNode, waist: VestWaist? = nil) -> SCNMorpher? {
         guard let geometry=node.geometry else { return nil }
         var bent=fit.positions, seated=fit.positions
@@ -787,7 +833,11 @@ enum BuiltinClothing {
         var original = [Int](), triangles = [UInt32]()
         var lookup = [UInt32](repeating:.max,count:surface.positions.count)
         for t in 0..<surface.triangles.count/3 where !hidden.contains(t) {
-            for index in surface.triangles[3*t..<3*t+3] {
+            let face = surface.triangles[3*t..<3*t+3]
+            // Small detached pleat fragments below the hem are left by
+            // the colour mask. Never pull them out over the trousers.
+            if waist != nil && face.allSatisfy({ VestWaist.belowHem(surface.positions[Int($0)]) }) { continue }
+            for index in face {
                 let v = Int(index)
                 if lookup[v] == .max {
                     lookup[v] = UInt32(original.count)
