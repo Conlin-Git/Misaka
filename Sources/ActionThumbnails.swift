@@ -107,8 +107,9 @@ final class ActionThumbnails {
         guard rendering == nil, let next = requests.popLast() else { return }
         rendering = next
         if stage == nil { stage = Stage(character:Character(sharing:source)) }
+        let sit = next.subject.model == nil ? "SideSit-v3" : "SideSit-v2"
         let stage = stage!, file = Self.folder(in:directory,profile:next.subject.profile)
-            .appendingPathComponent(Self.fileName(next.action == .sit ? "SideSit-v2" : next.action.rawValue)+"-"+next.subject.version+".png")
+            .appendingPathComponent(Self.fileName(next.action == .sit ? sit : next.action.rawValue)+"-"+next.subject.version+".png")
         queue.async { [weak self] in
             let image = NSImage(contentsOf:file) ?? stage.render(next.action,next.subject).map { image -> NSImage in
                 self?.write(image,to:file,version:next.subject.version)
@@ -204,7 +205,17 @@ final class ActionThumbnails {
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
             character.root.isHidden = imported != nil
-            character.apply(keyPose(action,duration:duration))
+            let schoolSeat = action == .sit && imported == nil
+            if schoolSeat {
+                // The wrist correction is fitted after placing the hands on the lap.
+                let time = duration*0.60
+                var pose = character.sample(.sit,time)
+                WardrobePose(character)?.fit(&pose,action:.sit,time:time)
+                character.apply(pose)
+            } else {
+                character.apply(keyPose(action,duration:duration))
+            }
+            character.fitSchoolSeat(schoolSeat ? 1 : 0)
             character.face?.apply(FaceMood(action:action),blink:0,opening:0)
             imported?.apply(source:character)
             SCNTransaction.commit()

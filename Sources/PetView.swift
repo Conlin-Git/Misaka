@@ -131,7 +131,7 @@ final class PetView: NSView {
     private let latestPaint=OSAllocatedUnfairLock(initialState:0)
     private func undress() {
         // Painted layers can change the base mesh without adding a garment node.
-        if imported == nil { player.character.dress(nil) }
+        if imported == nil { player.character.dress(nil); originalUniform = true }
         outfitKey=nil;dressedKey=nil;outfitJob+=1
         let job=outfitJob;latestPaint.withLock {$0=job}
         accessoryNodes.forEach {$0.removeFromParentNode()};accessoryNodes=[]
@@ -171,19 +171,24 @@ final class PetView: NSView {
     private weak var schoolTop: SCNNode?
     private var schoolMorphs: [SCNMorpher] = []
     private var schoolBend: CGFloat = 0
+    private var originalUniform = true
     private func fitSchoolWaist() {
         guard let pose=player.wardrobePose else { return }
-        let bend=pose.schoolBend(player.pose)
-        guard bend != schoolBend, let body=player.character.bodyNode else { return }
-        SCNTransaction.begin()
-        SCNTransaction.disableActions=true
-        if schoolMorphs.isEmpty {
-            if let key=BuiltinClothing.schoolBend(on:body,tee:false) { schoolMorphs.append(key) }
-            if let schoolTop, let key=BuiltinClothing.schoolBend(on:schoolTop,tee:true) { schoolMorphs.append(key) }
+        let bend = pose.schoolBend(player.pose)
+        if bend != schoolBend, let body = player.character.bodyNode {
+            SCNTransaction.begin()
+            SCNTransaction.disableActions = true
+            if schoolMorphs.isEmpty {
+                if let key = BuiltinClothing.schoolBend(on:body,tee:false) { schoolMorphs.append(key) }
+                if let schoolTop, let key = BuiltinClothing.schoolBend(on:schoolTop,tee:true) { schoolMorphs.append(key) }
+            }
+            for key in schoolMorphs { key.setWeight(bend,forTargetAt:0) }
+            schoolBend = bend
+            SCNTransaction.commit()
         }
-        for key in schoolMorphs { key.setWeight(bend,forTargetAt:0) }
-        schoolBend=bend
-        SCNTransaction.commit()
+        if originalUniform, let seat = player.seatIndex {
+            player.character.fitSchoolSeat(player.pose[seat].scale.x, restoring:schoolMorphs.first)
+        }
     }
     private var denimPose: DenimPose?
     private weak var seatedDenim: SCNMorpher?
@@ -230,6 +235,7 @@ final class PetView: NSView {
         let dressed: [GarmentLibrary.Dressed]
         let hidden: [Int: IndexSet]
         let lining: Bool
+        let originalUniform: Bool
         let trousers: Bool
         let vestWaist: BuiltinClothing.VestWaist?
         let separated: GarmentFit?
@@ -268,6 +274,7 @@ final class PetView: NSView {
         } else {
             self.player.character.dress(prep.painted["character"],hidden:prep.hidden[0] ?? [],hidesLining:prep.lining,
                                         separated:prep.separated,silhouette:prep.silhouette)
+            self.originalUniform = prep.originalUniform
             self.player.character.usesSkirtSit = !prep.trousers
             if let separated = prep.separated, let waist = prep.vestWaist, let node=self.player.character.bodyNode {
                 self.seatedRib=BuiltinClothing.seatedRib(separated,on:node,waist:waist)
@@ -395,7 +402,7 @@ final class PetView: NSView {
             }
             let prep = PreparedOutfit(
                 painted: painted, dressed: dressed, hidden: hidden, lining: lining,
-                trousers: trousers, vestWaist: waist, separated: separated,
+                originalUniform: garments.isEmpty && work.isEmpty, trousers: trousers, vestWaist: waist, separated: separated,
                 silhouette: silhouette
             )
             let cached = CachedOutfit(prep)

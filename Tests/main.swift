@@ -25,6 +25,24 @@ do {
         }
         RunLoop.main.run()
     }
+    // The skirt IK solver places the wrists after sampling the source clip.
+    // Supply Blender with the same final bone palette used by the renderer.
+    if args.count == 3 && args[1] == "--school-seat-pose" {
+        _ = NSApplication.shared
+        let character = try Character(resources:Bundle.main.resourceURL!)
+        guard let solver = WardrobePose(character), let skin = character.schoolSkin,
+              let inverse = skin.boneInverseBindTransforms else { throw PetError("校服骨骼缺失") }
+        let time = character.duration(.sit)*0.60
+        var pose = character.sample(.sit,time)
+        solver.fit(&pose,action:.sit,time:time)
+        character.apply(pose)
+        let root = character.root.simdWorldTransform.inverse
+        let matrices = character.info.bones.indices.map { i in
+            root * skin.bones[i].simdWorldTransform * simd_float4x4(inverse[i].scnMatrix4Value)
+        }
+        try matrices.withUnsafeBytes { try Data($0).write(to:URL(fileURLWithPath:args[2])) }
+        exit(0)
+    }
     if args.count == 3 && args[1] == "--outfit-frames", let pair=Int(args[2]), (0..<6).contains(pair) {
         _ = NSApplication.shared
         let view=PetView(character:try Character(resources:Bundle.main.resourceURL!))

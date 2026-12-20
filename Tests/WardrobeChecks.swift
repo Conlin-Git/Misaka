@@ -416,6 +416,23 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
               character.bodyNode?.skinner === character.schoolSkin &&
               character.bodyNode?.geometry?.elements.count == 2,"脱下牛仔套装还原一体校服和内衬")
     try seatedDetails("校服坐姿")
+    try checkSchoolSeat(view,at:now+4+view.player.entryDuration)
+    var uniformMix = Outfit()
+    uniformMix.worn["top"] = BuiltinClothing.tee
+    for outfit in [uniformMix, Outfit()] {
+        view.dress(outfit,items:items)
+        let deadline = Date().addingTimeInterval(12)
+        while !view.outfitSettled && Date()<deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+        let seated = character.bodyNode?.morpher?.targets.first?.name == "SchoolSideSit"
+        try check(view.outfitSettled && seated == outfit.worn.isEmpty, "坐着换装时实时移除和恢复校服侧坐修形")
+    }
+    guard let squat = PetAction(rawValue:"Air_Squat") else { throw PetError("深蹲动作缺失") }
+    try character.prepare(squat)
+    let transition = now+5+view.player.entryDuration+2*character.duration(.sit)
+    view.player.play(squat,at:transition,repeating:true)
+    view.tick(transition+view.player.entryDuration+character.duration(squat)*0.43)
+    try checkSquatWaist(character,tee:false)
+    try check(character.bodyNode?.morpher?.targets.first?.name != "SchoolSideSit","打断侧坐后恢复深蹲修形")
     try checkInitialStudioOutfit(character,library:library)
     try files.removeItem(at:library.wardrobeFolder(profile))
     try? files.removeItem(at:source)
@@ -515,6 +532,9 @@ func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at start:Doubl
                             view.player.play(action,at:now,repeating:true)
                             let phase=action.rawValue=="Air_Squat" ? 0.43:0.5
                             view.tick(now+view.player.entryDuration+character.duration(action)*phase)
+                            let seated = body?.morpher?.targets.first?.name == "SchoolSideSit"
+                            try check(seated == (action == .sit && expectedItems.isEmpty),
+                                      "仅原版校服侧坐启用腿部与裙摆修形 "+action.rawValue)
                             let p=joints.map { $0.simdConvertPosition(.zero,to:character.root) }
                             try check(p.allSatisfy {simd_length_squared($0).isFinite},"混搭关节数据有效")
                             if pants, let rib=body?.morpher {
@@ -816,6 +836,68 @@ private func checkOutfitViews(_ view: PetView, label: String, folder: URL, now: 
             guard let image=still.cgImage(forProposedRect:nil,context:nil,hints:nil) else { throw PetError("混搭样张失败") }
             try OutfitPainter.writePNG(image,to:folder.appendingPathComponent("\(label)-\(name)-\(angle).png"))
         }
+    }
+}
+
+/// Check the actual skinned contact on both sides throughout the breath.
+/// A lowered rear hem alone would still leave the seated body floating.
+private func checkSchoolSeat(_ view: PetView, at start: Double) throws {
+    let character = view.player.character
+    guard let node = character.bodyNode, let geometry = node.geometry, let skin = node.skinner,
+          let morph = node.morpher, morph.targets.count == 2, morph.targets.first?.name == "SchoolSideSit",
+          let body = SkinnedSurface(geometry:geometry,skin:skin), let inverse = skin.boneInverseBindTransforms,
+          let level = character.seatHeight else { throw PetError("校服侧坐修形缺失") }
+    try check(skin === character.schoolSkin && geometry === character.schoolSkin?.baseGeometry &&
+              geometry.materials.count == 2 && geometry.elements.count == 2 &&
+              morph.targets.allSatisfy { $0.sources.count == 2 && $0.sources(for:.texcoord).isEmpty },
+              "侧坐复用校服蒙皮、原贴图和内衬")
+    var positions = [[SIMD4<Float>]]()
+    for channel in [SCNGeometrySource.Semantic.vertex, .normal] {
+        guard let source = geometry.sources(for:channel).first else { throw PetError("校服网格数据缺失") }
+        let base = MeshReader.vectors(source)
+        for key in morph.targets {
+            guard let target = key.sources(for:channel).first else { throw PetError("侧坐缺少顶点或法线") }
+            let posed = MeshReader.vectors(target)
+            try check(base.count == body.positions.count && posed.count == base.count,"侧坐保留原网格顶点数")
+            let changed = base.indices.filter { base[$0] != posed[$0] }
+            try check(!changed.isEmpty && changed.allSatisfy {
+                let p = body.positions[$0]
+                let support = p.x < 0 && p.z < -0.012 && p.y > 0.505
+                let lower = (p.y > 0.54 || support) && p.y < 0.684 && abs(p.x) < 0.125
+                let bone = skin.bones[Int(body.joints[$0].x)].name ?? ""
+                let arm = (bone.hasSuffix("Arm") || bone.contains("Hand")) && abs(p.x) > 0.125 &&
+                          p.y > 0.70 && (abs(p.x)-0.064)*0.83-(p.y-0.925)*0.56 > 0.094
+                return (lower || arm) && simd_length_squared(posed[$0]).isFinite
+            },"侧坐仅修正裙摆、承重区和手臂，保留膝盖和小腿的原顶点与法线")
+            if channel == .vertex { positions.append(posed) }
+        }
+    }
+    let lining = Set(MeshReader.indices(geometry.elements[1]).map(Int.init))
+    let seat = body.positions.indices.filter { (0.58...0.684).contains(body.positions[$0].y) && abs(body.positions[$0].x)<0.125 }
+    for frame in 0..<12 {
+        view.tick(start+character.duration(.sit)*(0.60+Double(frame)/12))
+        let t = Float(morph.weight(forTargetAt:1))
+        try check(abs(Float(morph.weight(forTargetAt:0))+t-1)<0.0001,"呼吸过程中校服保持坐姿")
+        let root = character.root.simdWorldTransform.inverse
+        let matrices = zip(skin.bones,inverse).map { root * $0.0.simdWorldTransform * simd_float4x4($0.1.scnMatrix4Value) }
+        func skinned(_ i: Int) -> SIMD4<Float> {
+            var v = positions[0][i]*(1-t)+positions[1][i]*t
+            v.w = 1
+            var point = SIMD4<Float>.zero
+            for k in 0..<4 { point += (matrices[Int(body.joints[i][k])]*v) * body.weights[i][k] }
+            return point
+        }
+        // Opposite sides of split UV seams on each wrist of the original uniform.
+        for (i,j) in [(1114,3121), (369,679), (86983,86998), (86947,92809)] {
+            try check(simd_distance(skinned(i),skinned(j)) < 0.0001,"侧坐时两侧腕部接缝保持闭合")
+        }
+        var contacts = [0,0,0]
+        for i in seat {
+            let height = skinned(i).y
+            try check(height >= level-0.0015,"裙摆与承重区不能穿入椅面")
+            if height <= level+0.002 { contacts[lining.contains(i) ? (body.positions[i].x < 0 ? 0:1) : 2] += 1 }
+        }
+        try check(contacts.allSatisfy { $0 > 5 },"校服坐姿左右承重区和裙摆都贴住椅面")
     }
 }
 

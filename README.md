@@ -226,6 +226,14 @@ python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Cloth
 
 侧坐动作、牛仔裤修形和侧面贴图已预先烘焙。仅在重做坐姿贴图时，将 \`SEATED_REFERENCE\` 指向本人提供的 1536 × 1440 侧坐参考图。只改手臂姿态时，可单独运行 \`python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources\`。构建时仅替换 \`SideSit\` 的帧段。
 
+原版校服的侧坐修形覆盖承重区、大腿上部、裙摆和袖口以下的手臂与双手。更新原网格、蒙皮、侧坐动作或手部定位逻辑后，先构建应用，再导出经过手臂逆向运动学调整的骨骼矩阵。第二条命令需要 Blender 4.5 的 Python 环境。工程中可切换 `SideSit` 形态键，检查腕部接缝和椅面接触。重新构建应用后生效。
+
+```sh
+Tests/run.sh --school-seat-pose "$PWD/Build/SchoolSeat-pose.bin"
+python3 Tools/bake_school_seat.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/SchoolSeat-pose.bin Build/SchoolSeat.blend
+./Tools/build.sh
+```
+
 只调整校裙的混搭腰头、大腿蒙皮和蹲姿形态键时，先运行 `bake_school_waist.py`，再按上面的命令重新生成居家睡衣并构建。构建后可执行以下两组检查。第一组覆盖 54 种搭配的所有动作并输出多角度样张。第二组按每秒 30 帧播放每个动作，检查换装接缝、骨骼变换、弹簧和动态裤型。局部遮挡和褶皱效果需要结合样张判断。
 
 ```sh

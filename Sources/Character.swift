@@ -532,6 +532,33 @@ final class Character {
     }
     var bodyNode: SCNNode? { root.childNode(withName:"character",recursively:false) }
     var bodyGeometry: SCNGeometry? { bodySource }
+
+    private lazy var schoolSeat = schoolSkin?.baseGeometry.flatMap(BuiltinClothing.schoolSeat)
+    private var seatActive = false
+
+    /// Follow the chair track through entry and interruption. The squat key
+    /// belongs to the current outfit and can change during the transition.
+    func fitSchoolSeat(_ amount: Float, restoring bend: SCNMorpher? = nil) {
+        let weight = CGFloat(simd_smoothstep(Float(0.32), 1, amount))
+        guard weight > 0 || seatActive, let node = bodyNode, node.skinner === schoolSkin,
+              let seat = schoolSeat else { return }
+        let hips = bones[actionGaze.chain[0]].simdPosition.y
+        let inhale = weight * CGFloat(min(1,max(0,(hips-seat.low)/(seat.high-seat.low))))
+        if seatActive && node.morpher === seat.morph && weight > 0 &&
+            seat.morph.weight(forTargetAt:0) == weight-inhale && seat.morph.weight(forTargetAt:1) == inhale { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        seatActive = weight > 0
+        if seatActive {
+            if node.morpher !== seat.morph { node.morpher = seat.morph }
+            seat.morph.setWeight(weight-inhale,forTargetAt:0)
+            seat.morph.setWeight(inhale,forTargetAt:1)
+        } else {
+            node.morpher = bend
+        }
+        SCNTransaction.commit()
+    }
+
     // Motion clips keep their original joint indices. Only the uniform needs the
     // skirt leaves in the live scene graph, parented to the hips, spine and legs.
     private lazy var skirtLeaves = bones.indices.filter {
@@ -542,6 +569,7 @@ final class Character {
                separated: GarmentFit? = nil, silhouette: PetSilhouette? = nil) {
         guard let node = bodyNode, let skin = schoolSkin, let original = skin.baseGeometry, let body = original.firstMaterial,
               !original.elements.isEmpty else { return }
+        fitSchoolSeat(0)
         for i in skirtLeaves {
             if separated != nil {
                 bones[i].removeFromParentNode()

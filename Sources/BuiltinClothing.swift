@@ -953,4 +953,52 @@ extension BuiltinClothing {
         node.morpher=morph
         return morph
     }
+
+    struct SchoolSeat {
+        let morph: SCNMorpher
+        let low, high: Float
+    }
+
+    /// The two targets share the original school indices, UVs and materials.
+    /// Only the points touching the seat differ between the breathing extremes.
+    static func schoolSeat(_ geometry: SCNGeometry) -> SchoolSeat? {
+        guard let source = geometry.sources(for:.vertex).first,
+              let normal = geometry.sources(for:.normal).first,
+              source.dataStride == 32, source.dataOffset == 0,
+              normal.dataStride == 32, normal.dataOffset == 12, normal.vectorCount == source.vectorCount,
+              source.data.count == source.vectorCount*32,
+              let data = try? Data(contentsOf:folder.appendingPathComponent("school-seat.bin")),
+              data.count > 12, (data.count-12)%40 == 0 else { return nil }
+        return data.withUnsafeBytes { raw -> SchoolSeat? in
+            let rows = raw.bindMemory(to:UInt32.self)
+            let low = Float(bitPattern:rows[1]), high = Float(bitPattern:rows[2])
+            let entries = stride(from:3,to:rows.count,by:10)
+            guard rows[0] == source.vectorCount, low.isFinite, high.isFinite, low < high,
+                  entries.allSatisfy({ rows[$0] < source.vectorCount }) else { return nil }
+            func target(_ offset: Int, _ name: String) -> SCNGeometry {
+                var buffer = source.data.withUnsafeBytes { Data($0) }
+                buffer.withUnsafeMutableBytes { dest in
+                    let values = dest.bindMemory(to:UInt32.self)
+                    for row in entries {
+                        let i = Int(rows[row])*8
+                        for axis in 0..<3 {
+                            values[i+axis] = rows[row+offset+axis]
+                            values[i+3+axis] = rows[row+7+axis]
+                        }
+                    }
+                }
+                func channel(_ semantic: SCNGeometrySource.Semantic, _ start: Int) -> SCNGeometrySource {
+                    SCNGeometrySource(data:buffer,semantic:semantic,vectorCount:source.vectorCount,usesFloatComponents:true,
+                        componentsPerVector:3,bytesPerComponent:4,dataOffset:start,dataStride:32)
+                }
+                let shape = SCNGeometry(sources:[channel(.vertex,0),channel(.normal,12)],elements:geometry.elements)
+                shape.name = name
+                return shape
+            }
+            let morph = SCNMorpher()
+            morph.calculationMode = .normalized
+            morph.targets = [target(1,"SchoolSideSit"), target(4,"SchoolSideSitInhale")]
+            return SchoolSeat(morph:morph,low:low,high:high)
+        }
+    }
 }
