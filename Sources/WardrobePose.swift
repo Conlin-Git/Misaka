@@ -89,8 +89,11 @@ final class WardrobePose {
             let t=ease(-0.77,0.14,axis.y)*ease(0.26,0.69,axis.z)
             guard t>0 else { continue }
             let spread=ease(0.12,0.55,abs(axis.x))
-            let pitch=simd_quatf(angle:-0.70-0.39*spread,axis:Point(1,0,0))
-            let pivot=Point(0,-0.026+0.030*spread,-0.006)/pose[hips].scale
+            // Preserve the height driver used by the waist keys. Raise the
+            // back drape slightly and leave room behind the folded thighs.
+            let clearance = (BodyMaster.bundled?.hipDepth ?? 0)*0.12*t
+            let pitch=simd_quatf(angle:-0.70-0.39*spread+clearance*7,axis:Point(1,0,0))
+            let pivot=Point(0,-0.026+0.030*spread+clearance,-0.006-clearance*0.65)/pose[hips].scale
             let local=thigh.rotation.inverse.act(pivot-thigh.position)/thigh.scale
             let bind=character.rest[chain[0]].rotation*character.rest[back].rotation
             pose[back].position+=(local-pose[back].position)*t

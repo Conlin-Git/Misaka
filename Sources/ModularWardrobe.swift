@@ -13,6 +13,7 @@ struct OutfitPiece {
     var bend: [SIMD3<Float>]?
     var seat: [SIMD3<Float>]?
     var seatNormals: [SIMD3<Float>]?
+    var correctedVertices = 0
     var run: (joints: [SIMD4<UInt16>], weights: [SIMD4<Float>])?
 
     init(layer: Layer, source: String, mesh: GarmentFit, parts: [GarmentMesh.Part]) {
@@ -262,6 +263,12 @@ struct ModularOutfit {
               pieces.contains(where: { $0.layer == .bottom && ($0.source == "school") != pants }),
               pieces.contains(where: { $0.layer == .shoes }),
               pieces.contains(where: { $0.layer == .legwear }) == socks else { return nil }
+        if let master = BodyMaster.bundled, master.names == school.boneNames {
+            for i in pieces.indices where pieces[i].layer == .body {
+                let corrected = master.refine(&pieces[i])
+                pieces[i].correctedVertices = corrected
+            }
+        }
         let skirt = school.boneNames.map(GarmentFitter.isSkirtBone)
         let hem = school.boneNames.map { $0 == "ShirtHem" || $0.hasPrefix("Tee") }
         for piece in pieces {

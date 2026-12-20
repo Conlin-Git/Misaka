@@ -37,6 +37,7 @@ struct SkinnedSurface {
     var joints: [SIMD4<UInt16>] = []
     var weights: [SIMD4<Float>] = []
 
+    init() {}
     init?(geometry: SCNGeometry, skin: SCNSkinner) {
         guard let p = geometry.sources(for:.vertex).first, let element = geometry.elements.first,
               element.primitiveType == .triangles, let w = skin.boneWeights as SCNGeometrySource?,
@@ -412,7 +413,7 @@ enum GarmentFitter {
         }
     }
     static func fit(_ source: GarmentMesh, spec: WardrobeItem.Spec, bodies: [SkinnedSurface], boneNames: [String],
-                    bindWorld: [simd_float4x4], boneParents: [Int] = []) -> GarmentFit? {
+                    bindWorld: [simd_float4x4], boneParents: [Int] = [], form: SkinnedSurface? = nil) -> GarmentFit? {
         guard !bodies.isEmpty, !boneNames.isEmpty else { return nil }
         // Fit transform: uniform scale about the origin (the feet), then the offset.
         let scale = spec.scale.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? 1
@@ -492,6 +493,12 @@ enum GarmentFitter {
             return simd_length(n) > 0 ? simd_normalize(n) : SIMD3(0,1,0)
         }
 
+        // Fit unrigged layers to the body under the clothing. Keep the visible
+        // surface anchors and occlusion indices in the original topology.
+        let guide = follow == .limbs && spec.slot != .accessory ? form : nil
+        // A nearby visible panel is the best guide at a cuff or the belt.
+        // Build the second grid only for gaps in the original skin.
+        var guideGrid: TriangleGrid?
         // 1. Inherit weights from the nearest body surface.
         var sparse = [[Int:Float]](repeating:[:],count:positions.count)
         var anchors = [GarmentFit.Anchor](repeating:.init(surface:0,triangle:0,bary:SIMD3(1,0,0)),count:positions.count)
@@ -499,13 +506,25 @@ enum GarmentFitter {
             guard let hit = nearest(weightGrids,p,0.25) ?? nearest(weightGrids,p,1.5) else { continue }
             let (b,t,bary,_,_) = hit
             anchors[i] = .init(surface:b,triangle:t,bary:bary)
-            let body = bodies[b]
-            for k in 0..<3 {
-                let v = Int(body.triangles[t*3+k])
-                for slot in 0..<4 where body.weights[v][slot] > 0 {
-                    sparse[i][Int(body.joints[v][slot]),default:0] += body.weights[v][slot]*bary[k]
+            func transfer(_ body: SkinnedSurface, _ face: Int, _ uv: SIMD3<Float>, _ fraction: Float) {
+                for k in 0..<3 {
+                    let v = Int(body.triangles[face*3+k])
+                    for slot in 0..<4 where body.weights[v][slot] > 0 {
+                        sparse[i][Int(body.joints[v][slot]),default:0] += body.weights[v][slot]*uv[k]*fraction
+                    }
                 }
             }
+            var blend: Float = 0
+            if hit.4 > 0.035, let guide {
+                if guideGrid == nil {
+                    guideGrid = TriangleGrid(positions:guide.positions,triangles:guide.triangles,include:{ _ in true },cell:cell)
+                }
+                if let snap = guideGrid?.nearest(p,within:0.012) {
+                    blend = simd_smoothstep(0.035,0.050,hit.4)*(1-simd_smoothstep(0.005,0.012,snap.distance))
+                    if blend > 0 { transfer(guide,snap.triangle,snap.bary,blend) }
+                }
+            }
+            if blend < 1 { transfer(bodies[b],t,bary,1-blend) }
         }
         do {
             let target = followTargets(boneNames:boneNames,parents:boneParents,skirt:follow == .skirt)
@@ -796,7 +815,7 @@ final class GarmentLibrary {
     private var looks: [String:[ObjectIdentifier:SCNMaterial]] = [:]
     private var prints: [String:String] = [:]
     /// Bump when fitting changes, so fits cached on disk by an older version are recomputed.
-    static let fitVersion = 3
+    static let fitVersion = 4
     static let cacheFolder = "fit-cache"
     /// Fits kept per garment: one per body and setting most recently used.
     static let cachedFits = 4
@@ -820,6 +839,9 @@ final class GarmentLibrary {
         return cached(\.prints,body.key) {
             var hash = SHA256()
             hash.update(data:Data(body.boneNames.joined(separator:"\u{1}").utf8))
+            if body.key == "builtin", let master = BodyMaster.bundled, master.names == body.boneNames {
+                hash.update(data:master.fingerprint)
+            }
             for m in body.bindWorld { withUnsafeBytes(of:m) { hash.update(bufferPointer:$0) } }
             for s in bodies {
                 s.positions.withUnsafeBytes { hash.update(bufferPointer:$0) }
@@ -848,8 +870,11 @@ final class GarmentLibrary {
         return cached(\.fits,body.key+"|"+item.fitKey) {
             let url = cacheURL(item,on:body)
             if let url, let data = try? Data(contentsOf:url), let fit = GarmentFitStore.decode(data,mesh:mesh) { return fit }
+            let master = body.key == "builtin" ? BodyMaster.bundled : nil
+            let reference = master?.names == body.boneNames ? master?.form : nil
             guard let fit = GarmentFitter.fit(mesh,spec:item.spec,bodies:bodies,boneNames:body.boneNames,
-                                              bindWorld:body.bindWorld,boneParents:body.boneParents) else { return nil }
+                                              bindWorld:body.bindWorld,boneParents:body.boneParents,
+                                              form:reference) else { return nil }
             if let url { GarmentFitStore.save(fit,to:url,keep:Self.cachedFits) }
             return fit
         }

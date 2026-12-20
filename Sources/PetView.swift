@@ -596,7 +596,10 @@ final class PetView: NSView {
             springs=SpringRig(bones:skin.bones,inverseBinds:inverses,surfaces:surfaces,garments:garments) {i in rest.indices.contains(i) ? rest[i]:nil}
         } else {
             let secondaryStart = player.character.bones.count+1
-            springs=SpringRig(bones:skin.bones,inverseBinds:inverses,surfaces:surfaces,garments:garments,includeSkirt:includeSkirt) {[weak self] i in
+            let master = BodyMaster.bundled
+            let proxy = master?.names == body.boneNames ? master?.collision : nil
+            springs=SpringRig(bones:skin.bones,inverseBinds:inverses,surfaces:surfaces,garments:garments,
+                              includeSkirt:includeSkirt,collision:proxy) {[weak self] i in
                 if i >= secondaryStart { return simd_quatf(real:1,imag:.zero) }
                 guard let pose=self?.player.pose,pose.indices.contains(i) else {return nil}
                 return pose[i].rotation

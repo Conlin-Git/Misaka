@@ -655,6 +655,18 @@ private func checkSquat(_ mesh: SCNGeometry, chart: [SIMD4<Float>], triangles: [
         return (175...257).contains(col) && (600...720).contains(750-635*chart[i].y)
     }
     for left in [false,true] {
+        // Measure the turning angle along each rear strip. A sharp turn
+        // below the pockets was visible even when thickness tests passed.
+        for column in 22...30 {
+            let strip = Set(triangles).filter { i in
+                let x = chart[i].x*1024-(left ? 512:0)-0.5
+                return abs(x*64/511-Float(column)) < 0.01 && (591...707).contains(750-635*chart[i].y)
+            }.sorted { chart[$0].y < chart[$1].y }
+            try check(strip.count >= 12,"后片缺少连续布纹")
+            let tangents = zip(strip,strip.dropFirst()).map { simd_normalize(p[$1]-p[$0]) }
+            try check(zip(tangents,tangents.dropFirst()).allSatisfy { simd_dot($0,$1) > cos(Float.pi/6) },
+                      "深蹲后片在后袋下方出现折角")
+        }
         let panel = rear.filter { (chart[$0].x>0.5) == left }
         try check(panel.contains { p[$0].y < pelvis.y-0.104 } && panel.contains { p[$0].z < pelvis.z-0.069 },
                   "深蹲时后片保留厚度，后袋下方没有塌陷")
@@ -1088,6 +1100,8 @@ private func checkPanels(_ view: PetView, pants: Bool, tee: Bool, wearingSocks: 
     let c = view.player.character
     guard let assembled = view.modular else { throw PetError("分件装配失败，意外回退到旧网格") }
     let bones = c.skinBones
+    try check(BodyMaster.bundled?.names == bones.map { $0.name ?? "" },"身体母版骨架校验")
+    try check(assembled.parts.contains { $0.piece.correctedVertices > 0 },"没有应用膝肘修正")
     let active = Set(assembled.parts.map { $0.piece.layer })
     try check(active.contains(.body) && active.contains(.top) && active.contains(.shoes) &&
               active.contains(.legwear) == wearingSocks && active.contains(.bottom) && assembled.parts.contains { $0.piece.layer == .bottom && BuiltinClothing.isTrousers($0.piece.source) } == pants,

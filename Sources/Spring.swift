@@ -54,7 +54,7 @@ final class SpringRig {
     var names: [String] { joints.map(\.name) }
 
     /// `animated` gives a bone's local rotation as the animation sets it this frame.
-    init?(bones: [SCNNode], inverseBinds: [simd_float4x4], surfaces: [SkinnedSurface], garments: [GarmentFit] = [], includeSkirt: Bool = true, animated: @escaping (Int) -> simd_quatf?) {
+    init?(bones: [SCNNode], inverseBinds: [simd_float4x4], surfaces: [SkinnedSurface], garments: [GarmentFit] = [], includeSkirt: Bool = true, collision: SkinnedSurface? = nil, animated: @escaping (Int) -> simd_quatf?) {
         self.animated = animated
         let names = bones.map { $0.name ?? "" }
         // Weighted centre and the farthest carried points (the hem, the hair ends) of every secondary bone.
@@ -102,7 +102,18 @@ final class SpringRig {
             } }
             distances.sort()
             guard !distances.isEmpty else { continue }
-            capsules.append(Capsule(a:bones[a],b:bones[b],radius:distances[Int(Float(distances.count-1)*0.6)],
+            var radius = distances[Int(Float(distances.count-1)*0.6)]
+            // Exposed skin stops above the sock and under the pleats. Sample the
+            // uninterrupted form for missing sections, keeping the old lower bound.
+            if from.hasSuffix("leg"), let proxy = collision {
+                let samples = proxy.positions.indices.compactMap { i in
+                    proxy.dominant(i) == a ? Self.distance(proxy.positions[i],start,end) : nil
+                }.sorted()
+                if !samples.isEmpty {
+                    radius = max(radius,min(radius+0.002,samples[Int(Float(samples.count-1)*0.6)]))
+                }
+            }
+            capsules.append(Capsule(a:bones[a],b:bones[b],radius:radius,
                                     bindLength:max(0.0001,simd_distance(start,end))))
         }
         self.capsules = capsules

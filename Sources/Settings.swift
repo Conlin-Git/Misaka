@@ -210,6 +210,11 @@ final class Studio:ObservableObject {
         let panel=NSSavePanel();panel.allowedContentTypes=[UTType(filenameExtension:"obj") ?? .data]
         panel.nameFieldStringValue="\(draft.name)-身体.obj"
         guard panel.runModal() == .OK,let url=panel.url else {return}
+        if preview.imported == nil, let master = BodyMaster.bundled {
+            do { try master.obj().write(to:url,atomically:true,encoding:.utf8) }
+            catch { library.error=error.localizedDescription }
+            return
+        }
         var text="# Shiomi Otoha body in bind pose. Metres, Y up, facing +Z. Model garments around it.\n"
         var offset=1
         for part in preview.bodyParts {

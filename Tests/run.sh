@@ -15,7 +15,7 @@ OBJ="$BUILD/cache/obj/Validation"
 mkdir -p "$OBJ"
 sources=()
 sources+=("$PWD/Sources/CodexFeed.swift" "$PWD/Sources/CodexCompanion.swift" "$PWD/Sources/CodexViews.swift" "$PWD/Sources/CodexOverlay.swift")
-for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,ModularWardrobe,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/ToolChecks.swift Tests/LifeChecks.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
+for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,BodyMaster,ModularWardrobe,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/ToolChecks.swift Tests/LifeChecks.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/MasterChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
 {
     printf '{"":{"swift-dependencies":"%s/module.swiftdeps"}' "$OBJ"
     for f in "${sources[@]}"; do
@@ -25,6 +25,11 @@ for f in Sources/{ToolPackages,ToolCenter,LifeSystem,LifeScene,WeatherEffects,Te
     printf '}\n'
 } > "$OBJ/output-file-map.json"
 swiftc -O -incremental -j "$JOBS" -output-file-map "$OBJ/output-file-map.json" -target arm64-apple-macos13.0 -module-cache-path "$BUILD/swift-cache" -lsqlite3 "${sources[@]}" -o "$APP/Contents/MacOS/ShiomiOtoha"
+# Rebuild authoring sources from the uncorrected bindings so a second bake
+# cannot apply the same joint correction twice.
+if [[ ${1:-} == "--master-source" && -f "$APP/Contents/Resources/Clothing/body-master.bin" ]]; then
+    mv "$APP/Contents/Resources/Clothing/body-master.bin" "$QA/previous-master.bin"
+fi
 codesign --force --sign - "$APP"
 if [[ $# == 1 && ( "$1" == "--outfit-frames" || "$1" == "--skirt-frames" ) ]]; then
     # Each process owns its SceneKit scene on its main thread. Split by sock/shoe pair.

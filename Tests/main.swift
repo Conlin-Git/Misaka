@@ -52,6 +52,28 @@ do {
         print("PASS")
         exit(0)
     }
+    if args.count == 3 && args[1] == "--check-master" {
+        _ = NSApplication.shared
+        try checkMasterAsset(Bundle.main.resourceURL!,output:URL(fileURLWithPath:args[2]))
+        exit(0)
+    }
+    if args.count == 3 && args[1] == "--squat-scan" {
+        _ = NSApplication.shared
+        let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
+        view.preview = true
+        view.show(nil,profile:.original)
+        view.lightingMode = .day
+        try captureSquats(view,to:URL(fileURLWithPath:args[2]))
+        exit(0)
+    }
+    if args.count == 3 && ["--master-source","--master-poses"].contains(args[1]) {
+        _ = NSApplication.shared
+        let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
+        view.preview = true
+        view.show(nil,profile:.original)
+        try captureMasterSource(view,to:URL(fileURLWithPath:args[2]))
+        exit(0)
+    }
     if (2...3).contains(args.count) && args[1] == "--panels" {
         _ = NSApplication.shared
         let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
