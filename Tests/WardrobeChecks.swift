@@ -1051,6 +1051,13 @@ private func playOutfitFrames(_ view:PetView,label:String,pants:Bool,now:inout D
     let jeans=character.root.childNodes.first { ($0.geometry?.material(named:"denim") != nil || $0.geometry?.material(named:"fleece") != nil) && $0.name=="garment" }
     guard let rig=view.springs, (dynamic != nil)==pants, (jeans != nil)==pants,
           rig.names.contains("SkirtFollow_Hips") != pants else { throw PetError(label+" 骨骼或下装错误") }
+    let fittedSkirt = view.modular?.clearance?.draw
+    let schoolSkirt = view.modular?.parts.first { $0.piece.layer == .bottom && $0.piece.source == "school" }
+    if view.modular != nil {
+        try check((fittedSkirt == nil) == pants && (schoolSkirt == nil) == pants &&
+                  character.root.childNodes.filter { $0.name == "skirt-fitted" }.count == (pants ? 0:1),
+                  "裙装切换后节点重复或缺失")
+    }
     let joints=character.skinBones.filter { $0.parent != nil }
     var frames=0
     for action in PetAction.allCases {
@@ -1076,6 +1083,16 @@ private func playOutfitFrames(_ view:PetView,label:String,pants:Bool,now:inout D
                       joints.allSatisfy({ simd_length_squared($0.simdWorldPosition).isFinite &&
                                           simd_length_squared($0.simdOrientation.vector).isFinite }) else {
                     throw PetError("\(label) \(action.rawValue) 第 \(frame) 帧骨骼或弹簧无效")
+                }
+                if let fittedSkirt, let schoolSkirt {
+                    try check(fittedSkirt.isHidden != schoolSkirt.node.isHidden,"裙装重复或丢失")
+                    if !fittedSkirt.isHidden {
+                        guard let v = fittedSkirt.geometry?.sources(for:.vertex).first,
+                              v.vectorCount >= schoolSkirt.piece.fit.positions.count,
+                              v.data.withUnsafeBytes({ $0.bindMemory(to:SIMD3<Float>.self).allSatisfy {
+                                  simd_length_squared($0) < 100
+                              } }) else { throw PetError("\(label) \(action.rawValue) 第 \(frame) 帧裙装坐标异常") }
+                    }
                 }
                 if let dynamic, let jeans {
                     guard dynamic.isHidden != jeans.isHidden else { throw PetError(label+" 裤型切换重叠或缺失") }

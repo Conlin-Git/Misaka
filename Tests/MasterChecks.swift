@@ -2,7 +2,7 @@ import SceneKit
 
 /// Export the same remapped palette, masks and shape keys that the app uses.
 /// Never infer a garment's joints from its local file indices.
-func captureMasterSource(_ view: PetView, to dir: URL) throws {
+func captureMasterSource(_ view: PetView, to dir: URL, contacts: Bool = false, top: String? = nil) throws {
     let c = view.player.character
     try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
     func pack<T>(_ a: [T]) -> Data { a.withUnsafeBytes { Data($0) } }
@@ -18,7 +18,7 @@ func captureMasterSource(_ view: PetView, to dir: URL) throws {
     let parents = bones.map { b in bones.firstIndex { $0 === b.parent } ?? -1 }
     try save(["names":bones.map { $0.name ?? "" },"parent":parents,"inverse":pack(inverse)],"rig.bin")
     let outfits: [[String?]] = [
-        [nil,nil,nil,nil],
+        [top,nil,nil,nil],
         [BuiltinClothing.tee,BuiltinClothing.jeans,BuiltinClothing.bareLegs,BuiltinClothing.maryJanes],
         [BuiltinClothing.loungeTee,BuiltinClothing.joggers,BuiltinClothing.socks,nil],
         [BuiltinClothing.tee,nil,BuiltinClothing.bareLegs,BuiltinClothing.maryJanes],
@@ -53,24 +53,44 @@ func captureMasterSource(_ view: PetView, to dir: URL) throws {
     try Data().write(to:file)
     let out = try FileHandle(forWritingTo:file)
     defer { try? out.close() }
-    for action in PetAction.allCases {
+    let drawFile = dir.appendingPathComponent("skirt.bin")
+    if contacts { try Data().write(to:drawFile) }
+    let drawOut = contacts ? try FileHandle(forWritingTo:drawFile) : nil
+    defer { try? drawOut?.close() }
+    for action in PetAction.allCases where top == nil || action.rawValue == "Chicken_Dance" {
         try c.prepare(action)
         view.player.play(action,at:now,repeating:true)
         let duration = c.duration(action), last = Int((duration*30).rounded())
         let first = now+view.player.entryDuration
         var data = Data(), controls = [SIMD4<Float>]()
         for frame in -Int(view.player.entryDuration*30)...last {
-            autoreleasepool {
+            try autoreleasepool {
                 let phase = min(duration-1e-6,max(1e-6,Double(frame)/30))
                 view.tick(first+(frame < 0 ? Double(frame)/30 : phase))
                 guard frame >= 0, let wardrobe = view.modular else { return }
                 let root = c.root.simdWorldTransform.inverse
                 data.append(pack(zip(bones,inverse).map { root * $0.simdWorldTransform * $1 }))
-                let node = wardrobe.parts.first { $0.piece.layer == .bottom }?.node
+                let node = wardrobe.parts.first { $0.piece.layer == .bottom && $0.piece.source == "school" }?.node
                 let morph = node?.morpher
                 let a = Float(morph?.weight(forTargetAt:0) ?? 0)
                 let seated = morph?.targets.count == 2
-                controls.append(SIMD4(seated ? 0:a,seated ? a:0,seated ? Float(morph!.weight(forTargetAt:1)):0,wardrobe.running ? 1:0))
+                let high = seated ? Float(morph!.weight(forTargetAt:1)) : 0
+                controls.append(SIMD4(seated ? 0:a,seated ? a:0,high,wardrobe.running ? 1:0))
+                if let drawOut {
+                    guard let cloth = wardrobe.clearance, let node,
+                          node.isHidden != cloth.draw.isHidden else { throw PetError("没有唯一的可见裙装") }
+                    let bytes = cloth.positions.count*MemoryLayout<SIMD3<Float>>.stride
+                    if seated && a+high >= 1 {
+                        try check(!node.isHidden,"侧坐必须使用原修形")
+                        try drawOut.write(contentsOf:Data(count:bytes))
+                    } else {
+                        guard !cloth.draw.isHidden, let source = cloth.draw.geometry?.sources(for:.vertex).first,
+                              source.dataOffset == 0, source.dataStride == 16, source.data.count >= bytes else {
+                            throw PetError("未取得动态裙片 "+action.rawValue+" "+String(frame))
+                        }
+                        try drawOut.write(contentsOf:source.data.prefix(bytes))
+                    }
+                }
             }
         }
         try check(data.count == (last+1)*64*bones.count,"母版动作帧缺失")
@@ -221,4 +241,72 @@ func checkMasterAsset(_ root: URL, output: URL) throws {
     }
     try body.obj().write(to:output,atomically:true,encoding:.utf8)
     print("PASS")
+}
+
+/// Save paired pictures from the same final pose, toggling
+/// only the draw node. The spring simulation advances once per time sample.
+func captureSkirt(_ view: PetView, to dir: URL) throws {
+    let c = view.player.character
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    guard let gpu = MTLCreateSystemDefaultDevice() else { throw PetError("缺少 Metal") }
+    let renderer = SCNRenderer(device:gpu,options:nil)
+    renderer.scene = view.scene
+    renderer.pointOfView = view.pointOfView
+    view.scene?.background.contents = NSColor(white:0.85,alpha:1)
+    let shots = ["Chicken_Dance":[0,36,87,91,95], "Air_Squat":[36],
+                 "Run":[6], "Crouch_Idle_02_Looking_Around":[80],
+                 "Twist_Dance":[38], "Roundhouse_Kick":[33], "Backflip":[67], "Breakdance_1990":[2,20], "VendingKick":[19]]
+    var now = 1000.0
+    for (index,top) in [nil,BuiltinClothing.tee,BuiltinClothing.loungeTee].enumerated() {
+        var outfit = Outfit()
+        outfit.worn["top"] = top
+        view.dress(outfit,items:BuiltinClothing.items)
+        let end = Date().addingTimeInterval(15)
+        while !view.outfitSettled && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+        guard let wardrobe = view.modular, let fitted = wardrobe.clearance,
+              let skirt = wardrobe.parts.first(where: { $0.piece.layer == .bottom && $0.piece.source == "school" }),
+              skirt.node.parent === fitted.draw.parent else { throw PetError("缺少动态裙摆") }
+        for action in PetAction.allCases {
+            let name = action.rawValue
+            guard let frames = shots[name], index == 0 || name == "Chicken_Dance" else { continue }
+            try c.prepare(action)
+            view.player.play(action,at:now,repeating:true)
+            let duration = c.duration(action), last = Int((duration*30).rounded())
+            let first = now+view.player.entryDuration
+            for frame in -Int(view.player.entryDuration*30)...last {
+                try autoreleasepool {
+                    let phase = min(duration-1e-6,max(1e-6,Double(frame)/30))
+                    let time = first+(frame < 0 ? Double(frame)/30 : phase)
+                    view.tick(time)
+                    try check(fitted.draw.isHidden != skirt.node.isHidden,"裙摆重复或丢失")
+                    guard frame >= 0 else { return }
+                    try check(fitted.positions.allSatisfy { simd_length_squared($0).isFinite },"动态裙摆异常")
+                    guard frames.contains(frame), index == 0 || frame == 91 else { return }
+                    let pelvis = c.bones[0].simdConvertPosition(.zero,to:c.root)
+                    let corrected = !fitted.draw.isHidden
+                    for (side,yaw) in [("front",Float.zero),("side",-Float.pi/3),("back",Float.pi)] {
+                        view.setCameraYaw(yaw)
+                        view.cameraNode.camera?.orthographicScale = 0.222
+                        view.cameraNode.simdPosition = pelvis + view.cameraNode.simdOrientation.act(SIMD3(0,0,2))
+                        for version in ["before","after"] {
+                            let show = corrected && version == "after"
+                            SCNTransaction.begin()
+                            SCNTransaction.disableActions = true
+                            skirt.node.isHidden = show
+                            fitted.draw.isHidden = !show
+                            SCNTransaction.commit()
+                            SCNTransaction.flush()
+                            let still = renderer.snapshot(atTime:time,with:CGSize(width:640,height:600),antialiasingMode:.multisampling4X)
+                            guard let image = still.cgImage(forProposedRect:nil,context:nil,hints:nil) else {
+                                throw PetError("裙摆渲染失败")
+                            }
+                            let file = "\(index)-\(name)-\(frame)-\(side)-\(version).png"
+                            try OutfitPainter.writePNG(image,to:dir.appendingPathComponent(file))
+                        }
+                    }
+                }
+            }
+            now = first+duration
+        }
+    }
 }

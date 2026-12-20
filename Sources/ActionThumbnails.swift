@@ -33,7 +33,7 @@ final class ActionThumbnails {
                 let bones = profile.mapping.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator:",")
                 version += "-\(Int(modified))-\(bones)"
             }
-            self.version = ActionThumbnails.digest(version+"-panels1")
+            self.version = ActionThumbnails.digest(version+"-panels2")
         }
     }
     private struct Request {
@@ -227,6 +227,7 @@ final class ActionThumbnails {
             if imported == nil {
                 if let panels {
                     panels.update(bend:0,seat:schoolSeat ? 1 : 0,hips:character.bones[0].simdPosition.y,run:action == .run)
+                    panels.finishPose(character)
                 } else {
                     character.fitSchoolPose(seat:schoolSeat ? 1 : 0,running:action == .run)
                 }

@@ -341,6 +341,7 @@ final class ModularWardrobe {
         }
     }
     let parts: [Part]
+    let clearance: SkirtClearance?
     let low, high: Float
     private var last: SIMD4<Float>?
     private(set) var running = false
@@ -380,6 +381,19 @@ final class ModularWardrobe {
             built.append(Part(piece,node:node,run:running))
         }
         parts = built
+        if let body = built.first(where: { $0.piece.layer == .body && $0.piece.source == "school" }),
+           let skirt = built.first(where: { $0.piece.layer == .bottom && $0.piece.source == "school" }) {
+            clearance = SkirtClearance(body:body.piece,skirt:skirt.piece,node:skirt.node,
+                names:bones.map { $0.name ?? "" },inverse:inverses.map { simd_float4x4($0.scnMatrix4Value) })
+        } else { clearance = nil }
+    }
+
+    func finishPose(_ character: Character) {
+        guard let clearance else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        clearance.update(character,state:last ?? .zero)
+        SCNTransaction.commit()
     }
 
     func update(bend: CGFloat, seat: Float, hips: Float, run: Bool) {

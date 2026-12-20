@@ -15,14 +15,14 @@ from bake_body import read
 
 
 class Patch:
-    def __init__(self, piece, layer):
+    def __init__(self, piece, layer, *, upper=None):
         self.points = array(piece['positions'])[:, :3]
         f = array(piece['parts'][0]['faces'], 3, '<u4')
         # Restrict to the exposed thigh and the outer hem. Exclude the return,
         # the sewn waistband, lining, concealed leg caps and intentional seams.
         p = self.points[f]
         lo = .320 if layer == 0 else .575
-        hi = .605 if layer == 0 else .650
+        hi = upper if upper is not None else (.605 if layer == 0 else .650)
         keep = (p[:, :, 1].min(1) > lo) & (p[:, :, 1].max(1) < hi)
         self.indices, local = np.unique(f[keep], return_inverse=True)
         self.faces = local.reshape(-1, 3).tolist()

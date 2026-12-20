@@ -57,21 +57,29 @@ do {
         try checkMasterAsset(Bundle.main.resourceURL!,output:URL(fileURLWithPath:args[2]))
         exit(0)
     }
-    if args.count == 3 && args[1] == "--squat-scan" {
+    if args.count == 3 && ["--squat-scan","--skirt-scan"].contains(args[1]) {
         _ = NSApplication.shared
         let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
         view.preview = true
         view.show(nil,profile:.original)
         view.lightingMode = .day
-        try captureSquats(view,to:URL(fileURLWithPath:args[2]))
+        let scan = args[1] == "--skirt-scan" ? captureSkirt : captureSquats
+        try scan(view,URL(fileURLWithPath:args[2]))
         exit(0)
     }
-    if args.count == 3 && ["--master-source","--master-poses"].contains(args[1]) {
+    if args.count == 3 && ["--master-source","--master-poses","--skirt-contacts"].contains(args[1]) {
         _ = NSApplication.shared
         let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
         view.preview = true
         view.show(nil,profile:.original)
-        try captureMasterSource(view,to:URL(fileURLWithPath:args[2]))
+        let folder = URL(fileURLWithPath:args[2])
+        let contacts = args[1] == "--skirt-contacts"
+        try captureMasterSource(view,to:folder,contacts:contacts)
+        if contacts {
+            for top in [BuiltinClothing.tee,BuiltinClothing.loungeTee] {
+                try captureMasterSource(view,to:folder.appendingPathComponent(top),contacts:true,top:top)
+            }
+        }
         exit(0)
     }
     if (2...3).contains(args.count) && args[1] == "--panels" {

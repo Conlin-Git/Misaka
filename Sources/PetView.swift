@@ -294,6 +294,7 @@ final class PetView: NSView {
                 for garment in prep.dressed { materials.merge(garment.materials) { _,last in last } }
                 let instance = ModularWardrobe(assembled,character:character,materials:materials)
                 modular = instance
+                if let clearance = instance.clearance { garmentNodes.append(clearance.draw) }
                 for part in instance.parts where part.node !== character.bodyNode {
                     garmentNodes.append(part.node)
                     if part.piece.layer == .top && prep.trousers {
@@ -353,7 +354,10 @@ final class PetView: NSView {
             }
             if seatedDenim != nil { fitDenim() }
         }
-        if model == nil && !prep.lining { fitSchoolWaist() }
+        if model == nil && !prep.lining {
+            fitSchoolWaist()
+            modular?.finishPose(player.character)
+        }
         SCNTransaction.unlock()
         self.needsDisplay=true
         self.onDressed?()
@@ -577,6 +581,7 @@ final class PetView: NSView {
             }
             springs?.update(time, beatImpulse: beatImpulse, wind: hideWeather ? .zero : lifeScene.air)
         }
+        modular?.finishPose(player.character)
         needsDisplay=true
     }
     /// Secondary motion of the character shown now.
