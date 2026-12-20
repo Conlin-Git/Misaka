@@ -53,6 +53,11 @@ final class DenimPose {
     private var seamCopies = [Int]()
     private var coordinates: [SIMD2<Float>]
     private var ankles = [[Int](),[Int]()]
+    // The solver still works in the authored chart. Output two disjoint,
+    // compact meshes so the contact solver can keep the bare ankle inside the cuff.
+    private let clothIDs: [Int]?
+    private let anklePart: ModularWardrobe.Part?
+    private let ankleDraw = SCNNode()
     private var legs: [Leg] = []
     private var gathers: [(row:Int, column:Int, depth:Float)] = []
     private var positions, normals, sums: [Point]
@@ -71,7 +76,10 @@ final class DenimPose {
     private let chains: [[Int]]
     private let hips: Int
 
-    init?(_ node:SCNNode, fit:GarmentFit, character:Character, tee:GarmentFit? = nil) {
+    init?(_ node:SCNNode, fit:GarmentFit, character:Character, tee:GarmentFit? = nil,
+          cloth:[Int]? = nil, ankle:ModularWardrobe.Part? = nil) {
+        clothIDs = cloth
+        anklePart = ankle
         guard let mesh=node.geometry,let tex=mesh.sources(for:.texcoord).first,
               let panel=fit.parts.first(where:{$0.material.name=="denim" || $0.material.name=="fleece"}),
               let pose=node.morpher?.targets.first?.sources(for:.vertex).first,
@@ -86,8 +94,10 @@ final class DenimPose {
         geometry=mesh
         triangles=panel.triangles
         inverse=(character.bodySkin?.boneInverseBindTransforms ?? []).map { simd_float4x4($0.scnMatrix4Value) }
-        seated=MeshReader.vectors(pose).map{Point($0.x,$0.y,$0.z)}
-        seatedNormals=MeshReader.vectors(shading).map{Point($0.x,$0.y,$0.z)}
+        let full = cloth == nil ? nil : BuiltinClothing.trouserTargets(
+            joggers:panel.material.name == "fleece",total:fit.positions.count)
+        seated=MeshReader.vectors(full?[0] ?? pose).map{Point($0.x,$0.y,$0.z)}
+        seatedNormals=MeshReader.vectors(full?[1] ?? shading).map{Point($0.x,$0.y,$0.z)}
         let bones=character.skinBones
         spine=bones.firstIndex(where:{$0.name=="mixamorig:Spine"})
         chains=["Left","Right"].map { side in
@@ -276,6 +286,10 @@ final class DenimPose {
                 let p=fit.positions[Int(id)]
                 if p.y>0.100 {ankles[p.x>0 ? 0:1].append(Int(id))}
             }
+        }
+        if ankle != nil {
+            ankleDraw.name = "body-ankle-contact"
+            draw.addChildNode(ankleDraw)
         }
         draw.name="denim-fitted"
         draw.isHidden=true
@@ -679,8 +693,9 @@ final class DenimPose {
         }
         for i in seamCopies { coordinates[i].y=coordinates[weld[i]].y }
         for (i,shift) in pocketUV { coordinates[i]+=shift*flex }
-        return SCNGeometrySource(data:coordinates.withUnsafeBytes { Data($0) },semantic:.texcoord,
-            vectorCount:coordinates.count,usesFloatComponents:true,componentsPerVector:2,
+        let output = clothIDs?.map { coordinates[$0] } ?? coordinates
+        return SCNGeometrySource(data:output.withUnsafeBytes { Data($0) },semantic:.texcoord,
+            vectorCount:output.count,usesFloatComponents:true,componentsPerVector:2,
             bytesPerComponent:4,dataOffset:0,dataStride:MemoryLayout<SIMD2<Float>>.stride)
     }
 
@@ -851,6 +866,10 @@ final class DenimPose {
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
         updateFolds(bones,root)
+        defer {
+            anklePart?.node.isHidden = original.isHidden
+            anklePart?.node.morpher?.setWeight(CGFloat(seat),forTargetAt:0)
+        }
         if seat>0.9999 {
             draw.isHidden=true; original.isHidden=false
             lastSeat=seat
@@ -955,7 +974,16 @@ final class DenimPose {
             SCNGeometrySource(data:v.withUnsafeBytes{Data($0)},semantic:semantic,vectorCount:v.count,
                 usesFloatComponents:true,componentsPerVector:3,bytesPerComponent:4,dataOffset:0,dataStride:MemoryLayout<Point>.stride)
         }
-        let mesh=SCNGeometry(sources:[source(positions,.vertex),source(normals,.normal),pocketSource(crouch,amount:amount)],elements:geometry.elements)
+        if let ankle = anklePart, let base = ankle.node.geometry, let tex = base.sources(for:.texcoord).first {
+            let ids = ankle.piece.original
+            let frame = SCNGeometry(sources:[source(ids.map { positions[$0] },.vertex),
+                source(ids.map { normals[$0] },.normal),tex],elements:base.elements)
+            frame.materials = base.materials
+            ankleDraw.geometry = frame
+        }
+        let points = clothIDs?.map { positions[$0] } ?? positions
+        let shading = clothIDs?.map { normals[$0] } ?? normals
+        let mesh=SCNGeometry(sources:[source(points,.vertex),source(shading,.normal),pocketSource(crouch,amount:amount)],elements:geometry.elements)
         mesh.materials=geometry.materials
         draw.geometry=mesh
     }

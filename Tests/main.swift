@@ -43,12 +43,24 @@ do {
         try matrices.withUnsafeBytes { try Data($0).write(to:URL(fileURLWithPath:args[2])) }
         exit(0)
     }
-    if args.count == 3 && args[1] == "--outfit-frames", let pair=Int(args[2]), (0..<6).contains(pair) {
+    if args.count == 3 && ["--outfit-frames","--skirt-frames"].contains(args[1]), let pair=Int(args[2]), (0..<6).contains(pair) {
         _ = NSApplication.shared
         let view=PetView(character:try Character(resources:Bundle.main.resourceURL!))
         view.preview=true
         view.show(nil,profile:.original)
-        try checkBuiltinCombinations(view,items:BuiltinClothing.items,at:1000,framePair:pair)
+        try checkBuiltinCombinations(view,items:BuiltinClothing.items,at:1000,framePair:pair,skirtOnly:args[1] == "--skirt-frames")
+        print("PASS")
+        exit(0)
+    }
+    if (2...3).contains(args.count) && args[1] == "--panels" {
+        _ = NSApplication.shared
+        let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
+        view.preview = true
+        view.show(nil,profile:.original)
+        view.lightingMode = .day
+        let directory = args.count == 3 ? URL(fileURLWithPath:args[2]) : nil
+        if let directory { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true) }
+        try checkModularOutfits(view,photos:directory)
         print("PASS")
         exit(0)
     }

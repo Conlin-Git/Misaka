@@ -111,7 +111,9 @@ func checkGarments(_ view: PetView, library: Library, scratch: URL) throws {
         view.dress(outfit,items:items)
         let deadline = Date().addingTimeInterval(120)
         while !view.outfitSettled && Date() < deadline { RunLoop.main.run(until:Date().addingTimeInterval(0.05)) }
-        try check(garmentNodes().count == nodes,"后台贴合后挂上 \(nodes) 件服装")
+        let builtins = view.modular?.parts.filter { $0.node !== c.bodyNode }.count ?? 0
+        try check(view.outfitSettled && garmentNodes().count == nodes+builtins && view.garmentStatus.count == nodes,
+                  "后台贴合后挂上 \(nodes) 件服装")
     }
     let skirtBones = Set(names.indices.filter { GarmentFitter.isSkirtBone(names[$0]) })
     let skirtTriangles = (0..<body.triangles.count/3).filter { t in
@@ -264,9 +266,16 @@ func checkGarments(_ view: PetView, library: Library, scratch: URL) throws {
         return report
     }
 
-    let uniformCount = bodyGeometry()?.elements.first?.primitiveCount
+    let uniformCount = c.schoolSkin?.baseGeometry?.elements.first?.primitiveCount
+    func visibleCount() -> Int? {
+        guard let panels = view.modular else { return bodyGeometry()?.elements.first?.primitiveCount }
+        return panels.parts.filter { $0.piece.source == "school" }.reduce(0) {
+            $0 + ($1.node.geometry?.elements.first?.primitiveCount ?? 0)
+        }
+    }
     func hasOriginalSkirt() -> Bool {
-        bodyGeometry()?.elements.count == 2 && view.springs?.names.contains("SkirtFollow_Hips") == true
+        let lining = view.modular.map { $0.parts.contains { $0.piece.layer == .bottom && $0.node.geometry?.elements.count == 2 } }
+        return (lining ?? (bodyGeometry()?.elements.count == 2)) && view.springs?.names.contains("SkirtFollow_Hips") == true
     }
     // Trousers replace the skirt and its lining, and hide the legs they cover.
     var outfit = Outfit()
@@ -298,7 +307,7 @@ func checkGarments(_ view: PetView, library: Library, scratch: URL) throws {
     let both = (bodyGeometry()?.elements.first?.primitiveCount ?? 0)
     try check(both == body.triangles.count/3-pantsHidden.union(topHidden).count,"同时穿上衣和裤子时合并隐藏")
     try wear(Outfit(),nodes:0)
-    try check(uniformCount != nil && bodyGeometry()?.elements.first?.primitiveCount == uniformCount &&
+    try check(uniformCount != nil && visibleCount() == uniformCount &&
               hasOriginalSkirt() && view.garmentStatus.isEmpty,
               "脱下服装后恢复校服身体和百褶裙")
     try check(trousers.edge < 2 && shirt.edge < 2,"全部动作中腰头、裤脚、袖口、领口离开最近皮肤不超过 2 cm")

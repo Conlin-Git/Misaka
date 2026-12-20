@@ -105,16 +105,33 @@ enum BuiltinClothing {
         _surface.diffuse.rgb *= 0.73 + 0.27*smoothstep(-3.0,14.0,vestGap);
         """
 
-    static func seatCorrection(for node: SCNNode, tuckedVest: Bool, joggers: Bool = false) -> SCNMorpher? {
-        guard let geometry = node.geometry, let count = geometry.sources(for:.vertex).first?.vectorCount,
-              let data = seatData(joggers:joggers,count:count) else { return nil }
+    static func trouserTargets(joggers: Bool, total: Int, vertices: [Int]? = nil) -> [SCNGeometrySource]? {
+        guard let full = seatData(joggers:joggers,count:total) else { return nil }
+        let count = vertices?.count ?? total
+        let data: Data
+        if let vertices {
+            guard vertices.allSatisfy({ (0..<total).contains($0) }) else { return nil }
+            var remapped = Data(capacity:count*24)
+            full.withUnsafeBytes { raw in
+                for v in vertices { remapped.append(raw.bindMemory(to:UInt8.self).baseAddress! + 24*v,count:24) }
+            }
+            data = remapped
+        } else { data = full }
         func source(_ semantic: SCNGeometrySource.Semantic, _ offset:Int) -> SCNGeometrySource {
             SCNGeometrySource(data:data,semantic:semantic,vectorCount:count,usesFloatComponents:true,
                               componentsPerVector:3,bytesPerComponent:4,dataOffset:offset,dataStride:24)
         }
+        return [source(.vertex,0),source(.normal,12)]
+    }
+
+    static func seatCorrection(for node: SCNNode, tuckedVest: Bool, joggers: Bool = false,
+                               total:Int? = nil, vertices:[Int]? = nil) -> SCNMorpher? {
+        guard let geometry = node.geometry, let count = geometry.sources(for:.vertex).first?.vectorCount,
+              let target = trouserTargets(joggers:joggers,total:total ?? count,vertices:vertices),
+              target[0].vectorCount == count else { return nil }
         let correction = SCNMorpher()
         correction.calculationMode = .normalized
-        correction.targets = [SCNGeometry(sources:[source(.vertex,0),source(.normal,12)],elements:geometry.elements)]
+        correction.targets = [SCNGeometry(sources:target,elements:geometry.elements)]
         // Per-view copy: the studio and desktop can be in different poses.
         // The second map is a diffuse layer. Route it through the spare
         // emission sampler, clearing emission before SceneKit lights the cloth.
@@ -815,7 +832,8 @@ enum BuiltinClothing {
     /// Re-index only the retained faces. The old skirt is sewn to the waist and legs,
     /// so even exposed border vertices may carry some skirt weight. Pin that share to
     /// the pelvis and only reshape the vest when it is paired with trousers.
-    static func separateBody(_ body: GarmentBody, hidden: IndexSet, waist: VestWaist?) -> GarmentFit? {
+    static func separateBody(_ body: GarmentBody, hidden: IndexSet, waist: VestWaist?,
+                             retainedFace: (Int) -> Void = { _ in }) -> GarmentFit? {
         guard let surface = GarmentLibrary.shared.bodySurfaces(body)?.first,
               let texture = body.parts.first?.geometry.sources(for:.texcoord).first,
               let hips = body.boneNames.firstIndex(of:"mixamorig:Hips") else { return nil }
@@ -837,6 +855,7 @@ enum BuiltinClothing {
             // Small detached pleat fragments below the hem are left by
             // the colour mask. Never pull them out over the trousers.
             if waist != nil && face.allSatisfy({ VestWaist.belowHem(surface.positions[Int($0)]) }) { continue }
+            retainedFace(t)
             for index in face {
                 let v = Int(index)
                 if lookup[v] == .max {
@@ -894,7 +913,7 @@ enum BuiltinClothing {
 
 /// Blender corrective in original vertex order. Only the skirt body and
 /// its cropped-tee panel get a key. Jeans have their own independent morphs.
-private struct SchoolBend: Decodable {
+struct SchoolBend: Decodable {
     let body, tee, thigh: Data
     let bodyCount, teeCount: Int
     static let shared: Self? = {
@@ -904,6 +923,40 @@ private struct SchoolBend: Decodable {
 }
 
 extension BuiltinClothing {
+    /// Keep the uniform's rest mesh, UVs and materials. Running needs different
+    /// influences at the hem, where a few thigh points follow the skirt springs.
+    static func schoolRun(_ original: SCNSkinner) -> SCNSkinner? {
+        struct Patch: Decodable {
+            let count: Int
+            let vertices, joints, weights: Data
+        }
+        guard let data = try? Data(contentsOf:folder.appendingPathComponent("school-run.bin")),
+              let patch = try? PropertyListDecoder().decode(Patch.self,from:data),
+              patch.count == original.boneIndices.vectorCount, patch.count == original.boneWeights.vectorCount,
+              !patch.vertices.isEmpty, patch.vertices.count % 4 == 0,
+              patch.joints.count == patch.vertices.count*2, patch.weights.count == patch.vertices.count*4
+        else { return nil }
+        var joints = MeshReader.integers(original.boneIndices)
+        var weights = MeshReader.vectors(original.boneWeights)
+        guard joints.count == patch.count, weights.count == patch.count else { return nil }
+        let ids = patch.vertices.withUnsafeBytes { Array($0.bindMemory(to:UInt32.self)) }
+        let bones = patch.joints.withUnsafeBytes { Array($0.bindMemory(to:SIMD4<UInt16>.self)) }
+        let values = patch.weights.withUnsafeBytes { Array($0.bindMemory(to:SIMD4<Float>.self)) }
+        let boneCount = original.bones.count
+        for (i, vertex) in ids.enumerated() {
+            guard vertex < patch.count, bones[i].max() < boneCount,
+                  values[i].min() >= 0, abs(values[i].sum()-1) < 0.0001 else { return nil }
+            joints[Int(vertex)] = bones[i]
+            weights[Int(vertex)] = values[i]
+        }
+        let indices = SCNGeometrySource(data:joints.withUnsafeBytes { Data($0) },semantic:.boneIndices,
+            vectorCount:patch.count,usesFloatComponents:false,componentsPerVector:4,bytesPerComponent:2,dataOffset:0,dataStride:8)
+        let influences = SCNGeometrySource(data:weights.withUnsafeBytes { Data($0) },semantic:.boneWeights,
+            vectorCount:patch.count,usesFloatComponents:true,componentsPerVector:4,bytesPerComponent:4,dataOffset:0,dataStride:16)
+        return SCNSkinner(baseGeometry:original.baseGeometry,bones:original.bones,
+                          boneInverseBindTransforms:original.boneInverseBindTransforms,boneWeights:influences,boneIndices:indices)
+    }
+
     /// Copy on write. Only the school skin uses the corrected thigh bindings.
     static func bindSchoolLegs(_ indices: inout Data, boneCount: Int) throws {
         guard let key=SchoolBend.shared, key.bodyCount == indices.count/8, key.thigh.count%20 == 0 else {

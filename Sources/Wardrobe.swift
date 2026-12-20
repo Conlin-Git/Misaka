@@ -4,8 +4,8 @@ import ImageIO
 import UniformTypeIdentifiers
 import simd
 
-/// Where a wardrobe item goes. Garments are texture layers in the character's UV space;
-/// accessories are separate models that follow one bone.
+/// Garment slots accept fitted meshes, pattern variations or UV layers.
+/// Accessories are separate models that follow one bone.
 enum WardrobeSlot: String, Codable, CaseIterable, Identifiable {
     case top, bottom, legwear, shoes, accessory
     var id: String { rawValue }
@@ -113,6 +113,8 @@ struct WardrobeItem: Identifiable, Equatable {
         var part: String?
         /// Garment model (FBX, USDZ, SCN, DAE or OBJ) modelled around the exported body, skinned like the body.
         var mesh: String?
+        /// Reuse a built-in cut and all of its animation corrections.
+        var pattern: String?
         var follow: GarmentFollow?
         /// Hide the clothing this garment replaces, such as the original skirt. Defaults to on for bottoms.
         var hideOriginal: Bool?
@@ -141,11 +143,15 @@ struct WardrobeItem: Identifiable, Equatable {
     }
     var isAccessory: Bool { spec.slot == .accessory }
     var isBuiltin: Bool { BuiltinClothing.items.contains { $0.id == id } || BuiltinAccessory(rawValue: id) != nil }
-    var isGarment: Bool { !isAccessory && spec.mesh != nil }
+    var patternTemplate: WardrobeItem? {
+        guard let pattern = spec.pattern, pattern != BuiltinClothing.bareLegs else { return nil }
+        return BuiltinClothing.items.first { $0.id == pattern && $0.spec.slot == spec.slot }
+    }
+    var isGarment: Bool { !isAccessory && (spec.mesh != nil || patternTemplate != nil) }
     var paints: Bool { !isAccessory && !isGarment && (spec.overlay != nil || spec.mask != nil) }
     /// Everything that changes how the garment is fitted to the body.
     var fitKey: String {
-        [id, spec.mesh ?? "", (spec.position ?? []).map { String($0) }.joined(separator:","), String(spec.scale ?? 1),
+        [id, spec.pattern ?? spec.mesh ?? "", (spec.position ?? []).map { String($0) }.joined(separator:","), String(spec.scale ?? 1),
          (spec.follow ?? .auto).rawValue, spec.hideOriginal.map { String($0) } ?? "-", (spec.weights ?? .auto).rawValue].joined(separator:"|")
     }
     /// Everything that changes the garment's own surface.
@@ -158,7 +164,7 @@ struct WardrobeItem: Identifiable, Equatable {
     var summary: String {
         if isBuiltin { return "内置" }
         if isAccessory { return "挂在" + WardrobeBones.title(spec.bone ?? "Head") }
-        var parts = [isGarment ? "服装模型" : (spec.overlay != nil ? "贴图" : "遮罩")]
+        var parts = [patternTemplate?.spec.name ?? (isGarment ? "服装模型" : (spec.overlay != nil ? "贴图" : "遮罩"))]
         if isGarment, let follow = spec.follow, follow != .auto { parts.append(follow == .skirt ? "裙摆" : "贴身") }
         if let fabric = spec.fabric, fabric != .none { parts.append(fabric.title) }
         if spec.tint != nil { parts.append("改色") }
@@ -351,6 +357,7 @@ extension Library {
             }
             spec = WardrobeItem.Spec(name:name,slot:.accessory,model:file,bone:"Head",position:[0,0,0],rotation:[0,0,0],scale:1)
         }
+        if spec.pattern != nil && profile != "original" { throw PetError("内置版型只适用于音羽") }
         if let mesh = spec.mesh, mesh.lowercased().hasSuffix(".fbx"), let url = WardrobeItem(id:id,folder:staging,spec:spec).file(mesh) {
             try GarmentMesh.convertFBX(url,into:staging.appendingPathComponent(GarmentMesh.fbxCache))
         }
@@ -381,7 +388,15 @@ extension Library {
                 throw PetError("找不到服饰文件 \(name)")
             }
         }
-        if spec.slot == .accessory {
+        if spec.pattern != nil {
+            guard item.patternTemplate != nil else { throw PetError("版型不存在或与衣物槽位不符") }
+            guard spec.mesh == nil, spec.overlay == nil, spec.mask == nil, spec.normal == nil,
+                  spec.model == nil, spec.part == nil, spec.position == nil, spec.rotation == nil,
+                  spec.scale == nil, spec.bone == nil, spec.weights == nil, spec.follow == nil,
+                  spec.hideOriginal == nil, (0.5...4).contains(spec.fabricScale ?? 1) else {
+                throw PetError("复用版型只接受名称、槽位、版型、颜色和面料设置，纹理大小应在 0.5 到 4 之间")
+            }
+        } else if spec.slot == .accessory {
             guard let url = item.file(spec.model) else { throw PetError("饰品缺少模型文件") }
             guard WardrobeModels.load(url) != nil else { throw PetError("无法读取饰品模型 \(url.lastPathComponent)") }
         } else if spec.mesh != nil {

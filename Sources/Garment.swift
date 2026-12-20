@@ -454,7 +454,7 @@ enum GarmentFitter {
         let replaces = hasSkirt && (spec.hideOriginal ?? (spec.slot == .bottom))
 
         // Skirt-like garments cross the gap between the thighs; trousers and tops do not.
-        var follow = spec.follow ?? .auto
+        var follow = spec.slot == .bottom ? (spec.follow ?? .auto) : .limbs
         if follow == .auto {
             follow = crossesLegGap(positions,triangles,boneNames:boneNames,bindWorld:bindWorld) ? .skirt : .limbs
         }
@@ -543,11 +543,17 @@ enum GarmentFitter {
         if mode != .transfer, let rig = source.skin {
             switch adopt(rig,scale:scale,offset:offset,boneNames:boneNames,bindWorld:bindWorld) {
             case .success(let map):
+                let target = followTargets(boneNames:boneNames,parents:boneParents,skirt:follow == .skirt)
                 var any = false, all = true
                 for i in positions.indices {
                     guard rig.skinned[i] else { all = false; continue }
                     var merged = [Int:Float]()
-                    for k in 0..<4 where rig.weights[i][k] > 0 { merged[map[Int(rig.joints[i][k])] ?? 0,default:0] += rig.weights[i][k] }
+                    for k in 0..<4 where rig.weights[i][k] > 0 {
+                        guard let joint = map[Int(rig.joints[i][k])], target.indices.contains(joint) else { continue }
+                        let owner = target[joint]
+                        if follow != .skirt && isSkirtBone(boneNames[owner]) { continue }
+                        merged[owner,default:0] += rig.weights[i][k]
+                    }
                     let top = merged.sorted { $0.value > $1.value }.prefix(4)
                     let total = top.reduce(0) { $0+$1.value }
                     guard total > 0 else { all = false; continue }
@@ -790,7 +796,7 @@ final class GarmentLibrary {
     private var looks: [String:[ObjectIdentifier:SCNMaterial]] = [:]
     private var prints: [String:String] = [:]
     /// Bump when fitting changes, so fits cached on disk by an older version are recomputed.
-    static let fitVersion = 2
+    static let fitVersion = 3
     static let cacheFolder = "fit-cache"
     /// Fits kept per garment: one per body and setting most recently used.
     static let cachedFits = 4

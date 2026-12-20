@@ -33,7 +33,7 @@ final class ActionThumbnails {
                 let bones = profile.mapping.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator:",")
                 version += "-\(Int(modified))-\(bones)"
             }
-            self.version = ActionThumbnails.digest(version)
+            self.version = ActionThumbnails.digest(version+"-panels1")
         }
     }
     private struct Request {
@@ -107,9 +107,11 @@ final class ActionThumbnails {
         guard rendering == nil, let next = requests.popLast() else { return }
         rendering = next
         if stage == nil { stage = Stage(character:Character(sharing:source)) }
-        let sit = next.subject.model == nil ? "SideSit-v3" : "SideSit-v2"
+        var still = next.action.rawValue
+        if next.action == .sit { still = next.subject.model == nil ? "SideSit-v3" : "SideSit-v2" }
+        if next.action == .run && next.subject.model == nil { still = "Run-v2" }
         let stage = stage!, file = Self.folder(in:directory,profile:next.subject.profile)
-            .appendingPathComponent(Self.fileName(next.action == .sit ? sit : next.action.rawValue)+"-"+next.subject.version+".png")
+            .appendingPathComponent(Self.fileName(still)+"-"+next.subject.version+".png")
         queue.async { [weak self] in
             let image = NSImage(contentsOf:file) ?? stage.render(next.action,next.subject).map { image -> NSImage in
                 self?.write(image,to:file,version:next.subject.version)
@@ -155,6 +157,13 @@ final class ActionThumbnails {
         let scene = SCNScene()
         let camera = SCNNode()
         var model: (subject: Subject, model: ImportedModel)?
+        private lazy var panels: ModularWardrobe? = {
+            guard ProcessInfo.processInfo.environment["OTOHA_LEGACY_OUTFIT"] != "1",
+                  let skin = character.schoolSkin, let mesh = skin.baseGeometry else { return nil }
+            let body = GarmentBody(key:"builtin-school",parts:[(mesh,skin)])
+            guard let uniform = ModularOutfit(school:body,hidden:[],separated:nil,faces:[],clothes:[]) else { return nil }
+            return ModularWardrobe(uniform,character:character,materials:[:])
+        }()
         lazy var renderer: SCNRenderer? = {
             guard let device = MTLCreateSystemDefaultDevice() else { return nil }
             let renderer = SCNRenderer(device:device,options:nil)
@@ -215,7 +224,13 @@ final class ActionThumbnails {
             } else {
                 character.apply(keyPose(action,duration:duration))
             }
-            character.fitSchoolSeat(schoolSeat ? 1 : 0)
+            if imported == nil {
+                if let panels {
+                    panels.update(bend:0,seat:schoolSeat ? 1 : 0,hips:character.bones[0].simdPosition.y,run:action == .run)
+                } else {
+                    character.fitSchoolPose(seat:schoolSeat ? 1 : 0,running:action == .run)
+                }
+            }
             character.face?.apply(FaceMood(action:action),blink:0,opening:0)
             imported?.apply(source:character)
             SCNTransaction.commit()

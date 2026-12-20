@@ -224,7 +224,9 @@ private struct WardrobeEditor:View {
                 TextField("名称",text:$name).onSubmit(commitName)
                 if item.isAccessory {accessory}
                 else {
-                    if item.isGarment {fitting(item)}
+                    if let template = item.patternTemplate {
+                        Text("沿用「\(template.spec.name)」的版型和动作修形").font(.caption).foregroundStyle(.secondary)
+                    } else if item.isGarment { fitting(item) }
                     garment(item)
                 }
                 HStack {
@@ -258,10 +260,12 @@ private struct WardrobeEditor:View {
     }
     @ViewBuilder private func fitting(_ item:WardrobeItem)->some View {
         Section("穿着") {
-            Picker("跟随方式",selection:spec(\.follow,GarmentFollow.auto)) {
-                ForEach(GarmentFollow.allCases) {Text($0.title).tag(Optional($0))}
+            if item.spec.slot == .bottom {
+                Picker("跟随方式",selection:spec(\.follow,GarmentFollow.auto)) {
+                    ForEach(GarmentFollow.allCases) {Text($0.title).tag(Optional($0))}
+                }
+                Text("自动模式按两腿之间的连接识别裙摆。裤装识别有误时可选贴身。").font(.caption).foregroundStyle(.secondary)
             }
-            Text("自动：裙子、连衣裙这类两腿之间相连的跟随裙摆，裤子、上衣跟随四肢。").font(.caption).foregroundStyle(.secondary)
             Picker("骨骼权重",selection:spec(\.weights,GarmentWeights.auto)) {
                 ForEach(GarmentWeights.allCases) {Text($0.title).tag(Optional($0))}
             }
@@ -316,7 +320,7 @@ private struct WardrobeEditor:View {
                     next.spec.tint=hex
                     studio.update(next)
                 }),supportsOpacity:false)
-                Text("保留原有的明暗和褶皱，只换色相和饱和度。").font(.caption).foregroundStyle(.secondary)
+                Text(item.spec.pattern == nil ? "保留原有的明暗和褶皱，只换色相和饱和度。" : "颜色叠加在原面料上，选白色保留原色。").font(.caption).foregroundStyle(.secondary)
             }
         }
         if parts.count>1 && !item.isGarment {
