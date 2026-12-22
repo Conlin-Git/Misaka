@@ -125,7 +125,9 @@ final class ToolCenter: ObservableObject {
             guard !Task.isCancelled, self.automatic, !self.shuttingDown else { return }
             let offers = self.updates.filter { self.shouldNotify($0) }
             if !offers.isEmpty && NSApp.modalWindow == nil && !self.updatingAll {
-                self.offer(offers,automatic:true)
+                // A modal alert opened from this task would hold the main queue, which also draws the pet
+                // and delivers shortcuts, until it closes. Opened from the run loop, both keep going.
+                RunLoop.main.perform { [weak self] in self?.offer(offers,automatic:true) }
             }
             self.schedule(minimum:60)
         }

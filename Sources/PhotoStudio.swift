@@ -279,8 +279,10 @@ enum PostcardRenderer {
         let contentRect = fullRect.insetBy(dx: border, dy: border)
 
         if config.showPostcardFrame {
+            // Only the border: with a transparent background the picture inside it stays transparent.
             ctx.setFillColor(CGColor(srgbRed: 0.985, green: 0.980, blue: 0.968, alpha: 1))
-            ctx.fill(fullRect)
+            ctx.addRects([fullRect,contentRect])
+            ctx.fillPath(using:.evenOdd)
         }
 
         ctx.saveGState()

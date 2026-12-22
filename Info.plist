@@ -28,7 +28,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.1.1</string>
+	<string>2.1.2</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -44,11 +44,13 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>66</string>
+	<string>67</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>读取 Apple Music 或 Spotify 正在播放的歌曲名，切歌时用气泡显示。歌曲名只在本机使用。</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>实时分析音乐播放器的音频节拍，让汐见音羽跟随音乐节奏伴舞。音频只在本机即时分析，不录音、不保存。</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

@@ -336,11 +336,11 @@ final class PetView: NSView {
                 } else if BuiltinClothing.isTrousers(garment.item) {
                     self.seatedDenim = BuiltinClothing.seatCorrection(for:node,tuckedVest:prep.vestWaist != nil,
                         joggers:garment.item == BuiltinClothing.joggers,total:garment.fit.positions.count,
-                        vertices:cloth?.piece.original)
+                        vertices:cloth?.piece.original,originals:originals)
                     if let ankle {
                         _ = BuiltinClothing.seatCorrection(for:ankle.node,tuckedVest:false,
                             joggers:garment.item == BuiltinClothing.joggers,total:garment.fit.positions.count,
-                            vertices:ankle.piece.original)
+                            vertices:ankle.piece.original,originals:originals)
                     }
                     self.denimMaterial = node.geometry?.materials.first { $0.name == "denim" && $0.shaderModifiers != nil }
                     let cover = prep.dressed.first { $0.item == BuiltinClothing.loungeTee }?.fit
@@ -415,7 +415,9 @@ final class PetView: NSView {
         outfitKey=key;dressedKey=nil;outfitJob+=1
         let job=outfitJob,model=imported,latest=latestPaint
         latest.withLock {$0=job}
-        if let cached = Self.preparedCache.object(forKey:key as NSString)?.value {
+        let originals=originals
+        // The cache is shared with the desktop, so it only holds outfits with half-size maps.
+        if originals == nil, let cached = Self.preparedCache.object(forKey:key as NSString)?.value {
             applyPrepared(cached, key: key, model: model)
             return
         }
@@ -432,13 +434,14 @@ final class PetView: NSView {
         Self.painter.async { [weak self] in
             guard self != nil,latest.withLock({$0})==job else {return}
             var painted:[String:OutfitTexture]=[:]
-            for (part,url,layers) in work {painted[part]=OutfitPainter.paint(base:url,layers:layers)}
+            let desktop = model == nil && originals == nil
+            for (part,url,layers) in work {painted[part]=OutfitPainter.paint(base:url,layers:layers,desktop:desktop)}
             let fitted=garments.compactMap { GarmentLibrary.shared.dressed($0,on:body) }
             let uniformTop = !garments.contains { item in
                 item.spec.slot == .top && fitted.contains { $0.item == item.id }
             }
             let layered = BuiltinClothing.layer(fitted,on:body,uniformTop:uniformTop)
-            let dressed = BuiltinClothing.style(layered,with:patterns)
+            let dressed = BuiltinClothing.style(originals.map { layered.map($0.dressed) } ?? layered,with:patterns)
             let status = Dictionary(dressed.map { (patterns[$0.item]?.id ?? $0.item,$0.fit.status) },
                                     uniquingKeysWith:{a,_ in a})
             var hidden=[Int:IndexSet]()
@@ -469,7 +472,7 @@ final class PetView: NSView {
             )
             let cached = CachedOutfit(prep)
             let cost = cached.cost
-            if cost <= Self.preparedCache.totalCostLimit {
+            if originals == nil && cost <= Self.preparedCache.totalCostLimit {
                 Self.preparedCache.setObject(cached,forKey:key as NSString,cost:cost)
             }
             DispatchQueue.main.async { [weak self] in
@@ -657,7 +660,10 @@ final class PetView: NSView {
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    init(character:Character) {
+    /// Set for the postcard studio: outfits use the shipped maps at their original size.
+    private let originals: OriginalMaps?
+    init(character:Character, originals:OriginalMaps? = nil) {
+        self.originals=originals
         player=Player(character)
         player.wardrobePose=WardrobePose(character)
         drawer=SceneDrawer()

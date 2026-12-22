@@ -44,6 +44,21 @@ func checkOptimizations(_ character: Character, scratch: URL) throws {
     let timed = PetTask.quickEntry("18:30 取快递",now:now)
     try check(timed?.title == "取快递" && timed?.due == ReminderPlan(hour:18,minute:30).nextDate(after:now) &&
               PetTask.quickEntry("24:01 越界") == nil && PetTask.quickEntry("购物")?.due == nil,"时分待办及非法时间")
+    var calendar = Calendar(identifier:.gregorian); calendar.timeZone = TimeZone(identifier:"Asia/Shanghai")!
+    let noon = calendar.date(from:DateComponents(year:2026,month:12,day:22,hour:14,minute:30))!
+    func due(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date { calendar.date(from:DateComponents(year:2026,month:12,day:day,hour:hour,minute:minute))! }
+    for (text,title,time) in [("15 分钟后 开会","开会",due(22,14,45)),("1小时后开会","开会",due(22,15,30)),("半小时后开会","开会",due(22,15)),
+                              ("1个半小时后开会","开会",due(22,16)),("明天9:00开会","开会",due(23,9)),("下午3点开会","开会",due(22,15)),
+                              ("下午3点半开会","开会",due(22,15,30)),("明天晚上8点看电影","看电影",due(23,20)),("晚上12点睡觉","睡觉",due(23,0)),
+                              ("上午9点开会","开会",due(23,9))] {
+        let entry = PetTask.quickEntry(text,now:noon,calendar:calendar)
+        try check(entry?.title == title && entry?.due == time,"快速待办时间 "+text)
+    }
+    for text in ["3点开会","下午3点前交报告","下午3点到5点值班","明天开会"] {
+        let entry = PetTask.quickEntry(text,now:noon,calendar:calendar)
+        try check(entry?.title == text && entry?.due == nil,"没有明确时刻时保留原文 "+text)
+    }
+    try check(PetTask.quickEntry("今天9:00开会",now:noon,calendar:calendar) == nil,"已过去的时间需要重填")
     try check(library.companionStats.monthlyCaption().contains("本月相伴 1 天"),"本月陪伴天数")
     library.life.routineOffset = 2
     try check(library.life.routineDate(now) == now.addingTimeInterval(7200),"早起作息")
@@ -62,6 +77,22 @@ func checkOptimizations(_ character: Character, scratch: URL) throws {
     deferred.enqueue([task])
     try check(library.snooze(task,minutes:10,now:now) && !library.snooze(task,minutes:10,now:now),"稍后提醒防重复")
     try check(deferred.take(current:library.tasks) == nil && library.tasks.first?.due == now.addingTimeInterval(600),"已改期不补发")
+    var unseen = UnseenReminders()
+    unseen.expired(task,idle:3)
+    try check(unseen.update(idle:0).isEmpty,"气泡显示期间有操作，视为已看到")
+    unseen.expired(task,idle:20)
+    try check(unseen.update(idle:21).isEmpty && unseen.update(idle:0).isEmpty,"只是短暂停手，不重复提醒")
+    unseen.expired(task,idle:20)
+    try check(unseen.update(idle:300).isEmpty && unseen.update(idle:0) == [task] && unseen.update(idle:0).isEmpty,"离开期间的提醒回来后补发一次")
+    let renamed = scratch.appendingPathComponent("renamed-\(UUID())")
+    let renameSuite = "local.shiomi-otoha.tests.rename.\(UUID())"
+    let names = UserDefaults(suiteName:renameSuite)!
+    defer { names.removePersistentDomain(forName:renameSuite) }
+    var old = Profile(id:"original",name:"御坂美琴"); old.yaw = 0.5
+    names.set(try JSONEncoder().encode([old,Profile(id:"imported",name:"御坂美琴")]),forKey:"profiles")
+    let after = try Library(directory:renamed,defaults:names)
+    try check(after.profile("original").name == "汐见音羽" && after.profile("original").yaw == 0.5 &&
+              after.profile("imported").name == "御坂美琴","内置角色旧名迁移，导入角色不变")
     let reminder = Reminders(library)
     var count = 0
     reminder.onFire = { tasks,_ in count += tasks.count }
@@ -93,19 +124,87 @@ func checkOptimizations(_ character: Character, scratch: URL) throws {
     editor.draft.yaw = 0.35
     editor.apply()
     try check(!editor.hasUnsavedChanges && editor.preview != nil,"应用后预览保留")
+    let swatch = folder.appendingPathComponent("swatch.png")
+    let square = CGContext(data:nil,width:64,height:64,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                           bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+    square.setFillColor(CGColor(srgbRed:1,green:1,blue:1,alpha:1)); square.fill(CGRect(x:0,y:0,width:64,height:64))
+    try OutfitPainter.writePNG(square.makeImage()!,to:swatch)
+    let garment = try library.importWardrobe(swatch,as:.mask(.top),profile:"original")
+    func tint() -> String? { library.wardrobe("original").first { $0.id == garment.id }?.spec.tint }
+    editor.reloadWardrobe()
+    var edited = garment; edited.spec.tint = "#336699"
+    editor.update(edited)
+    try check(editor.hasUnsavedChanges && tint() == nil,"服饰微调先留在草稿")
+    editor.reloadWardrobe()
+    try check(editor.wardrobe.first { $0.id == garment.id }?.spec.tint == "#336699","刷新列表保留未应用的微调")
+    editor.update(garment)
+    try check(!editor.hasUnsavedChanges,"手动改回原值后没有未应用的更改")
+    editor.update(edited); editor.revert()
+    try check(!editor.hasUnsavedChanges && tint() == nil && editor.wardrobe.first { $0.id == garment.id }?.spec.tint == nil,"还原撤回服饰微调")
+    editor.update(edited); editor.apply()
+    try check(!editor.hasUnsavedChanges && tint() == "#336699","应用后保存服饰微调")
     try check(Earwear.detect("Sony WH-1000XM5") != nil && Earwear.detect("Bose Speaker",bluetoothOutput:true) == nil &&
               Earwear.detect("BT-01",bluetoothOutput:true) != nil,"蓝牙输出与音箱过滤")
     let stage = PetView(character:Character(sharing:character))
     try check(stage.player.character.bodyGeometry === character.bodyGeometry && stage.player.character.head !== character.head,"工坊共享原始网格，骨骼独立")
     stage.preview = true
+    try checkTextures(character)
     var config = PostcardConfig()
     let png = folder.appendingPathComponent("preview.png")
     try PostcardRenderer.export4K(from:stage,config:config,to:png)
     let image = OutfitPainter.image(png)
     try check(image?.width == Int(config.aspect.pixelSize.width) && image?.height == Int(config.aspect.pixelSize.height),"明信片原尺寸导出")
+    config.background = .transparent
+    config.showPostmark = false; config.showSignature = false; config.caption = ""; config.dateStamp = ""
+    let clear = CGContext(data:nil,width:64,height:64,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                          bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+    guard let framed = PostcardRenderer.composePostcard(characterImage:clear,size:CGSize(width:400,height:400),config:config),
+          let probe = CGContext(data:nil,width:400,height:400,bitsPerComponent:8,bytesPerRow:1600,space:CGColorSpace(name:CGColorSpace.sRGB)!,
+                                bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else { throw PetError("透明明信片合成失败") }
+    probe.draw(framed,in:CGRect(x:0,y:0,width:400,height:400))
+    let shades = probe.data!.assumingMemoryBound(to:UInt8.self)
+    func alpha(_ x: Int, _ y: Int) -> UInt8 { shades[y*1600+x*4+3] }
+    try check(alpha(3,200) == 255 && alpha(200,60) == 0 && alpha(60,340) == 0,"透明背景只保留相框边缘")
     config.background = .custom
     try check(PostcardRenderer.composePostcard(characterImage:image!,size:config.aspect.previewSize,config:config) == nil,"无效背景不会静默替换")
     print("优化回归通过，覆盖坏库、单条坏记录、补发、稍后提醒、草稿、蓝牙识别与 4K 导出。")
+}
+
+/// The desktop shares half-size maps, one per file; only the postcard stage uses the 4K originals.
+private func checkTextures(_ character: Character) throws {
+    func maps(_ view: PetView) -> [ObjectIdentifier:CGImage] {
+        var found = [ObjectIdentifier:CGImage]()
+        view.scene?.rootNode.enumerateHierarchy { node,_ in
+            for material in node.geometry?.materials ?? [] {
+                for property in [material.diffuse,material.multiply,material.normal,material.specular,material.emission] {
+                    guard let contents = property.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { continue }
+                    let image = contents as! CGImage
+                    found[ObjectIdentifier(image)] = image
+                }
+            }
+        }
+        return found
+    }
+    func dressed(_ originals: OriginalMaps?, bottom: String?) throws -> [CGImage] {
+        let view = PetView(character:Character(sharing:character,originals:originals),originals:originals)
+        view.preview = true
+        view.show(nil,profile:.original)
+        var outfit = Outfit()
+        if let bottom { outfit.worn[WardrobeSlot.bottom.rawValue] = bottom }
+        view.dress(outfit,items:BuiltinClothing.items)
+        wait(10) { view.outfitSettled }
+        try check(view.outfitSettled,"贴图检查穿搭完成")
+        return Array(maps(view).values)
+    }
+    let jeans = BuiltinClothing.denimSet.first { $0.spec.slot == .bottom }?.id
+    for bottom in [nil,jeans] {
+        let desktop = try dressed(nil,bottom:bottom), stage = try dressed(OriginalMaps(),bottom:bottom), again = try dressed(nil,bottom:bottom)
+        try check(!desktop.isEmpty && desktop.allSatisfy { $0.width <= OutfitPainter.desktopWidth },"桌面贴图不超过 2K")
+        try check(Set(desktop.map(ObjectIdentifier.init)) == Set(again.map(ObjectIdentifier.init)),"多个视图共用同一份贴图")
+        let files = desktop.compactMap(OutfitPainter.bundledFile)
+        try check(Set(files).count == files.count,"同一贴图文件只加载一份")
+        try check(stage.filter { $0.width == 4096 }.count == (bottom == nil ? 0 : 4) && stage.count == desktop.count,"明信片工坊保留 4K 贴图")
+    }
 }
 
 func checkFeatures(_ c: Character, scratch: URL) throws {
@@ -747,6 +846,16 @@ private func checkLocalFeed(_ scratch: URL) throws {
     let active = pet.activities.first!.turn!
     pet.receive(.waiting,thread:thread,turn:active)
     pet.receive(.init(thread:thread,turn:active,event:.working,preview:nil,newMessage:false))
+    pet.receive(.init(thread:thread,turn:active,event:.working,preview:nil,newMessage:true,replied:Date().addingTimeInterval(-5)))
+    try check(pet.activities.first?.event == .waiting,"提问前写好的回复不解除等待")
+    let alone = CodexCompanion(defaults:prefs,config:config)
+    alone.receive(.waiting,thread:thread,turn:active)
+    alone.receive(.init(thread:thread,turn:active,event:.working,preview:nil,newMessage:true,replied:Date().addingTimeInterval(1)))
+    try check(alone.activities.first?.event == .working,"等待后的新回复解除等待")
+    alone.expire(now:Date().addingTimeInterval(7000))
+    try check(alone.activities.count == 1,"未到期的任务保留")
+    alone.expire(now:Date().addingTimeInterval(7300))
+    try check(alone.activities.isEmpty,"睡眠跨过到期时间后清理任务")
     pet.receive(.resumed,thread:thread,turn:active)
     pet.receive(.start,thread:thread,turn:active)
     try run("""

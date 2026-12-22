@@ -522,10 +522,11 @@ final class NetEaseMusicWatcher {
     }
 
     /// Runs off the main thread (called by the periodic surroundings probe).
-    func poll(enabled: Bool, beatSync: Bool, sourceMode: MusicSourceMode = .auto, processes: [AudioObjectID]? = CallProbe.audioProcesses()) {
+    /// Returns true while a player makes sound, so the next poll should follow soon.
+    @discardableResult func poll(enabled: Bool, beatSync: Bool, sourceMode: MusicSourceMode = .auto, processes: [AudioObjectID]? = CallProbe.audioProcesses()) -> Bool {
         guard enabled else {
             stop()
-            return
+            return false
         }
         setBeatSync(beatSync)
         let detected = detectMusicAudio(sourceMode:sourceMode,processes:processes)
@@ -568,6 +569,7 @@ final class NetEaseMusicWatcher {
                 s.trackTitle = track
             }
         }
+        return detected.playing || isPlaying
     }
 
     func stop() {

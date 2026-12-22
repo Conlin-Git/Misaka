@@ -360,8 +360,9 @@ final class CodexCompanion: ObservableObject {
     func receive(_ change: CodexFeed.Update) {
         let prior = activities.first { $0.thread == change.thread }
         if let prior, prior.turn == change.turn {
-            // A pending permission belongs to Hooks. An ordinary activity tick cannot resolve it.
-            if prior.event == .waiting && !change.event.finished { return }
+            // A pending permission belongs to Hooks. An ordinary activity tick, or a reply written before the
+            // question and read after it, cannot resolve it; a reply written since then means it was answered.
+            if prior.event == .waiting && !change.event.finished && (change.replied ?? .distantPast) <= prior.date { return }
             if prior.event.finished && !change.event.finished { return }
             if prior.event == change.event && !change.newMessage { return }
             if prior.event == .working && change.event == .start { return }
@@ -390,15 +391,20 @@ final class CodexCompanion: ObservableObject {
     }
     private func scheduleExpiry() {
         expiry?.invalidate()
-        func end(_ card: CodexActivity) -> Date {
-            card.date.addingTimeInterval(card.event.finished ? 45 : 7200)
-        }
-        guard let date = activities.map(end).min() else { expiry = nil; return }
+        guard let date = activities.map(Self.end).min() else { expiry = nil; return }
         let timer = Timer(fire:date,interval:0,repeats:false) { [weak self] _ in
-            self?.activities.removeAll { end($0) <= Date() }
+            self?.expire()
             self?.scheduleExpiry()
         }
         expiry = timer
         RunLoop.main.add(timer,forMode:.common)
+    }
+    /// Timers stand still while the Mac sleeps; called after wake as well, so old cards do not outlive the night.
+    func expire(now: Date = Date()) {
+        guard activities.contains(where:{ Self.end($0) <= now }) else { return }
+        activities.removeAll { Self.end($0) <= now }
+    }
+    private static func end(_ card: CodexActivity) -> Date {
+        card.date.addingTimeInterval(card.event.finished ? 45 : 7200)
     }
 }

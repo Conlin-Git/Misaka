@@ -2,6 +2,7 @@ import AppKit
 import SceneKit
 import ImageIO
 import UniformTypeIdentifiers
+import os
 import simd
 
 /// Garment slots accept fitted meshes, pattern variations or UV layers.
@@ -281,6 +282,8 @@ extension Library {
         try files.copyItem(at: item.folder, to: staging)
         // Exclude local fit caches from shared packages.
         try? files.removeItem(at: staging.appendingPathComponent("fit-cache"))
+        // Edits that are not applied to the desktop yet are part of the shared look.
+        try save(WardrobeItem(id:item.id,folder:staging,spec:item.spec))
         if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -447,6 +450,52 @@ struct OutfitTexture {
     let specular: CGImage?
 }
 
+/// The shipped maps at their original 4K size, for the postcard studio. The desktop and the settings preview
+/// share half-size maps; a studio stage swaps them on its own material copies and lets go of them when it closes.
+final class OriginalMaps {
+    private let lock = NSLock()
+    private var images = [URL:CGImage]()
+    private var materials = [ObjectIdentifier:(shared:SCNMaterial, original:SCNMaterial)]()
+
+    func image(_ url: URL) -> CGImage? {
+        lock.lock(); defer { lock.unlock() }
+        if let hit = images[url] { return hit }
+        let image = OutfitPainter.image(url)
+        images[url] = image
+        return image
+    }
+    /// The material with every shipped map at its original size; a material without one comes back unchanged.
+    func material(_ shared: SCNMaterial) -> SCNMaterial {
+        let id = ObjectIdentifier(shared)
+        lock.lock(); let hit = materials[id]?.original; lock.unlock()
+        if let hit { return hit }
+        let maps: [KeyPath<SCNMaterial,SCNMaterialProperty>] = [\.diffuse,\.multiply,\.normal,\.specular,\.emission]
+        let found = maps.compactMap { map -> (KeyPath<SCNMaterial,SCNMaterialProperty>,CGImage)? in
+            guard let contents = shared[keyPath:map].contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return nil }
+            let shown = contents as! CGImage
+            guard let url = OutfitPainter.bundledFile(shown), let full = image(url), full.width > shown.width else { return nil }
+            return (map,full)
+        }
+        guard !found.isEmpty, let copy = shared.copy() as? SCNMaterial else { return shared }
+        for (map,image) in found { copy[keyPath:map].contents = image }
+        lock.lock(); materials[id] = (shared,copy); lock.unlock()
+        return copy
+    }
+    func geometry(_ shared: SCNGeometry) -> SCNGeometry {
+        guard let copy = shared.copy() as? SCNGeometry else { return shared }
+        copy.materials = shared.materials.map(material)
+        return copy
+    }
+    func dressed(_ garment: GarmentLibrary.Dressed) -> GarmentLibrary.Dressed {
+        var looks = garment.materials
+        for part in garment.fit.parts {
+            let key = ObjectIdentifier(part.material)
+            looks[key] = material(looks[key] ?? part.material)
+        }
+        return .init(item:garment.item,fit:garment.fit,materials:looks)
+    }
+}
+
 enum OutfitPainter {
     /// Normal and specular maps preserve full 4K detail.
     static let detailWidth = 4096
@@ -454,6 +503,33 @@ enum OutfitPainter {
     static func image(_ url: URL) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL,nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCache:true] as CFDictionary)
+    }
+    /// The images shipped with the app, one shared instance per file, so every material that uses a map
+    /// also shares its GPU texture. At desktop size the pet samples 4K maps from their smaller mip levels;
+    /// loading them at half size looks the same and takes a quarter of the memory.
+    private static let bundled = OSAllocatedUnfairLock(initialState:[URL:CGImage]())
+    static func bundledImage(_ url: URL) -> CGImage? {
+        if let hit = bundled.withLock({ $0[url] }) { return hit }
+        guard let image = desktopImage(url) else { return nil }
+        return bundled.withLock { images in
+            if let hit = images[url] { return hit }
+            images[url] = image
+            return image
+        }
+    }
+    static let desktopWidth = 2048
+    static func desktopImage(_ url: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL,nil) else { return nil }
+        let info = CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any]
+        var options: [CFString:Any] = [kCGImageSourceShouldCache:true]
+        if let width = info?[kCGImagePropertyPixelWidth] as? Int, width > desktopWidth {
+            options[kCGImageSourceSubsampleFactor] = width/desktopWidth
+        }
+        return CGImageSourceCreateImageAtIndex(source,0,options as CFDictionary)
+    }
+    /// The file behind an image that `bundledImage` handed out.
+    static func bundledFile(_ image: CGImage) -> URL? {
+        bundled.withLock { $0.first { $0.value === image }?.key }
     }
     static func color(_ hex: String) -> CGColor? {
         var text = hex.trimmingCharacters(in:.whitespaces)
@@ -504,8 +580,8 @@ enum OutfitPainter {
     }
 
     /// Layers the worn garments over the base texture and builds the fabric detail maps.
-    static func paint(base url: URL, layers: [WardrobeItem]) -> OutfitTexture? {
-        guard let base = image(url) else { return nil }
+    static func paint(base url: URL, layers: [WardrobeItem], desktop: Bool = false) -> OutfitTexture? {
+        guard let base = desktop ? bundledImage(url) : image(url) else { return nil }
         return paint(base:base,layers:layers)
     }
     /// A garment's own surface: tint and fabric over its whole texture.

@@ -242,7 +242,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             library.onActivityChange = { [weak self] in self?.activity.reset(now:ProcessInfo.processInfo.systemUptime) }
             library.onHotKeysChange = { [weak self] in self?.applyHotKeys() }
             library.onCalendarChange = { [weak self] in self?.applyCalendar() }
-            library.onDistractionChange = { [weak self] in self?.refreshDistractionState() }
+            library.onDistractionChange = { [weak self] in self?.probeSoon(); self?.refreshDistractionState() }
             library.onMusicDanceChange = { [weak self] in self?.musicSettingsChanged() }
             library.onAtmosphereChange = { [weak self] in self?.applyAtmosphere() }
             library.onMilestoneUnlocked = { [weak self] m in
@@ -254,6 +254,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             applyAtmosphere()
             view.player.danceStyleFilter = library.danceStyleFilter
             NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(frontAppChanged(_:)),name:NSWorkspace.didActivateApplicationNotification,object:nil)
+            NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(spaceChanged(_:)),name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
             calendarWatch.onEvent = { [weak self] title,minutes in
                 guard let self else { return }
                 if self.suppressReminders {
@@ -516,10 +517,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let active=view?.player.action
         let mode = poseMode ? "摆拍模式" : (musicDancing ? "音乐伴舞" : (view.player.isDancing ? "随机跳舞" : (view.player.repeating ? "固定播放" : "正在播放")))
         menu.item(withTag:78)?.state=(!poseMode && !view.player.repeating && !view.player.isDancing) ? .on:.off
-        let quietTitle = quietTimer != nil ? "临时勿扰" : (inCall ? "通话中 · 保持待机" : "勿扰应用 · 保持安静")
+        let quietTitle = quietUntil != nil ? "临时勿扰" : (inCall ? "通话中 · 保持待机" : "勿扰应用 · 保持安静")
         menu.item(withTag:88)?.title = focusEnd == nil ? "开始专注 25 分钟" : "提前结束专注"
-        menu.item(withTag:86)?.state = quietTimer == nil ? .off : .on
-        menu.item(withTag:86)?.title = quietTimer == nil ? "临时勿扰 1 小时" : "结束临时勿扰"
+        menu.item(withTag:86)?.state = quietUntil == nil ? .off : .on
+        menu.item(withTag:86)?.title = quietUntil == nil ? "临时勿扰 1 小时" : "结束临时勿扰"
         menu.item(withTag:77)?.title=quietActive ? quietTitle : (active.map{mode+" · "+$0.title} ?? (activeProfile.name+" · 待机"))
         menu.item(withTag:81)?.title=userHidden ? "显示桌宠" : "隐藏桌宠"
         menu.item(withTag:85)?.state=poseMode ? .on : .off
@@ -644,6 +645,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         view.poseMode = on
         updateNightwear()
         if on {
+            deferredReminders.enqueue(shownTasks)
             closeBubble()
             view.mouthOpening = 0
             view.conversationMood = nil
@@ -668,7 +670,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             return
         }
         let p = activeProfile
-        let stage = PetView(character: Character(sharing:view.player.character))
+        let originals = OriginalMaps()
+        let stage = PetView(character: Character(sharing:view.player.character,originals:originals),originals:originals)
         stage.preview = true
         photoStageView = stage
         let model = p.id == "original" ? nil : (try? ImportedModel(directory: library.folder(p.id)))
@@ -968,6 +971,8 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     }
     private func expireReminders(at now:Double) {
         guard let next=reminderEnds.values.min(),next<=now else {return}
+        let idle=secondsSinceLastInput()
+        for task in shownTasks where (reminderEnds[task.id] ?? .infinity)<=now {unseenReminders.expired(task,idle:idle)}
         updateReminders(shownTasks.filter { (reminderEnds[$0.id] ?? .infinity)>now })
     }
     private func updateReminders(_ live:[PetTask]) {
@@ -1000,6 +1005,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         armBubbleTimer(seconds:8)
     }
     private var deferredReminders = DeferredReminders()
+    private var unseenReminders = UnseenReminders()
     private var suppressReminders: Bool { quietActive || poseMode || !shownOnDesktop }
     private func resumeReminders() {
         guard !suppressReminders, let (tasks, message) = deferredReminders.take(current:library.tasks) else { return }
@@ -1203,6 +1209,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     @objc private func frontAppChanged(_ notification: Notification) {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         frontAppBundleID = app?.bundleIdentifier ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        probeSoon(for:3)
         refreshDistractionState()
     }
     @objc private func quickTask() {
@@ -1257,19 +1264,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         else { announce(message,action:PetAction(rawValue:"Arm_Stretching") ?? .clap,seconds:12) }
     }
 
-    private var quietTimer: Timer?
+    /// A wall-clock time, checked every second: a timer stands still while the Mac sleeps.
+    private var quietUntil: Date?
     @objc private func toggleQuietHour() {
-        if let quietTimer {
-            quietTimer.invalidate()
-            self.quietTimer = nil
-        } else {
-            let timer = Timer(fire:Date().addingTimeInterval(3600),interval:0,repeats:false) { [weak self] _ in
-                self?.quietTimer = nil
-                self?.refreshDistractionState()
-            }
-            RunLoop.main.add(timer,forMode:.common)
-            quietTimer = timer
-        }
+        quietUntil = quietUntil == nil ? Date().addingTimeInterval(3600) : nil
         refreshDistractionState()
     }
     private func refreshDistractionState() {
@@ -1289,7 +1287,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             autoHidden = result.hiddenByAutoRule
             refreshVisibility()
         }
-        setQuiet(result.quiet || quietTimer != nil)
+        setQuiet(result.quiet || quietUntil != nil)
     }
     private func refreshVisibility(greet: Bool = false) {
         let hidden = userHidden || autoHidden
@@ -1298,8 +1296,12 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         let visible = session.available && !hidden
         guard visible != shownOnDesktop else { return }
         shownOnDesktop = visible
-        if !visible { deferredGesture = nil; endRoutine(resume:true); endTrip(); hoverSince = nil; view.hovering = false }
+        if !visible {
+            deferredGesture = nil; endRoutine(resume:true); endTrip(); hoverSince = nil; view.hovering = false
+            suspendMusic()
+        }
         sessionChanged(visible,greetOnReturn:greet && session.available)
+        probeSoon()
         // The clock may be at the away rate; draw now and pick the rate for the desktop at once.
         updateToolTip()
         if visible { resumeReminders(); displayFrame() }
@@ -1359,10 +1361,14 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         guard now >= nextProbe else { return }
         nextProbe = now+1
         updateFocus(now)
+        if let quietUntil, quietUntil <= Date() { self.quietUntil = nil; refreshDistractionState() }
+        library.codex.expire()
         library.recordCompanionToday()
         // Nobody sees the desktop: no full-screen app or call to react to.
-        if session.available { probeDevices() }
+        if session.available && now >= nextDevices { probeDevices() }
         checkLife(now)
+        let missed = unseenReminders.update(idle:secondsSinceLastInput())
+        if !missed.isEmpty { deferredReminders.enqueue(missed); resumeReminders() }
         guard shownOnDesktop, !poseMode else { return }
         let limit = library.sedentary ? Double(library.sedentaryMinutes*60) : nil
         switch activity.update(now:now,idle:secondsSinceLastInput(),interval:limit) {
@@ -1392,13 +1398,28 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     /// for example while virtual camera plug-ins load, so they run off the main thread and the next frame uses the answer.
     private static let probes = DispatchQueue(label:"otoha.probes",qos:.utility)
     private var probing = false
+    /// Devices, apps and Spaces report their changes, and the next second looks at them. The slow round in between
+    /// covers what nothing reports, such as a window that grows over the whole screen by itself.
+    private static let idleRound = DeviceEvents.available ? 5.0 : 1.0
+    private var nextDevices = 0.0, settling = 0.0
+    private lazy var deviceEvents = DeviceEvents(queue:Self.probes) { [weak self] in
+        DispatchQueue.main.async { self?.probeSoon() }
+    }
+    /// `seconds`: keep looking every second for this long, while a full-screen transition settles.
+    private func probeSoon(for seconds: Double = 0) {
+        nextDevices = 0
+        settling = max(settling,ProcessInfo.processInfo.systemUptime+seconds)
+    }
+    @objc private func spaceChanged(_ notification: Notification) { probeSoon(for:3) }
     private func probeDevices() {
         guard !probing else { return }
         probing = true
+        _ = deviceEvents
+        nextDevices = ProcessInfo.processInfo.systemUptime+Self.idleRound
         let frame = library.hideInFullScreen ? petScreen?.frame : nil
         let top = NSScreen.screens.first?.frame.maxY ?? frame?.maxY ?? 0
         let calls = library.quietInCalls
-        let musicOn = library.musicDance
+        let musicOn = library.musicDance && shownOnDesktop
         let beatSync = library.musicBeatSync
         let sourceMode = library.musicSourceMode
         let now = ProcessInfo.processInfo.systemUptime
@@ -1412,7 +1433,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             let full = frame.map { WindowProbe.fullScreen(covering:$0,primaryTop:top) } == true
             let processes = (calls || musicOn) ? CallProbe.audioProcesses() : nil
             let call = calls && CallProbe.active(processes:processes)
-            self?.musicWatcher.poll(enabled: musicOn, beatSync: beatSync, sourceMode: sourceMode, processes:processes)
+            let sounding = self?.musicWatcher.poll(enabled: musicOn, beatSync: beatSync, sourceMode: sourceMode, processes:processes) == true
             let musicState = self?.musicWatcher.state ?? MusicState()
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1427,8 +1448,11 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
                 self.fullScreenDetected = full && self.library.hideInFullScreen
                 let active = self.callQuiet.update(detected:call,enabled:self.library.quietInCalls,now:ProcessInfo.processInfo.systemUptime)
                 self.inCall = active
+                // A player being followed, a call and a transition all need the next look in a second.
+                if sounding || active || ProcessInfo.processInfo.systemUptime < self.settling { self.nextDevices = 0 }
                 self.refreshDistractionState()
-                self.syncMusicDance(musicState)
+                // While she is hidden the player is not watched, which says nothing about whether music plays.
+                if musicOn || !self.library.musicDance { self.syncMusicDance(musicState) }
             }
         }
     }
@@ -1450,6 +1474,17 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             view.dress(prev, items: library.wardrobe(activeProfile.id))
         }
         lastAnnouncedTrack = ""
+    }
+    /// Nobody sees her dance: stop listening to the player and stop counting the time together.
+    /// The next probe after she is back picks the music up again.
+    private func suspendMusic() {
+        Self.probes.async { [weak self] in self?.musicWatcher.stop() }
+        guard musicDancing else { return }
+        musicDancing = false
+        endMusicOutfitAndHeadphones()
+        let now = ProcessInfo.processInfo.systemUptime
+        view.player.returnToIdle(at:now)
+        autoSince = now
     }
     private func musicSettingsChanged() {
         view.player.danceStyleFilter = library.danceStyleFilter
@@ -1608,6 +1643,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             carried = false
             hoverSince = nil
             view.hovering = false
+            deferredReminders.enqueue(shownTasks)
             closeBubble()
             view.mouthOpening = 0
             view.conversationMood = nil
@@ -2085,7 +2121,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         renderBubble()
     }
     private func addDroppedTasks(_ text: String) {
-        let marker = try? NSRegularExpression(pattern:"^\\s*(?:[-*•·]|\\d+[.)、])?\\s*(?:\\[[ xX]\\]\\s*)?")
+        let marker = try? NSRegularExpression(pattern:"^\\s*(?:[-*•·]|\\d+(?:[)、]|\\.(?!\\d)))?\\s*(?:\\[[ xX]\\]\\s*)?")
         let titles = text.split(whereSeparator:\.isNewline).compactMap { raw -> String? in
             let line = String(raw)
             let range = NSRange(line.startIndex...,in:line)

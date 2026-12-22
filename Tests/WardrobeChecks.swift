@@ -92,8 +92,10 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     func body(_ v: PetView) -> SCNMaterial? {
         v.player.character.root.childNode(withName:"character",recursively:false)?.geometry?.materials.first
     }
-    let original = body(view)?.diffuse.contents
-    try check(original is NSImage,"默认服装使用原贴图")
+    func usesOriginal(_ v: PetView) -> Bool {
+        cgImage(body(v)?.diffuse.contents).flatMap(OutfitPainter.bundledFile)?.lastPathComponent == "school.jpg"
+    }
+    try check(usesOriginal(view),"默认服装使用原贴图")
     try check(Set(["Head","LeftHand","RightFoot"]).isSubset(of:view.accessoryBones),"内置角色可挂头、手、脚")
 
     view.dress(outfit,items:items)
@@ -108,11 +110,11 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
           let normal = cgImage(material.normal.contents), let shine = cgImage(material.specular.contents) else {
         throw PetError("验证失败 · 后台绘制完成后换上服装贴图")
     }
-    let W = OutfitPainter.image(character.textureURL!)!.width
+    let W = OutfitPainter.bundledImage(character.textureURL!)!.width
     func px(_ n: Int) -> Int { n*W/4096 }
-    try check(diffuse.width == W && normal.width == OutfitPainter.detailWidth && shine.width == normal.width,"颜色贴图保持原分辨率，细节贴图限宽")
-    try check(body(other)?.diffuse.contents is NSImage,"预览换装不影响另一个视图")
-    let base = rgba(OutfitPainter.image(character.textureURL!)!), painted = rgba(diffuse)
+    try check(W == OutfitPainter.desktopWidth && diffuse.width == W && normal.width == W && shine.width == W,"桌面换装贴图按 2K 绘制")
+    try check(usesOriginal(other),"预览换装不影响另一个视图")
+    let base = rgba(OutfitPainter.bundledImage(character.textureURL!)!), painted = rgba(diffuse)
     // The red square sits at rows 32...96 from the top; the mask covers the lower half.
     let square = (64*W/256*W+64*W/256)*4
     try check(painted[square] > 240 && painted[square+1] < 15 && painted[square+2] < 15,"贴图层画到 UV 对应位置")
@@ -146,13 +148,14 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     try check(tilted(stride(from:halfH+76,to:normal.height,by:41)) > 100 && tilted(stride(from:0,to:halfH-48,by:41)) == 0,"面料法线只出现在遮罩区域")
 
     let template = view.uvTemplate(part:nil)
-    try check(template?.width == W && template?.height == W,"导出与原贴图同尺寸的 UV 模板")
+    let atlas = OutfitPainter.image(character.textureURL!)
+    try check(atlas?.width == 4096 && template?.width == atlas?.width && template?.height == atlas?.height,"导出与原贴图同尺寸的 UV 模板")
 
     view.dress(Outfit(),items:items)
     try check(head.childNodes.allSatisfy { $0.name != "accessory" },"取消饰品后从骨骼移除")
     let restoreDeadline = Date().addingTimeInterval(30)
-    while !(body(view)?.diffuse.contents is NSImage) && Date() < restoreDeadline { RunLoop.main.run(until:Date().addingTimeInterval(0.05)) }
-    try check(body(view)?.diffuse.contents is NSImage && cgImage(body(view)?.normal.contents) == nil &&
+    while !usesOriginal(view) && Date() < restoreDeadline { RunLoop.main.run(until:Date().addingTimeInterval(0.05)) }
+    try check(usesOriginal(view) && cgImage(body(view)?.normal.contents) == nil &&
               cgImage(body(view)?.specular.contents) == nil,"脱下后恢复原贴图")
     var casual = Outfit()
     for item in BuiltinClothing.denimSet { casual.worn[item.spec.slot.rawValue] = item.id }

@@ -6,20 +6,47 @@ extension PetTask {
     static func quickEntry(_ input: String, now: Date = Date(), calendar: Calendar = .current) -> PetTask? {
         let text = input.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
-        var title = text
-        var due: Date?
-        if let range = text.range(of:#"^[0-9]+分钟后"#,options:.regularExpression) {
-            guard let minutes = Int(text[range].dropLast(3)), (1...525600).contains(minutes) else { return nil }
-            due = calendar.date(byAdding:.minute,value:minutes,to:now)
-            title = String(text[range.upperBound...])
-        } else if let range = text.range(of:#"^[0-9]{1,2}[:：][0-9]{2}(?![0-9])"#,options:.regularExpression) {
-            let parts = text[range].split { $0 == ":" || $0 == "：" }
-            guard let h = Int(parts[0]), let m = Int(parts[1]), h < 24, m < 60 else { return nil }
-            due = ReminderPlan(hour:h,minute:m).nextDate(after:now,calendar:calendar)
-            title = String(text[range.upperBound...])
+        guard let (due,rest) = leadingTime(text,now:now,calendar:calendar) else { return PetTask(title:text,due:nil) }
+        let title = rest.trimmingCharacters(in:.whitespacesAndNewlines)
+        return due == nil || title.isEmpty ? nil : PetTask(title:title,due:due)
+    }
+
+    /// The time a quick entry starts with and the text after it; `due` is nil when the time is not valid.
+    /// Nil when the entry does not start with a time.
+    private static func leadingTime(_ text: String, now: Date, calendar: Calendar) -> (due: Date?, rest: Substring)? {
+        if let match = text.prefixMatch(of:#/([0-9]+)\s*分钟[以之]?后/#) {
+            return (later(Double(match.1),now),text[match.range.upperBound...])
         }
-        title = title.trimmingCharacters(in:.whitespacesAndNewlines)
-        return title.isEmpty ? nil : PetTask(title:title,due:due)
+        if let match = text.prefixMatch(of:#/([0-9]+(?:\.[0-9]+)?|半)\s*个?(半)?小时[以之]?后/#) {
+            let hours = match.1 == "半" ? 0.5 : Double(match.1).map { $0 + (match.2 == nil ? 0 : 0.5) }
+            return (later(hours.map { $0*60 },now),text[match.range.upperBound...])
+        }
+        // "下午3点前" names a deadline and "3点到5点" a span: keep those as plain text.
+        guard let match = text.prefixMatch(of:#/(今天|明天|后天)?\s*(凌晨|早上|上午|中午|下午|傍晚|晚上)?\s*([0-9]{1,2})(?:[:：]([0-9]{2})(?![0-9])|点(?:(半)|([0-9]{1,2})分?|钟)?(?![0-9]|之?前|以前|左右|\s*[-~～—到至]))/#),
+              var hour = Int(match.3) else { return nil }
+        let clock = match.4 != nil
+        // A bare "3点" may be day or night; only a day, a part of the day or a 24-hour number settles it.
+        guard clock || match.1 != nil || match.2 != nil || hour > 12 else { return nil }
+        let rest = text[match.range.upperBound...]
+        let minute = match.5 != nil ? 30 : (match.4 ?? match.6).flatMap { Int($0) } ?? 0
+        var days = ["今天":0,"明天":1,"后天":2][match.1 ?? "今天"] ?? 0
+        switch match.2 {
+        case "下午", "傍晚": if hour < 12 { hour += 12 }
+        case "晚上":
+            if hour == 12 { hour = 0; days += 1 } else if hour < 12 { hour += 12 }
+        case "中午": if hour < 11 { hour += 12 }
+        case "凌晨": if hour == 12 { hour = 0 }
+        default: break
+        }
+        guard hour < 24, minute < 60 else { return (nil,rest) }
+        guard match.1 != nil else { return (ReminderPlan(hour:hour,minute:minute).nextDate(after:now,calendar:calendar),rest) }
+        let due = calendar.date(byAdding:.day,value:days,to:now)
+            .flatMap { calendar.date(bySettingHour:hour,minute:minute,second:0,of:$0) }
+        return (due.flatMap { $0 > now ? $0 : nil },rest)
+    }
+    private static func later(_ minutes: Double?, _ now: Date) -> Date? {
+        guard let minutes, (1...525600).contains(minutes) else { return nil }
+        return now.addingTimeInterval((minutes*60).rounded())
     }
 }
 
@@ -67,6 +94,29 @@ struct DeferredReminders {
         let count = pending.count + events.count
         guard count > 0 else { return nil }
         return (pending, (["刚才有 \(count) 条提醒到达"] + events).joined(separator:" · "))
+    }
+}
+
+/// Reminders whose bubble closed by itself while nobody touched the Mac. They come back with the user;
+/// someone who only sat still for a moment has seen them and is not asked twice.
+struct UnseenReminders {
+    static let away = 60.0
+    private var tasks = [PetTask]()
+    private var idle = 0.0
+
+    /// `idle`: seconds since the last input when the bubble of `task` closed.
+    mutating func expired(_ task: PetTask, idle: Double) {
+        guard idle >= Double(task.reminderDuration) else { return }
+        tasks.removeAll { $0.id == task.id }
+        tasks.append(task)
+        self.idle = max(self.idle,idle)
+    }
+    /// The reminders to repeat now, empty until there is input again.
+    mutating func update(idle: Double) -> [PetTask] {
+        guard !tasks.isEmpty else { return [] }
+        if idle >= self.idle { self.idle = idle; return [] }
+        defer { tasks.removeAll(); self.idle = 0 }
+        return self.idle >= Self.away ? tasks : []
     }
 }
 

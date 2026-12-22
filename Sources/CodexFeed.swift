@@ -9,6 +9,8 @@ struct CodexFeed {
         let event: CodexEvent
         let preview: String?
         let newMessage: Bool
+        /// When the latest reply of the turn was completed.
+        var replied: Date?
     }
     private struct Cursor: Equatable {
         let turn: UUID
@@ -158,7 +160,8 @@ struct CodexFeed {
                 !event.finished && (string(9) == "commentary" || string(8) == "async"))
             if !message && previous?.turn == turn && previous?.event == event { continue }
             changes.append(Update(thread:thread,turn:turn,event:event,
-                                  preview:message ? string(10).flatMap(Self.excerpt) : nil,newMessage:message))
+                                  preview:message ? string(10).flatMap(Self.excerpt) : nil,newMessage:message,
+                                  replied:message ? Date(timeIntervalSince1970:Double(sqlite3_column_int64(query,6))/1000) : nil))
         }
         guard result == SQLITE_DONE else { return nil }
         snapshot = files

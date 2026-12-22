@@ -14,7 +14,7 @@ final class Studio:ObservableObject {
     private var selection=UUID()
     @Published private var profile:Profile
     private var previewYaw:Float
-    var hasUnsavedChanges: Bool { draft != library.profile(library.active) }
+    var hasUnsavedChanges: Bool { !untouched.isEmpty || draft != library.profile(library.active) }
     @Published private(set) var previewPaused = false
     private var pausedAt = 0.0, pauseDuration = 0.0
     func togglePreview() {
@@ -49,6 +49,9 @@ final class Studio:ObservableObject {
     @Published var taskPage: TaskPage = .pending
     @Published var selectedTool: OtohaTool = .snip
     @Published private(set) var wardrobe:[WardrobeItem]=[]
+    /// Edited pieces of `wardrobe` as they are saved on disk, by id. Like the outfit, edits belong to the draft
+    /// until they are applied.
+    private var untouched:[String:WardrobeItem]=[:]
     /// How the preview fitted each worn garment.
     @Published private(set) var garmentStatus:[String:String]=[:]
     @Published var tab:Int {didSet {if tab==0 {openPreview()}}}
@@ -92,6 +95,7 @@ final class Studio:ObservableObject {
         previewPaused = false; pauseDuration = 0
         preview?.show(model,profile:profile)
         draft=profile;loading=false
+        untouched=[:]
         wardrobe=library.wardrobe(profile.id)
         dressPreview()
         // Re-selecting the same outfit skips the dress job and its completion callback.
@@ -128,15 +132,17 @@ final class Studio:ObservableObject {
         draft.outfit=outfit
         dressPreview()
     }
-    /// Saves an edited item and shows the change on the preview.
+    /// Shows an edited item on the preview; `apply` saves it.
     func update(_ item:WardrobeItem) {
-        guard let index=wardrobe.firstIndex(where:{$0.id==item.id}),wardrobe[index] != item else {return}
-        do {try library.save(item)} catch {library.error="无法保存服饰。"+error.localizedDescription;return}
+        guard !item.isBuiltin,let index=wardrobe.firstIndex(where:{$0.id==item.id}),wardrobe[index].spec != item.spec else {return}
+        let saved=untouched[item.id] ?? wardrobe[index]
+        untouched[item.id] = saved.spec == item.spec ? nil : saved
         wardrobe[index]=item
         dressPreview()
     }
     func reloadWardrobe() {
-        wardrobe = library.wardrobe(draft.id)
+        let edited=wardrobe.filter {untouched[$0.id] != nil}
+        wardrobe = library.wardrobe(draft.id).map { saved in edited.first {$0.id==saved.id} ?? saved }
         dressPreview()
     }
     func applyPreset(_ preset: OutfitPreset) {
@@ -189,6 +195,7 @@ final class Studio:ObservableObject {
     }
     func removeWardrobe(_ item:WardrobeItem) {
         do {try library.trashWardrobe(item)} catch {library.error="无法移除服饰。"+error.localizedDescription;return}
+        untouched[item.id]=nil
         wardrobe.removeAll {$0.id==item.id}
         if var outfit=draft.outfit {
             outfit.worn=outfit.worn.filter {$0.value != item.id}
@@ -313,7 +320,16 @@ final class Studio:ObservableObject {
         next.slots.append("")
         draft=next
     }
-    func apply(){guard !loading,let preview else{return};onApply?(draft,preview.imported)}
+    func apply(){
+        guard !loading,let preview else{return}
+        do {
+            for item in wardrobe where untouched[item.id] != nil {
+                try library.save(item)
+                untouched[item.id]=nil
+            }
+        } catch {library.error="无法保存服饰。"+error.localizedDescription;return}
+        onApply?(draft,preview.imported)
+    }
 }
 struct DraftControls: View {
     @ObservedObject var studio: Studio

@@ -124,8 +124,9 @@ enum BuiltinClothing {
         return [source(.vertex,0),source(.normal,12)]
     }
 
+    private static let seatMap = folder.appendingPathComponent("denim-seat.jpg")
     static func seatCorrection(for node: SCNNode, tuckedVest: Bool, joggers: Bool = false,
-                               total:Int? = nil, vertices:[Int]? = nil) -> SCNMorpher? {
+                               total:Int? = nil, vertices:[Int]? = nil, originals:OriginalMaps? = nil) -> SCNMorpher? {
         guard let geometry = node.geometry, let count = geometry.sources(for:.vertex).first?.vectorCount,
               let target = trouserTargets(joggers:joggers,total:total ?? count,vertices:vertices),
               target[0].vectorCount == count else { return nil }
@@ -137,7 +138,7 @@ enum BuiltinClothing {
         // emission sampler, clearing emission before SceneKit lights the cloth.
         if let i = geometry.materials.firstIndex(where: { $0.name == "denim" }),
            let fabric = geometry.materials[i].copy() as? SCNMaterial,
-           let seated = OutfitPainter.image(folder.appendingPathComponent("denim-seat.jpg")) {
+           let seated = originals?.image(seatMap) ?? OutfitPainter.bundledImage(seatMap) {
             fabric.emission.contents = seated
             fabric.emission.mipFilter = .linear
             fabric.emission.maxAnisotropy = 8
@@ -268,7 +269,7 @@ enum BuiltinClothing {
         }
         switch finish {
         case "ivory", "fleece":
-            m.diffuse.contents = OutfitPainter.image(folder.appendingPathComponent(finish + ".png"))
+            m.diffuse.contents = OutfitPainter.bundledImage(folder.appendingPathComponent(finish + ".png"))
             m.diffuse.mipFilter = .linear
             m.diffuse.maxAnisotropy = 16
             m.specular.contents = color(27,25,24)
@@ -278,10 +279,10 @@ enum BuiltinClothing {
         case "cordEye": m.diffuse.contents = color(107,120,149)
         case "tip": m.diffuse.contents = color(199,200,214)
         case "denim", "loops":
-            m.diffuse.contents = OutfitPainter.image(folder.appendingPathComponent("denim.jpg"))
+            m.diffuse.contents = OutfitPainter.bundledImage(folder.appendingPathComponent("denim.jpg"))
             m.diffuse.mipFilter = .linear
             m.diffuse.maxAnisotropy = 16
-            if let normal = OutfitPainter.image(folder.appendingPathComponent("denim-normal.png")) {
+            if let normal = OutfitPainter.bundledImage(folder.appendingPathComponent("denim-normal.png")) {
                 m.normal.contents = normal
                 m.normal.intensity = 0.88
                 m.normal.mipFilter = .linear
@@ -437,7 +438,7 @@ enum BuiltinClothing {
     // The neck, seams and turnbacks are cut from the same jersey. Share
     // the atlas and fibre maps, including in simultaneous studio previews.
     private static let jersey: OutfitTexture? = {
-        guard let atlas = OutfitPainter.image(folder.appendingPathComponent("cotton.png")) else { return nil }
+        guard let atlas = OutfitPainter.bundledImage(folder.appendingPathComponent("cotton.png")) else { return nil }
         let m = SCNMaterial()
         m.diffuse.contents = atlas
         let fabric = WardrobeItem.Spec(name:"cotton",slot:.top,fabric:.cotton,fabricScale:0.94)

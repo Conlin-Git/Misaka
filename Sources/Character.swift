@@ -404,20 +404,20 @@ final class Character {
             mat.specular.contents = NSColor(calibratedWhite:0.055,alpha:1)
             mat.isDoubleSided = true
             if mesh.name=="character" {
-                guard let tex=NSImage(contentsOf:resources.appendingPathComponent("uniform.jpg")) else { throw PetError("角色贴图缺失") }
+                guard let tex=OutfitPainter.bundledImage(resources.appendingPathComponent("uniform.jpg")) else { throw PetError("角色贴图缺失") }
                 mat.diffuse.contents = tex
                 mat.diffuse.contentsTransform=SCNMatrix4MakeScale(1,-1,1)
                 mat.diffuse.wrapS = .repeat; mat.diffuse.wrapT = .repeat
                 mat.diffuse.mipFilter = .linear
                 guard let school = mat.copy() as? SCNMaterial,
-                      let atlas = NSImage(contentsOf:resources.appendingPathComponent("Clothing/school.jpg")) else {
+                      let atlas = OutfitPainter.bundledImage(resources.appendingPathComponent("Clothing/school.jpg")) else {
                     throw PetError("原版校服贴图缺失")
                 }
                 school.diffuse.contents = atlas
                 schoolMaterial = school
                 mat.diffuse.maxAnisotropy = 16
                 let grain = resources.appendingPathComponent("Clothing/uniform-weave.png")
-                mat.multiply.contents = NSImage(contentsOf:grain)
+                mat.multiply.contents = OutfitPainter.bundledImage(grain)
                 mat.multiply.contentsTransform = mat.diffuse.contentsTransform
                 mat.multiply.wrapS = .repeat; mat.multiply.wrapT = .repeat
                 mat.multiply.mipFilter = .linear
@@ -486,13 +486,15 @@ final class Character {
         }
     }
     // Geometry and motion arrays are immutable. Each view owns its pose and skin bindings.
-    init(sharing source:Character) {
+    /// `originals` gives this copy its own materials with the full-size maps.
+    init(sharing source:Character, originals:OriginalMaps? = nil) {
         uniformSilhouette=source.uniformSilhouette
         info=source.info; clips=source.clips; frames=source.frames; tangents=source.tangents
         skirtSitFrames=source.skirtSitFrames; skirtSitTangents=source.skirtSitTangents
         rest=source.rest; spineIndex=source.spineIndex; actionGaze=source.actionGaze
         seatVertices=source.seatVertices
-        textureURL=source.textureURL; bodySource=source.bodySource
+        textureURL=source.textureURL
+        bodySource=source.bodySource.map { originals?.geometry($0) ?? $0 }
         bones=info.bones.map { joint in let node=SCNNode();node.name=joint.name;return node }
         head=bones[actionGaze.chain.last!]
         for (index,joint) in info.bones.enumerated() {
@@ -512,7 +514,7 @@ final class Character {
         }
         apply(rest)
         for mesh in source.root.childNodes where mesh.name != "garment" {
-            guard let skin=mesh.name=="character" ? source.bodySkin : mesh.skinner, let geometry=mesh.name=="character" ? source.bodySource ?? skin.baseGeometry : skin.baseGeometry else {continue}
+            guard let skin=mesh.name=="character" ? source.bodySkin : mesh.skinner, let geometry=mesh.name=="character" ? bodySource ?? skin.baseGeometry : skin.baseGeometry else {continue}
             let node=SCNNode(geometry:geometry)
             node.name=mesh.name
             node.skinner=SCNSkinner(baseGeometry:geometry,bones:skinBones,
@@ -521,10 +523,11 @@ final class Character {
             if mesh.name == "character", let school = source.schoolSkin {
                 bodySkin = node.skinner
                 node.skinner = nil
-                schoolSkin = SCNSkinner(baseGeometry:school.baseGeometry,bones:skinBones,
+                let uniform = school.baseGeometry.map { originals?.geometry($0) ?? $0 }
+                schoolSkin = SCNSkinner(baseGeometry:uniform,bones:skinBones,
                     boneInverseBindTransforms:school.boneInverseBindTransforms,
                     boneWeights:school.boneWeights,boneIndices:school.boneIndices)
-                node.geometry = school.baseGeometry
+                node.geometry = uniform
                 node.skinner = schoolSkin
             }
             root.addChildNode(node)

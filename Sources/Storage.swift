@@ -288,6 +288,8 @@ final class Library:ObservableObject {
         let all=defaults.data(forKey:"profiles").flatMap{try? JSONDecoder().decode([Profile].self,from:$0)} ?? [.original]
         profiles=all.map { saved in
             var profile=saved
+            // Saved before the built-in character was renamed.
+            if profile.id=="original" && profile.name=="御坂美琴" {profile.name=Profile.original.name}
             profile.slots=Profile.paddedSlots(saved.slots)
             return profile
         }

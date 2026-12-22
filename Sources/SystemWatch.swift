@@ -227,21 +227,88 @@ enum CallProbe {
         return AudioObjectGetPropertyData(device,&address,0,nil,&size,&running) == noErr && running != 0
     }
 
-    private static func cameraRunning() -> Bool {
+    static func cameras() -> [CMIOObjectID] {
         var address = CMIOObjectPropertyAddress(mSelector:CMIOObjectPropertySelector(kCMIOHardwarePropertyDevices),
                                                 mScope:CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
                                                 mElement:CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
         var size = UInt32(0)
-        guard CMIOObjectGetPropertyDataSize(CMIOObjectID(kCMIOObjectSystemObject),&address,0,nil,&size) == noErr, size > 0 else { return false }
+        guard CMIOObjectGetPropertyDataSize(CMIOObjectID(kCMIOObjectSystemObject),&address,0,nil,&size) == noErr, size > 0 else { return [] }
         var devices = [CMIOObjectID](repeating:0,count:Int(size)/MemoryLayout<CMIOObjectID>.size)
         var used = UInt32(0)
-        guard CMIOObjectGetPropertyData(CMIOObjectID(kCMIOObjectSystemObject),&address,0,nil,size,&used,&devices) == noErr else { return false }
-        address.mSelector = CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere)
-        return devices.contains { device in
+        guard CMIOObjectGetPropertyData(CMIOObjectID(kCMIOObjectSystemObject),&address,0,nil,size,&used,&devices) == noErr else { return [] }
+        return devices
+    }
+    private static func cameraRunning() -> Bool {
+        var address = CMIOObjectPropertyAddress(mSelector:CMIOObjectPropertySelector(kCMIODevicePropertyDeviceIsRunningSomewhere),
+                                                mScope:CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+                                                mElement:CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+        return cameras().contains { device in
             var running = UInt32(0)
             var got = UInt32(0)
             return CMIOObjectGetPropertyData(device,&address,0,nil,UInt32(MemoryLayout<UInt32>.size),&got,&running) == noErr && running != 0
         }
+    }
+}
+
+/// Reports that a camera, microphone or player may have started or stopped, so the probes above only have to
+/// run then instead of every second. It never says what changed: the probes stay the one place that decides.
+final class DeviceEvents {
+    private let queue: DispatchQueue
+    private let changed: () -> Void
+    // Confined to `queue`. The blocks are stored because removing a listener takes the same block.
+    private var processes = Set<AudioObjectID>(), cameras = Set<CMIOObjectID>()
+    private var audioListener: AudioObjectPropertyListenerBlock!, listListener: AudioObjectPropertyListenerBlock!
+    private var cameraListener: CMIOObjectPropertyListenerBlock!, camerasListener: CMIOObjectPropertyListenerBlock!
+    /// Before macOS 14.2 there is no list of audio processes to listen to.
+    static var available: Bool { if #available(macOS 14.2, *) { return true } else { return false } }
+
+    /// `changed` is called on `queue`.
+    init(queue: DispatchQueue, changed: @escaping () -> Void) {
+        self.queue = queue
+        self.changed = changed
+        guard #available(macOS 14.2, *) else { return }
+        audioListener = { [weak self] _,_ in self?.changed() }
+        listListener = { [weak self] _,_ in self?.watchProcesses(); self?.changed() }
+        cameraListener = { [weak self] _,_ in self?.changed() }
+        camerasListener = { [weak self] _,_ in self?.watchCameras(); self?.changed() }
+        queue.async { [weak self] in
+            guard let self else { return }
+            var list = Self.audio(kAudioHardwarePropertyProcessObjectList)
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject),&list,queue,self.listListener)
+            var devices = Self.camera(kCMIOHardwarePropertyDevices)
+            CMIOObjectAddPropertyListenerBlock(CMIOObjectID(kCMIOObjectSystemObject),&devices,queue,self.camerasListener)
+            self.watchProcesses()
+            self.watchCameras()
+        }
+    }
+    @available(macOS 14.2, *)
+    private static let running = [kAudioProcessPropertyIsRunningInput,kAudioProcessPropertyIsRunningOutput]
+    private static func audio(_ selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        .init(mSelector:selector,mScope:kAudioObjectPropertyScopeGlobal,mElement:kAudioObjectPropertyElementMain)
+    }
+    private static func camera(_ selector: Int) -> CMIOObjectPropertyAddress {
+        .init(mSelector:CMIOObjectPropertySelector(selector),mScope:CMIOObjectPropertyScope(kCMIOObjectPropertyScopeGlobal),
+              mElement:CMIOObjectPropertyElement(kCMIOObjectPropertyElementMain))
+    }
+    /// Listeners of a process that quit go away with its audio object.
+    private func watchProcesses() {
+        guard #available(macOS 14.2, *) else { return }
+        let now = Set(CallProbe.audioProcesses() ?? [])
+        for process in now.subtracting(processes) {
+            for selector in Self.running {
+                var address = Self.audio(selector)
+                AudioObjectAddPropertyListenerBlock(process,&address,queue,audioListener)
+            }
+        }
+        processes = now
+    }
+    private func watchCameras() {
+        let now = Set(CallProbe.cameras())
+        for device in now.subtracting(cameras) {
+            var address = Self.camera(kCMIODevicePropertyDeviceIsRunningSomewhere)
+            CMIOObjectAddPropertyListenerBlock(device,&address,queue,cameraListener)
+        }
+        cameras = now
     }
 }
 
@@ -291,6 +358,10 @@ final class CalendarWatch {
     private let store = EKEventStore()
     private var timer: Timer?
     private var announced = [String:Date]()
+    /// The calendar database can take a while to answer, so it is read off the main thread, one query at a time.
+    private let queue = DispatchQueue(label:"otoha.calendar",qos:.utility)
+    private var checking = false
+    private struct Upcoming { let key: String, title: String, start: Date, end: Date }
     var lead = 10
     var onEvent: ((String, Int) -> Void)?
 
@@ -312,17 +383,29 @@ final class CalendarWatch {
         check()
     }
     func stop() { timer?.invalidate(); timer = nil }
-    func check(now: Date = Date()) {
-        guard Self.authorized else { return }
+    private func check() {
+        guard Self.authorized, !checking else { return }
+        checking = true
+        let now = Date(), horizon = now.addingTimeInterval(Double(lead)*60)
+        queue.async { [weak self, store] in
+            let predicate = store.predicateForEvents(withStart:now,end:horizon.addingTimeInterval(60),calendars:nil)
+            let found = store.events(matching:predicate)
+                .filter { !$0.isAllDay && $0.startDate > now && $0.startDate <= horizon }
+                .map { Upcoming(key:($0.eventIdentifier ?? $0.title ?? "")+"@\($0.startDate.timeIntervalSince1970)",
+                                title:$0.title?.isEmpty == false ? $0.title! : "日程",start:$0.startDate,end:$0.endDate ?? $0.startDate) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.checking = false
+                // Turned off while the query ran.
+                if self.timer != nil { self.announce(found) }
+            }
+        }
+    }
+    private func announce(_ found: [Upcoming], now: Date = Date()) {
         announced = announced.filter { $0.value > now }
-        let horizon = now.addingTimeInterval(Double(lead)*60)
-        let predicate = store.predicateForEvents(withStart:now,end:horizon.addingTimeInterval(60),calendars:nil)
-        for event in store.events(matching:predicate) where !event.isAllDay && event.startDate > now && event.startDate <= horizon {
-            let key = (event.eventIdentifier ?? event.title ?? "")+"@\(event.startDate.timeIntervalSince1970)"
-            guard announced[key] == nil else { continue }
-            announced[key] = event.endDate ?? event.startDate
-            let minutes = max(1,Int((event.startDate.timeIntervalSince(now)/60).rounded()))
-            onEvent?(event.title?.isEmpty == false ? event.title! : "日程",minutes)
+        for event in found where announced[event.key] == nil {
+            announced[event.key] = event.end
+            onEvent?(event.title,max(1,Int((event.start.timeIntervalSince(now)/60).rounded())))
         }
     }
 }
