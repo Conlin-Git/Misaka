@@ -82,6 +82,20 @@ struct ToolRelease: Equatable {
         return try parse(data,for:tool)
     }
 
+    /// Keeps a found update across restarts, so its notice does not wait for the next daily check.
+    /// Only what cannot be derived is stored: the address always follows from the tool and the version.
+    func remember(in defaults: UserDefaults) {
+        defaults.set(["version":version,"size":size,"notes":notes] as [String:Any],forKey:"tools.remote."+tool.id)
+    }
+    static func remembered(_ tool: OtohaTool, in defaults: UserDefaults, installed: String?) -> Self? {
+        guard let saved = defaults.dictionary(forKey:"tools.remote."+tool.id), let installed,
+              let version = saved["version"] as? String, valid(version), !newer(installed,than:version),
+              let size = saved["size"] as? Int, (1...128*1024*1024).contains(size) else { return nil }
+        let name = "Otoha-\(tool.id)-\(version).zip"
+        guard let archive = URL(string:"https://github.com/Conlin-Git/\(tool.id)/releases/download/v\(version)/"+name) else { return nil }
+        return Self(tool:tool,version:version,archive:archive,size:size,notes:saved["notes"] as? String ?? "")
+    }
+
     func download(in work: URL) async throws -> URL {
         let target = work.appendingPathComponent(archive.lastPathComponent)
         let (file,response) = try await URLSession.shared.download(from:archive)
@@ -128,6 +142,11 @@ struct ToolPackages {
 
     func version(_ tool: OtohaTool, at url: URL? = nil) -> String? {
         metadata(tool,at:url)?.version
+    }
+
+    /// Settings the installed copy describes. Older copies have none and open their own window instead.
+    func manifest(_ tool: OtohaTool) -> ToolManifest? {
+        version(tool) == nil ? nil : ToolManifest.load(app(tool))
     }
 
     func metadata(_ tool: OtohaTool, at url: URL? = nil) -> Metadata? {

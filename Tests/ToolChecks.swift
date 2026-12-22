@@ -207,12 +207,119 @@ func checkTools(_ output: URL, online: Bool) async throws {
         try check(try captureTools("tools-off-"+tool.id) == icons && view.frame.size == original,"开关不改变侧栏位置")
     }
     print("深色模式工具页检查中、离线失败及各开关切换后，所有图标像素行一致")
+    try await checkToolPages(output,scratch:scratch,defaults:defaults)
     // A valid plist and a mismatched resource must not be enough to execute a helper.
     try Data("tampered".utf8).write(to:packages.app(.snip).appendingPathComponent("Contents/Resources/AppIcon.icns"))
     var failed = false
     do { try packages.verify(.snip,at:packages.app(.snip),expected:store[.snip].installed!) } catch { failed = true }
     try check(failed,"拒绝被篡改的工具")
     print("工具检查通过，覆盖三个私有安装包、签名、拒绝覆盖、正式版解析和八种开关组合")
+}
+
+/// The settings that installed tools describe: reading them, writing the tools' preferences and drawing the pages.
+@MainActor
+private func checkToolPages(_ output: URL, scratch: URL, defaults: UserDefaults) async throws {
+    let sample = """
+    {"schema":1,"future":true,"pages":[{"title":"通用","sections":[{"title":"示例","rows":[
+    {"type":"toggle","key":"a","label":"开关","default":true},
+    {"type":"slider","key":"b","label":"滑块","default":1.75,"min":1.3,"max":2.4,"step":0.05},
+    {"type":"choice","key":"c","label":"选项","default":4,"options":[{"value":0,"title":"零"},{"value":4,"title":"四"}],"enabledWhen":[{"key":"a"},{"key":"d","not":true}]},
+    {"type":"toggle","key":"d","label":"模式","default":false,"enabledWhen":[{"any":[{"key":"a","equals":false},{"key":"c","equals":4}]}]},
+    {"type":"hologram","label":"以后才有的控件","default":{"x":1}},
+    {"type":"slider","label":"缺少键"}]}]}]}
+    """
+    guard let manifest = ToolManifest.parse(Data(sample.utf8)) else { throw PetError("清单解析失败") }
+    let rows = manifest.pages[0].sections[0].rows
+    try check(rows.map(\.isKnown) == [true,true,true,true,false,false],"不认识或不完整的行单独退回，不影响整页")
+    try check(ToolManifest.parse(Data(sample.replacingOccurrences(of:"\"schema\":1",with:"\"schema\":2").utf8)) == nil,"不兼容的清单不显示")
+    try check(ToolManifest.parse(Data("[]".utf8)) == nil && ToolManifest.parse(Data()) == nil,"损坏的清单不显示")
+    try check(manifest.fallback("c") == .number(4) && manifest.fallback("x") == nil,"默认值")
+
+    // Values must arrive in the tool's own preferences in the types it reads.
+    let domain = "local.otoha.tests.pages."+UUID().uuidString
+    let tool = UserDefaults(suiteName:domain)!
+    defer { tool.removePersistentDomain(forName:domain) }
+    let store = ToolPreferences(domain:domain)
+    var changed = [String]()
+    store.onChange = { changed.append($0) }
+    store.set(.flag(false),for:"a"); store.set(.number(18),for:"b"); store.set(.number(1.45),for:"c"); store.set(.text("图"),for:"d")
+    store.set(.flag(false),for:"a")
+    try check(changed == ["a","b","c","d"],"只通知真正的改动")
+    try check(tool.object(forKey:"a") as? Bool == false && tool.integer(forKey:"b") == 18 && tool.double(forKey:"c") == 1.45 && tool.string(forKey:"d") == "图","工具读到相同的值")
+    store.set(nil,for:"b")
+    try check(tool.object(forKey:"b") == nil && store.stored("b") == nil,"恢复默认会删掉键")
+    tool.set(1,forKey:"a")
+    store.refresh()
+    try check(store.stored("a")?.isOn == true && store.stored("a")?.matches(.flag(true)) == true,"整数也能当开关")
+    defaults.register(defaults:["onlyInPet":true])
+    try check(store.stored("onlyInPet") == nil && store.stored("AppleLanguages") == nil,"不混入音羽自己和全局的偏好")
+
+    // An update that was found stays known after a restart, but only for a sound version.
+    let found = ToolRelease(tool:.snip,version:"9.8.7",archive:URL(string:"https://github.com/Conlin-Git/SnipGo/releases/download/v9.8.7/Otoha-SnipGo-9.8.7.zip")!,size:100,notes:"- 说明")
+    found.remember(in:defaults)
+    try check(ToolRelease.remembered(.snip,in:defaults,installed:"1.0.0") == found,"重启后保留待更新的版本")
+    try check(ToolRelease.remembered(.snip,in:defaults,installed:"9.9.0") == nil && ToolRelease.remembered(.snip,in:defaults,installed:nil) == nil,"已更新或未安装时不再提示")
+    defaults.set(["version":"../9","size":100],forKey:"tools.remote.SnipGo")
+    try check(ToolRelease.remembered(.snip,in:defaults,installed:"1.0.0") == nil,"拒绝无效的记录")
+    defaults.removeObject(forKey:"tools.remote.SnipGo")
+
+    // Pages of the packages built next to this checkout or already part of it.
+    var sent = [String]()
+    let center = ToolCenter(directory:scratch,defaults:defaults,domain:{ domain+"."+$0.id })
+    center.deliver = { sent.append($0.id+" "+$1) }
+    var described = 0
+    for tool in OtohaTool.allCases {
+        guard tool.supported, let manifest = center.manifests[tool] else { continue }
+        described += 1
+        let toolRows = manifest.pages.flatMap(\.sections).flatMap(\.rows)
+        for row in toolRows { try check(row.isKnown,"\(tool.id)「\(row.label)」能直接显示") }
+        let keys = Set(toolRows.compactMap(\.key))
+        func referenced(_ conditions: [ToolManifest.Condition]) -> [String] { conditions.flatMap { [$0.key].compactMap { $0 } + referenced($0.any ?? []) } }
+        for row in toolRows {
+            try check(Set(referenced(row.enabledWhen ?? []) + (row.keys ?? [])).isSubset(of:keys),"\(tool.id)「\(row.label)」引用的键存在")
+            if let options = row.options, row.source == nil, let value = row.value {
+                try check(options.contains { $0.value.matches(value) },"\(tool.id)「\(row.label)」的默认值在选项里")
+            }
+        }
+        center.setEnabled(tool,true)
+        try await drawPages(tool,manifest,center,output)
+        center.setEnabled(tool,false)
+    }
+    if described > 0 {
+        center.setShortcut(.init(tool:.snip,id:"capture"),nil)
+        center.recordingShortcut = .init(tool:.snip,id:"capture")
+        center.recordingShortcut = .init(tool:.bar,id:"global")
+        center.recordingShortcut = nil
+        let kinds = try sent.suffix(5).map { text -> String in
+            let parts = text.split(separator:" ",maxSplits:1)
+            let message = try JSONSerialization.jsonObject(with:Data(parts[1].utf8)) as! [String:Any]
+            return "\(parts[0]) \(message["kind"]!) \(message["on"] ?? "")"
+        }
+        try check(kinds == ["SnipGo shortcut ","SnipGo recording 1","SnipGo recording 0","BarFold recording 1","BarFold recording 0"],"录制快捷键时停用并恢复工具的快捷键")
+    }
+    print("内嵌设置检查通过，",described,"个工具带设置清单")
+}
+
+/// Draws every page and checks that nothing below the controls moves while a tool is opened.
+@MainActor
+private func drawPages(_ tool: OtohaTool, _ manifest: ToolManifest, _ center: ToolCenter, _ output: URL) async throws {
+    let folder = output.appendingPathComponent("Pages")
+    try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+    for (index,page) in manifest.pages.enumerated() {
+        for dark in [false,true] {
+            let view = NSHostingView(rootView:ToolPage(center:center,preferences:center.settings(tool),tool:tool,manifest:manifest,page:page)
+                .frame(width:636,height:900).background(Color(nsColor:.windowBackgroundColor)))
+            let window = NSWindow(contentRect:NSRect(x:0,y:0,width:636,height:900),styleMask:[.borderless],backing:.buffered,defer:false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            window.appearance = NSAppearance(named:dark ? .darkAqua : .aqua)
+            try await Task.sleep(nanoseconds:80_000_000)
+            view.layoutSubtreeIfNeeded()
+            guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { throw PetError("设置渲染失败") }
+            view.cacheDisplay(in:view.bounds,to:rep)
+            try rep.representation(using:.png,properties:[:])?.write(to:folder.appendingPathComponent("\(tool.id)-\(index+1)\(dark ? "-dark" : "").png"))
+        }
+    }
 }
 
 private final class OfflineToolCheck: URLProtocol {

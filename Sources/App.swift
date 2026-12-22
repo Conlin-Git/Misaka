@@ -241,6 +241,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
             activity.reset(now:ProcessInfo.processInfo.systemUptime)
             library.onActivityChange = { [weak self] in self?.activity.reset(now:ProcessInfo.processInfo.systemUptime) }
             library.onHotKeysChange = { [weak self] in self?.applyHotKeys() }
+            library.tools.onRecording = { [weak self] in self?.applyHotKeys() }
             library.onCalendarChange = { [weak self] in self?.applyCalendar() }
             library.onDistractionChange = { [weak self] in self?.probeSoon(); self?.refreshDistractionState() }
             library.onMusicDanceChange = { [weak self] in self?.musicSettingsChanged() }
@@ -1310,9 +1311,10 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
     /// Registers the shortcuts saved in settings; while one is being recorded, none are active.
     private func applyHotKeys() {
         if let menu = item?.menu { showShortcuts(in:menu) }
-        guard library.hotKeys, library.recordingHotKey == nil else {
+        let recording = library.recordingHotKey != nil || library.tools.recordingShortcut != nil
+        guard library.hotKeys, !recording else {
             hotKeys.unregister()
-            if library.recordingHotKey == nil, !library.hotKeyProblems.isEmpty { library.hotKeyProblems = [:] }
+            if !recording, !library.hotKeyProblems.isEmpty { library.hotKeyProblems = [:] }
             return
         }
         let set = HotKeyAction.allCases.compactMap { action in library.shortcut(action).map { (action,$0) } }
