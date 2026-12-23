@@ -5,11 +5,13 @@ import Darwin
 enum OtohaTool: String, CaseIterable, Identifiable {
     case snip = "SnipGo", bar = "BarFold", mark = "MarkPeak"
     var id: String { rawValue }
+    /// Shown to the user. MarkPeak was renamed; its repository, packages and identifiers keep the old name.
+    var name: String { self == .mark ? "AnyPeak" : rawValue }
     var label: String {
         switch self {
         case .snip: return "截图与录屏"
         case .bar: return "菜单栏管理"
-        case .mark: return "Markdown 编辑器"
+        case .mark: return "文件预览与编辑"
         }
     }
     var icon: String {
@@ -216,7 +218,7 @@ struct ToolPackages {
         try await beforeReplace?()
         try Task.checkCancellation()
         guard version(tool) == previous else { throw PetError("工具版本已变化，请重新检查。") }
-        guard !isRunning(tool) else { throw PetError("请先保存工作并退出音羽中的 \(tool.id)，再更新。") }
+        guard !isRunning(tool) else { throw PetError("请先保存工作并退出音羽中的 \(tool.name)，再更新。") }
         // Same-volume atomic swap. The previous verified copy moves to our private staging directory.
         guard renamex_np(staged.path,destination.path,UInt32(replacing ? RENAME_SWAP : RENAME_EXCL)) == 0
         else { throw PetError("安装失败，已保留原文件。") }

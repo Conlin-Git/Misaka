@@ -248,7 +248,7 @@ final class ToolCenter: ObservableObject {
             let remote = self[release.tool].remote
             let text = remote?.version == release.version ? remote?.notes ?? "" : release.notes
             let notes = text.split(separator:"\n").filter { $0.hasPrefix("- ") }.prefix(2).joined(separator:"\n")
-            return "\(release.tool.id)  \(self[release.tool].installed ?? "") → \(release.version)" +
+            return "\(release.tool.name)  \(self[release.tool].installed ?? "") → \(release.version)" +
                 (notes.isEmpty ? "" : "\n"+String(notes.prefix(180)))
         }.joined(separator:"\n\n") + "\n\n请先保存文稿并结束录制。正在运行的工具会正常退出，更新后重新打开。"
         alert.addButton(withTitle:"立即更新")
@@ -457,12 +457,12 @@ struct ToolSettings: View {
     private static let overview = "版本"
 
     var body: some View {
-        SettingsSplit(selection: $selection, title: selection.id + " · " + selection.label) {
+        SettingsSplit(selection: $selection, title: selection.name + " · " + selection.label) {
             Section("音羽工具") {
                 ForEach(OtohaTool.allCases) { tool in
                     Label {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(tool.id)
+                            Text(tool.name)
                             Text(summary(tool)).font(.caption).foregroundStyle(statusColor(tool))
                         }.padding(.vertical, 4)
                     } icon: {
@@ -495,7 +495,7 @@ struct ToolSettings: View {
             Toggle("启用", isOn: Binding(get: { center[selection].enabled }, set: { center.setEnabled(selection, $0) }))
                 .toggleStyle(.switch).controlSize(.small)
                 .disabled(center[selection].status != nil || !selection.supported)
-                .accessibilityLabel("启用 " + selection.id)
+                .accessibilityLabel("启用 " + selection.name)
         }
         .onAppear { center.watch(selection) }
         .onDisappear { center.watch(nil) }
@@ -503,7 +503,7 @@ struct ToolSettings: View {
         // Access is granted in System Settings and shortcuts can be changed in the tool's own window.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in center.watch(selection) }
         .alert(item:$restart) { tool in
-            Alert(title:Text("重新打开 \(tool.id)？"),
+            Alert(title:Text("重新打开 \(tool.name)？"),
                   message:Text(tool == .bar
                       ? "更新音羽内置的 BarFold 后，将恢复原有的菜单栏图标和折叠边界。现有分组和设置会保留。"
                       : "首次使用新设置窗口需要更新音羽内置的副本。请先保存文稿、结束录制。独立应用不受影响。"),

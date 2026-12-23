@@ -14,6 +14,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
     let center = ToolCenter(directory:scratch,defaults:defaults)
     let packages = center.packages
     try check(ToolRelease.newer("1.10.0",than:"1.9.12"),"数字版本排序")
+    try check(OtohaTool.allCases.map(\.name) == ["SnipGo","BarFold","AnyPeak"] && OtohaTool.mark.id == "MarkPeak","改名只影响显示，下载与标识沿用旧名")
     try check(!ToolRelease.valid("1.2.3-beta") && !ToolRelease.valid("../2"),"无效版本")
     try check(ToolCenter.Destination.settings.arguments == ["--otoha-host","--otoha-settings"],"首次打开设置")
     try check(!ToolCenter.Destination.actions.arguments.contains("--otoha-settings"),"菜单与设置分开")
