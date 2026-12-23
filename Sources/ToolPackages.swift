@@ -3,32 +3,27 @@ import CryptoKit
 import Darwin
 
 enum OtohaTool: String, CaseIterable, Identifiable {
-    case snip = "SnipGo", bar = "BarFold", mark = "MarkPeak"
+    case snip = "SnipGo", bar = "BarFold"
     var id: String { rawValue }
-    /// Shown to the user. MarkPeak was renamed; its repository, packages and identifiers keep the old name.
-    var name: String { self == .mark ? "AnyPeak" : rawValue }
     var label: String {
         switch self {
         case .snip: return "截图与录屏"
         case .bar: return "菜单栏管理"
-        case .mark: return "文件预览与编辑"
         }
     }
     var icon: String {
         switch self {
         case .snip: return "scissors"
         case .bar: return "menubar.rectangle"
-        case .mark: return "doc.richtext"
         }
     }
     var identifier: String { self == .snip ? "local.snipgo.app" : "com.conlin." + id }
-    var minimum: Int { self == .snip ? 15 : (self == .bar ? 13 : 14) }
+    var minimum: Int { self == .snip ? 15 : 13 }
     var supported: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= minimum }
     var fingerprint: String {
         switch self {
         case .snip: return "B291F2C16ED2715FC7FEA91E056D6A1C147F6E2C"
         case .bar: return "FC871BC7D0841EC9E6CFAAC0222C91339E18288D"
-        case .mark: return "20D8CBE83A71204EFEEC8D1BD1687EFA23B424BE"
         }
     }
     var key: String {
@@ -99,17 +94,21 @@ struct ToolRelease: Equatable {
     }
 
     func download(in work: URL) async throws -> URL {
+        try await Self.fetch(archive,size:size,key:tool.key,in:work)
+    }
+    /// Downloads a release and checks its size and signature.
+    static func fetch(_ archive: URL, size: Int, key: String, in work: URL, session: URLSession = .shared) async throws -> URL {
         let target = work.appendingPathComponent(archive.lastPathComponent)
-        let (file,response) = try await URLSession.shared.download(from:archive)
+        let (file,response) = try await session.download(from:archive)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               try file.resourceValues(forKeys:[.fileSizeKey]).fileSize == size
         else { throw PetError("下载不完整，请稍后重试。") }
         try FileManager.default.moveItem(at:file,to:target)
-        let (data,http) = try await URLSession.shared.data(from:archive.appendingPathExtension("sig"))
+        let (data,http) = try await session.data(from:archive.appendingPathExtension("sig"))
         guard (http as? HTTPURLResponse)?.statusCode == 200, data.count <= 128,
               let value = String(data:data,encoding:.utf8),
               let sig = Data(base64Encoded:value.trimmingCharacters(in:.whitespacesAndNewlines)),
-              let raw = Data(base64Encoded:tool.key),
+              let raw = Data(base64Encoded:key),
               try Curve25519.Signing.PublicKey(rawRepresentation:raw).isValidSignature(sig,for:Data(contentsOf:target,options:.mappedIfSafe))
         else { throw PetError("安装包签名校验失败，已停止安装。") }
         return target
@@ -218,7 +217,7 @@ struct ToolPackages {
         try await beforeReplace?()
         try Task.checkCancellation()
         guard version(tool) == previous else { throw PetError("工具版本已变化，请重新检查。") }
-        guard !isRunning(tool) else { throw PetError("请先保存工作并退出音羽中的 \(tool.name)，再更新。") }
+        guard !isRunning(tool) else { throw PetError("请先保存工作并退出音羽中的 \(tool.id)，再更新。") }
         // Same-volume atomic swap. The previous verified copy moves to our private staging directory.
         guard renamex_np(staged.path,destination.path,UInt32(replacing ? RENAME_SWAP : RENAME_EXCL)) == 0
         else { throw PetError("安装失败，已保留原文件。") }

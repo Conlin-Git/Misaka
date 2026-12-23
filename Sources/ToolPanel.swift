@@ -235,7 +235,7 @@ struct ToolPage: View {
                         LabeledContent {
                             Button("启动") { center.open(tool,destination:.background) }.disabled(center[tool].status != nil)
                         } label: {
-                            ToolLabel(title:tool.name+" 没有运行",note:"启动后可以在这里查看和修改")
+                            ToolLabel(title:tool.id+" 没有运行",note:"启动后可以在这里查看和修改")
                         }
                     } else {
                         ForEach(Array(section.rows.enumerated()),id:\.offset) { _,row in
@@ -335,7 +335,7 @@ private struct ToolRow: View {
         } else {
             // A newer tool may describe a control this version does not know yet.
             LabeledContent {
-                Button("在 \(tool.name) 中打开…") { center.open(tool,destination:.settings) }.disabled(center[tool].status != nil)
+                Button("在 \(tool.id) 中打开…") { center.open(tool,destination:.settings) }.disabled(center[tool].status != nil)
             } label: { label }
         }
     }

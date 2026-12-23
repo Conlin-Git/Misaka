@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 func checkTools(_ output: URL, online: Bool) async throws {
@@ -14,7 +15,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
     let center = ToolCenter(directory:scratch,defaults:defaults)
     let packages = center.packages
     try check(ToolRelease.newer("1.10.0",than:"1.9.12"),"数字版本排序")
-    try check(OtohaTool.allCases.map(\.name) == ["SnipGo","BarFold","AnyPeak"] && OtohaTool.mark.id == "MarkPeak","改名只影响显示，下载与标识沿用旧名")
+    try check(OtohaTool.allCases.map(\.id) == ["SnipGo","BarFold"],"AnyPeak 不再由音羽托管")
     try check(!ToolRelease.valid("1.2.3-beta") && !ToolRelease.valid("../2"),"无效版本")
     try check(ToolCenter.Destination.settings.arguments == ["--otoha-host","--otoha-settings"],"首次打开设置")
     try check(!ToolCenter.Destination.actions.arguments.contains("--otoha-settings"),"菜单与设置分开")
@@ -146,7 +147,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
         }
         print("批量升级通过",offers.count)
     }
-    for mask in 0..<8 {
+    for mask in 0..<4 {
         let store = ToolCenter(directory:scratch,defaults:defaults)
         for (index,tool) in OtohaTool.allCases.enumerated() {
             store.setEnabled(tool,mask & (1 << index) != 0)
@@ -177,7 +178,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
         guard let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) else { throw PetError("设置渲染失败") }
         view.cacheDisplay(in:view.bounds,to:rep)
         try rep.representation(using:.png,properties:[:])?.write(to:output.appendingPathComponent(name+".png"))
-        // Compare the actual vertical positions of all three sidebar icons.
+        // Compare the actual vertical positions of all sidebar icons.
         let factor = CGFloat(rep.pixelsWide) / view.bounds.width
         var rows = [Int]()
         for y in 0..<rep.pixelsHigh {
@@ -187,7 +188,7 @@ func checkTools(_ output: URL, online: Bool) async throws {
             }
         }
         let bands = zip(rows, rows.dropFirst()).filter { $1 - $0 > Int(8*factor) }.count
-        try check(rows.count > 15 && bands == 2, "三个工具的侧栏图标可见")
+        try check(rows.count > 15 && bands == 2, "两个工具和独立应用的侧栏图标可见")
         return rows
     }
     try await Task.sleep(nanoseconds:100_000_000)
@@ -209,12 +210,13 @@ func checkTools(_ output: URL, online: Bool) async throws {
     }
     print("深色模式工具页检查中、离线失败及各开关切换后，所有图标像素行一致")
     try await checkToolPages(output,scratch:scratch,defaults:defaults)
+    try await checkAnyPeakMove(output,scratch:scratch,online:online)
     // A valid plist and a mismatched resource must not be enough to execute a helper.
     try Data("tampered".utf8).write(to:packages.app(.snip).appendingPathComponent("Contents/Resources/AppIcon.icns"))
     var failed = false
     do { try packages.verify(.snip,at:packages.app(.snip),expected:store[.snip].installed!) } catch { failed = true }
     try check(failed,"拒绝被篡改的工具")
-    print("工具检查通过，覆盖三个私有安装包、签名、拒绝覆盖、正式版解析和八种开关组合")
+    print("工具检查通过，覆盖两个私有安装包、签名、拒绝覆盖、正式版解析和四种开关组合")
 }
 
 /// The settings that installed tools describe: reading them, writing the tools' preferences and drawing the pages.
@@ -321,6 +323,115 @@ private func drawPages(_ tool: OtohaTool, _ manifest: ToolManifest, _ center: To
             try rep.representation(using:.png,properties:[:])?.write(to:folder.appendingPathComponent("\(tool.id)-\(index+1)\(dark ? "-dark" : "").png"))
         }
     }
+}
+
+/// AnyPeak leaves the pet. `Retired` in the output folder holds the last package made for the pet and an independent one.
+@MainActor
+private func checkAnyPeakMove(_ output: URL, scratch: URL, online: Bool) async throws {
+    let fm = FileManager.default, domain = "local.otoha.tests.move."+UUID().uuidString
+    let defaults = UserDefaults(suiteName:domain)!
+    defer { defaults.removePersistentDomain(forName:domain) }
+    let base = scratch.appendingPathComponent("Move"), root = base.appendingPathComponent("Tools.noindex"), apps = base.appendingPathComponent("Applications")
+    let old = root.appendingPathComponent("MarkPeak.app"), app = apps.appendingPathComponent("MarkPeak.app")
+    let hosted = output.appendingPathComponent("Retired/Otoha-MarkPeak-1.9.0.zip"), independent = output.appendingPathComponent("Retired/MarkPeak-1.9.0.zip")
+    guard fm.fileExists(atPath:hosted.path), fm.fileExists(atPath:independent.path) else { print("跳过 AnyPeak 退场检查：缺少 Retired 里的两个安装包"); return }
+    func unpack(_ archive: URL, _ folder: URL) throws {
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        let unzip = Process()
+        unzip.executableURL = URL(fileURLWithPath:"/usr/bin/ditto")
+        unzip.arguments = ["-x","-k",archive.path,folder.path]
+        try unzip.run(); unzip.waitUntilExit()
+        try check(unzip.terminationStatus == 0,"解包")
+    }
+    func exists(_ url: URL) -> Bool { fm.fileExists(atPath:url.path) }
+    let markdown = UTType(filenameExtension:"md")!, pdf = UTType(filenameExtension:"pdf")!
+    var running = false, handlers = [UTType:URL](), log = [String](), asked = 0
+    let system = AnyPeakMove.System(isRunning:{ _ in running },handler:{ handlers[$0] },
+        setHandler:{ handlers[$1] = $0; log.append("默认 "+($1.preferredFilenameExtension ?? "")) },
+        register:{ log.append(($1 ? "登记 " : "注销 ")+$0.deletingLastPathComponent().lastPathComponent) })
+    func prepare(enabled: Bool, opens: [UTType]) throws -> AnyPeakMove {
+        try? fm.removeItem(at:base)
+        try fm.createDirectory(at:apps,withIntermediateDirectories:true)
+        try unpack(hosted,root)
+        (running,log,asked) = (false,[],0)
+        handlers = [pdf:URL(fileURLWithPath:"/System/Applications/Preview.app")]
+        for type in opens { handlers[type] = old }
+        defaults.removePersistentDomain(forName:domain)
+        defaults.set(enabled,forKey:"tools.enabled.MarkPeak")
+        defaults.set(["version":"1.9.0"],forKey:"tools.remote.MarkPeak")
+        defaults.set(true,forKey:"tools.enabled.BarFold")
+        let move = AnyPeakMove(root:root,defaults:defaults,app:app,system:system)
+        move.ask = { asked += 1; return false }
+        return move
+    }
+    func settle(_ move: AnyPeakMove) async throws { await move.tidy(); try await Task.sleep(nanoseconds:150_000_000) }
+
+    // In use and no application yet: the only copy stays, and the question comes once.
+    var move = try prepare(enabled:true,opens:[markdown])
+    try await settle(move); try await settle(move)
+    try check(exists(old) && move.leftover && !move.installed && log.isEmpty && handlers[markdown] == old,"没装独立版时保留旧副本和默认打开方式")
+    try check(asked == 1,"只询问一次")
+    try check(defaults.bool(forKey:"tools.enabled.MarkPeak"),"迁移完成前保留记录")
+    // Switched off, but files still open with it: still kept.
+    move = try prepare(enabled:false,opens:[markdown])
+    try await settle(move)
+    try check(exists(old) && asked == 1,"停用但仍是默认打开方式时不删除")
+    // Switched off and unused.
+    move = try prepare(enabled:false,opens:[])
+    try await settle(move)
+    try check(!exists(old) && !move.leftover && asked == 0 && log == ["注销 Tools.noindex"],"停用且没有关联时直接清理")
+    try check(try fm.contentsOfDirectory(atPath:root.path).isEmpty,"不留下临时目录")
+    // The application is there: wait for the old copy to quit, then hand over the files it opened.
+    move = try prepare(enabled:true,opens:[markdown])
+    try unpack(independent,apps)
+    running = true
+    try await settle(move)
+    try check(exists(old) && log.isEmpty && move.installed && asked == 0,"旧副本正在运行时不动它")
+    running = false
+    try await settle(move)
+    try check(!exists(old) && exists(app) && handlers[markdown] == app && handlers[pdf]?.lastPathComponent == "Preview.app","只交接由旧副本打开的类型")
+    try check(log == ["默认 md","注销 Tools.noindex","登记 Applications"],"先交接再移除")
+    try check(defaults.object(forKey:"tools.enabled.MarkPeak") == nil && defaults.object(forKey:"tools.remote.MarkPeak") == nil && defaults.bool(forKey:"tools.enabled.BarFold"),"只清理 AnyPeak 的记录")
+    // Something else under the same name is neither trusted nor replaced.
+    move = try prepare(enabled:true,opens:[markdown])
+    try unpack(hosted,apps)
+    try check(!AnyPeakMove.isApplication(app),"音羽托管包不算独立版")
+    await move.installNow(); try await settle(move)
+    try check(exists(old) && move.error != nil && log.isEmpty,"同名应用不覆盖，旧副本保留")
+    try fm.removeItem(at:app); try unpack(independent,apps)
+    try Data("tampered".utf8).write(to:app.appendingPathComponent("Contents/Resources/AppIcon.icns"))
+    try check(!AnyPeakMove.isApplication(app),"被改动的应用不算独立版")
+    // No network: nothing changes.
+    let offline = URLSessionConfiguration.ephemeral
+    offline.protocolClasses = [OfflineToolCheck.self]
+    _ = try prepare(enabled:true,opens:[markdown])
+    move = AnyPeakMove(root:root,defaults:defaults,session:URLSession(configuration:offline),app:app,system:system)
+    await move.installNow()
+    try check(exists(old) && !exists(app) && move.error != nil && !move.busy,"断网时保持原样")
+    // Nothing left behind from earlier: only the records go.
+    try fm.removeItem(at:old)
+    move = AnyPeakMove(root:root,defaults:defaults,app:app,system:system)
+    try check(!move.leftover && defaults.object(forKey:"tools.enabled.MarkPeak") == nil,"没有旧副本时清理记录")
+    let feed = """
+    {"draft":false,"prerelease":false,"tag_name":"v2.0.1","assets":[
+    {"name":"MarkPeak-2.0.1.zip","size":100,"browser_download_url":"https://github.com/Conlin-Git/MarkPeak/releases/download/v2.0.1/MarkPeak-2.0.1.zip"},
+    {"name":"MarkPeak-2.0.1.zip.sig","size":89,"browser_download_url":"https://github.com/Conlin-Git/MarkPeak/releases/download/v2.0.1/MarkPeak-2.0.1.zip.sig"}]}
+    """
+    try check(try AnyPeakMove.parse(Data(feed.utf8)).version == "2.0.1","识别独立版")
+    for bad in [feed.replacingOccurrences(of:"false",with:"true"),feed.replacingOccurrences(of:"github.com",with:"example.com"),
+                feed.replacingOccurrences(of:".sig",with:".fake"),feed.replacingOccurrences(of:"2.0.1",with:"../1")] {
+        try check((try? AnyPeakMove.parse(Data(bad.utf8))) == nil,"拒绝无效的发布信息")
+    }
+    if online {
+        move = try prepare(enabled:true,opens:[markdown])
+        move.start()
+        await move.installNow()
+        for _ in 0..<100 where move.leftover { try await Task.sleep(nanoseconds:50_000_000) }
+        try check(AnyPeakMove.isApplication(app) && !exists(old) && handlers[markdown] == app && move.error == nil,"在线安装独立版并完成交接 "+(move.error ?? ""))
+        try check(try fm.contentsOfDirectory(atPath:apps.path) == ["MarkPeak.app"],"安装后不留下临时文件")
+        print("AnyPeak 在线安装、验签和交接通过")
+    }
+    print("AnyPeak 退场检查通过，覆盖保留、交接、运行中、同名、篡改和断网")
 }
 
 private final class OfflineToolCheck: URLProtocol {

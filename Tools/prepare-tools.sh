@@ -10,9 +10,9 @@ work="$(mktemp -d "$build/ToolBuild.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 stage="$work/apps.noindex"
 mkdir "$stage"
-if (( $# == 0 )); then set -- SnipGo BarFold MarkPeak; fi
+if (( $# == 0 )); then set -- SnipGo BarFold; fi
 for tool in "$@"; do
-    case "$tool" in SnipGo|BarFold|MarkPeak) ;; *) echo "未知工具 $tool" >&2; exit 1;; esac
+    case "$tool" in SnipGo|BarFold) ;; *) echo "未知工具 $tool" >&2; exit 1;; esac
     src="${OTOHA_PROJECTS:-$PWD/..}/$tool"
     mkdir "$stage/$tool"
     for part in Sources Tests Resources Package.swift scripts Vendor Tools Info.plist; do

@@ -969,7 +969,7 @@ func checkSettings(_ output: URL) throws {
     window.appearance = NSAppearance(named: .aqua)
     studio.tab = 2
     try capturePage("浅色")
-    try check(studio.generalPage == .codex && studio.taskPage == .wellness && studio.selectedTool == .mark,
+    try check(studio.generalPage == .codex && studio.taskPage == .wellness && studio.selectedTool == .bar,
               "在标签页间切换保留模块选择")
     try check(library.tasks == tasks && studio.preview == nil, "浏览设置不改变待办或加载角色预览")
     studio.tab = 0

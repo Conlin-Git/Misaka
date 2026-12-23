@@ -2026,7 +2026,7 @@ final class App: NSObject, NSWindowDelegate, NSApplicationDelegate, NSMenuDelega
         menu.removeAllItems()
         let center = library.tools
         for tool in OtohaTool.allCases where center[tool].enabled {
-            let row = menu.addItem(withTitle:tool.name+" · "+tool.label+"…",action:#selector(launchTool(_:)),keyEquivalent:"")
+            let row = menu.addItem(withTitle:tool.id+" · "+tool.label+"…",action:#selector(launchTool(_:)),keyEquivalent:"")
             row.representedObject = tool.id
             row.image = NSImage(systemSymbolName:tool.icon,accessibilityDescription:nil)
             row.target = self

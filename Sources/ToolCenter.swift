@@ -16,6 +16,7 @@ final class ToolCenter: ObservableObject {
         var autoStart = false
     }
 
+    let anyPeak: AnyPeakMove
     let packages: ToolPackages
     private let defaults: UserDefaults
     private let session: URLSession
@@ -60,6 +61,7 @@ final class ToolCenter: ObservableObject {
         let packages = ToolPackages(root:directory.appendingPathComponent("Tools.noindex"),
                                 archives:resources.appendingPathComponent("ToolArchives"))
         self.packages = packages
+        anyPeak = AnyPeakMove(root:packages.root,defaults:defaults,session:session)
         seeds = Dictionary(uniqueKeysWithValues: OtohaTool.allCases.compactMap { tool in
             packages.builtIn(tool).map { (tool,$0) }
         })
@@ -91,6 +93,7 @@ final class ToolCenter: ObservableObject {
     }
 
     private func followRunning() {
+        anyPeak.settle()
         for tool in OtohaTool.allCases {
             let running = packages.isRunning(tool)
             guard running != self[tool].running || !running && reports[tool] != nil else { continue }
@@ -192,12 +195,13 @@ final class ToolCenter: ObservableObject {
 
     func start() {
         for tool in OtohaTool.allCases where self[tool].enabled && tool.supported {
-            if self[tool].autoStart && tool != .mark && self[tool].installed != nil {
+            if self[tool].autoStart && self[tool].installed != nil {
                 open(tool,destination:.background)
             }
         }
         started = true
         schedule()
+        anyPeak.start()
     }
 
     private var eligible: [OtohaTool] {
@@ -248,7 +252,7 @@ final class ToolCenter: ObservableObject {
             let remote = self[release.tool].remote
             let text = remote?.version == release.version ? remote?.notes ?? "" : release.notes
             let notes = text.split(separator:"\n").filter { $0.hasPrefix("- ") }.prefix(2).joined(separator:"\n")
-            return "\(release.tool.name)  \(self[release.tool].installed ?? "") → \(release.version)" +
+            return "\(release.tool.id)  \(self[release.tool].installed ?? "") → \(release.version)" +
                 (notes.isEmpty ? "" : "\n"+String(notes.prefix(180)))
         }.joined(separator:"\n\n") + "\n\n请先保存文稿并结束录制。正在运行的工具会正常退出，更新后重新打开。"
         alert.addButton(withTitle:"立即更新")
@@ -431,7 +435,7 @@ final class ToolCenter: ObservableObject {
             }
             let process = try await NSWorkspace.shared.openApplication(at:app,configuration:config)
             guard process.bundleURL?.path == app.path else { throw PetError("未打开音羽管理的副本。") }
-            if self.shuttingDown && tool != .mark { process.terminate(); return }
+            if self.shuttingDown { process.terminate(); return }
             self.states[tool]?.running = true
         }
     }
@@ -444,7 +448,7 @@ final class ToolCenter: ObservableObject {
     func stop() {
         shuttingDown = true
         wake?.cancel()
-        for tool in OtohaTool.allCases where tool != .mark { quit(tool) }
+        for tool in OtohaTool.allCases { quit(tool) }
     }
 }
 
@@ -457,12 +461,12 @@ struct ToolSettings: View {
     private static let overview = "版本"
 
     var body: some View {
-        SettingsSplit(selection: $selection, title: selection.name + " · " + selection.label) {
+        SettingsSplit(selection: $selection, title: selection.id + " · " + selection.label) {
             Section("音羽工具") {
                 ForEach(OtohaTool.allCases) { tool in
                     Label {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(tool.name)
+                            Text(tool.id)
                             Text(summary(tool)).font(.caption).foregroundStyle(statusColor(tool))
                         }.padding(.vertical, 4)
                     } icon: {
@@ -470,6 +474,7 @@ struct ToolSettings: View {
                     }.tag(tool)
                 }
             }
+            Section("独立应用") { AnyPeakRow(move: center.anyPeak) }
         } detail: {
             VStack(spacing: 0) {
                 let manifest = manifest(selection)
@@ -495,7 +500,7 @@ struct ToolSettings: View {
             Toggle("启用", isOn: Binding(get: { center[selection].enabled }, set: { center.setEnabled(selection, $0) }))
                 .toggleStyle(.switch).controlSize(.small)
                 .disabled(center[selection].status != nil || !selection.supported)
-                .accessibilityLabel("启用 " + selection.name)
+                .accessibilityLabel("启用 " + selection.id)
         }
         .onAppear { center.watch(selection) }
         .onDisappear { center.watch(nil) }
@@ -503,7 +508,7 @@ struct ToolSettings: View {
         // Access is granted in System Settings and shortcuts can be changed in the tool's own window.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in center.watch(selection) }
         .alert(item:$restart) { tool in
-            Alert(title:Text("重新打开 \(tool.name)？"),
+            Alert(title:Text("重新打开 \(tool.id)？"),
                   message:Text(tool == .bar
                       ? "更新音羽内置的 BarFold 后，将恢复原有的菜单栏图标和折叠边界。现有分组和设置会保留。"
                       : "首次使用新设置窗口需要更新音羽内置的副本。请先保存文稿、结束录制。独立应用不受影响。"),
@@ -526,7 +531,6 @@ struct ToolSettings: View {
         switch tool {
         case .snip: return "截图和录屏需允许屏幕录制，麦克风按需授权。"
         case .bar: return "保留 BarFold 菜单栏图标。图标管理需要辅助功能，快照需屏幕录制权限。"
-        case .mark: return "设置对已打开的文稿立即生效。"
         }
     }
 
@@ -567,10 +571,8 @@ struct ToolSettings: View {
         let available = tool.supported && state.enabled && state.installed != nil
         return Form {
             Section("运行") {
-                if tool != .mark {
-                    Toggle("随音羽启动", isOn: Binding(get: { center[tool].autoStart }, set: { center.setAutoStart(tool, $0) }))
-                        .disabled(!state.enabled || !tool.supported)
-                }
+                Toggle("随音羽启动", isOn: Binding(get: { center[tool].autoStart }, set: { center.setAutoStart(tool, $0) }))
+                    .disabled(!state.enabled || !tool.supported)
                 HStack {
                     Button("操作…") { center.open(tool) }.disabled(!available)
                     // Versions before the tools described their settings only have a window of their own.
