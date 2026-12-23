@@ -346,9 +346,19 @@ private func checkAnyPeakMove(_ output: URL, scratch: URL, online: Bool) async t
     func exists(_ url: URL) -> Bool { fm.fileExists(atPath:url.path) }
     let markdown = UTType(filenameExtension:"md")!, pdf = UTType(filenameExtension:"pdf")!
     var running = false, handlers = [UTType:URL](), log = [String](), asked = 0
+    // Like the real system: both copies share an identifier, so choosing the application while the old copy still
+    // opens the files changes nothing, and once the old copy is gone some other application takes over.
+    let other = URL(fileURLWithPath:"/Applications/Xcode.app")
+    var stubborn = false
     let system = AnyPeakMove.System(isRunning:{ _ in running },handler:{ handlers[$0] },
-        setHandler:{ handlers[$1] = $0; log.append("默认 "+($1.preferredFilenameExtension ?? "")) },
-        register:{ log.append(($1 ? "登记 " : "注销 ")+$0.deletingLastPathComponent().lastPathComponent) })
+        setHandler:{
+            log.append("默认 "+($1.preferredFilenameExtension ?? ""))
+            if handlers[$1] != old && !stubborn { handlers[$1] = $0 }
+        },
+        register:{ url,add in
+            log.append((add ? "登记 " : "注销 ")+url.deletingLastPathComponent().lastPathComponent)
+            if !add { for (type,app) in handlers where app.path == url.path { handlers[type] = other } }
+        })
     func prepare(enabled: Bool, opens: [UTType]) throws -> AnyPeakMove {
         try? fm.removeItem(at:base)
         try fm.createDirectory(at:apps,withIntermediateDirectories:true)
@@ -390,8 +400,15 @@ private func checkAnyPeakMove(_ output: URL, scratch: URL, online: Bool) async t
     running = false
     try await settle(move)
     try check(!exists(old) && exists(app) && handlers[markdown] == app && handlers[pdf]?.lastPathComponent == "Preview.app","只交接由旧副本打开的类型")
-    try check(log == ["默认 md","注销 Tools.noindex","登记 Applications"],"先交接再移除")
+    try check(log == ["注销 Tools.noindex","登记 Applications","默认 md"],"旧副本移走后再交接")
     try check(defaults.object(forKey:"tools.enabled.MarkPeak") == nil && defaults.object(forKey:"tools.remote.MarkPeak") == nil && defaults.bool(forKey:"tools.enabled.BarFold"),"只清理 AnyPeak 的记录")
+    // The system refuses: say so instead of leaving the files with another application silently.
+    move = try prepare(enabled:true,opens:[markdown])
+    try unpack(independent,apps)
+    stubborn = true
+    try await settle(move)
+    try check(!exists(old) && handlers[markdown] == other && move.error != nil && log.filter { $0 == "默认 md" }.count == 3,"交接不成时重试并提示")
+    stubborn = false
     // Something else under the same name is neither trusted nor replaced.
     move = try prepare(enabled:true,opens:[markdown])
     try unpack(hosted,apps)

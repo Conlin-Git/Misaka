@@ -81,18 +81,33 @@ final class AnyPeakMove: ObservableObject {
         guard installed || !(defaults.bool(forKey:"tools.enabled.MarkPeak") || !opened.isEmpty) else { offerOnce(); return }
         // Its documents may be open. It leaves by itself a few minutes after the last window closed, and we come back then.
         guard !system.isRunning(old) else { return }
-        if installed { for type in opened { try? await system.setHandler(app,type) } }
-        guard !system.isRunning(old) else { return }
         do {
             // Out of the way in one step, so nothing can start it halfway through.
             let gone = old.deletingLastPathComponent().appendingPathComponent(UUID().uuidString,isDirectory:true)
             system.register(old,false)
             try FileManager.default.moveItem(at:old,to:gone)
             try? FileManager.default.removeItem(at:gone)
-            if installed { system.register(app,true) }
             leftover = false
             forget()
+            guard installed else { return }
+            // Only now: both copies share an identifier, and the system ignores the choice while the old one still opens the files.
+            system.register(app,true)
+            var missed = [String]()
+            for type in opened where await !handOver(type) { missed.append(type.preferredFilenameExtension ?? type.identifier) }
+            if !missed.isEmpty { error = "没能接管 " + missed.joined(separator:"、") + "，可在 AnyPeak 的设置里设为默认" }
         } catch { self.error = "旧副本没有移除：" + error.localizedDescription }
+    }
+
+    /// The answer takes a moment to change.
+    @MainActor private func handOver(_ type: UTType) async -> Bool {
+        for _ in 0..<3 {
+            try? await system.setHandler(app,type)
+            for _ in 0..<10 {
+                if system.handler(type)?.standardizedFileURL.path == app.standardizedFileURL.path { return true }
+                try? await Task.sleep(nanoseconds:150_000_000)
+            }
+        }
+        return false
     }
 
     private func opensOld(_ type: UTType) -> Bool { system.handler(type)?.standardizedFileURL.path == old.standardizedFileURL.path }
