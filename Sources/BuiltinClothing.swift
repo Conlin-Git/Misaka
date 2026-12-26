@@ -134,11 +134,27 @@ enum BuiltinClothing {
         correction.calculationMode = .normalized
         correction.targets = [SCNGeometry(sources:target,elements:geometry.elements)]
         // Per-view copy: the studio and desktop can be in different poses.
-        // The second map is a diffuse layer. Route it through the spare
-        // emission sampler, clearing emission before SceneKit lights the cloth.
-        if let i = geometry.materials.firstIndex(where: { $0.name == "denim" }),
+        if joggers, let i = geometry.materials.firstIndex(where: { $0.name == "fleece" }),
+           let fabric = geometry.materials[i].copy() as? SCNMaterial,
+           let finish = fabric.shaderModifiers?[.surface] {
+            // Keep the cached shirt contact and tint. Bend angles belong to
+            // this view only, including when it switches to the seated mesh.
+            fabric.shaderModifiers = [.surface: """
+                #pragma arguments
+                float kneeLeft;
+                float kneeRight;
+                float hipLeft;
+                float hipRight;
+                \(finish)
+                \(fleeceFolds)
+                """]
+            for key in ["kneeLeft","kneeRight","hipLeft","hipRight"] { fabric.setValue(Float(0),forKey:key) }
+            geometry.materials[i] = fabric
+        } else if let i = geometry.materials.firstIndex(where: { $0.name == "denim" }),
            let fabric = geometry.materials[i].copy() as? SCNMaterial,
            let seated = originals?.image(seatMap) ?? OutfitPainter.bundledImage(seatMap) {
+            // Route the seated diffuse layer through the spare emission
+            // sampler, clearing emission before SceneKit lights the cloth.
             fabric.emission.contents = seated
             fabric.emission.mipFilter = .linear
             fabric.emission.maxAnisotropy = 8
@@ -158,7 +174,7 @@ enum BuiltinClothing {
                 float2 uv = _surface.diffuseTexcoord;
                 float2 yarn = uv * float2(612.0, 828.0);
                 float pitch = yarn.x - yarn.y * 0.57;
-                float detail = 1.0 - smoothstep(0.27,0.64,fwidth(pitch));
+                float detail = 1.0 - smoothstep(0.24,0.55,max(fwidth(pitch),fwidth(yarn.y)));
                 float ridges = sin(pitch*6.283185 + 0.48*sin(yarn.y*3.14159));
                 float fiber = cos(6.283185*yarn.y);
                 float weave = 0.086*ridges + 0.038*min(ridges,0.0) + 0.045*fiber;
@@ -177,6 +193,30 @@ enum BuiltinClothing {
         node.morpher = correction
         return correction
     }
+
+    // Broad compression behind the knee, a smaller bias fold at the side,
+    // and a shallow crease at the front of the lifted thigh. Attenuate at
+    // the fly and on the utility pocket. UVs follow the leg through a bend.
+    private static let fleeceFolds = """
+        {
+            float2 uv = _surface.diffuseTexcoord;
+            bool leftLeg = uv.x >= 0.5;
+            float bend = smoothstep(0.22,1.65,leftLeg ? kneeLeft : kneeRight);
+            float lift = smoothstep(0.20,1.45,leftLeg ? hipLeft : hipRight);
+            float a = (fract(uv.x*2.0)*512.0-0.5)*6.283185/511.0;
+            float sn = sin(a), cs = cos(a);
+            float h = 750.0-635.0*uv.y;
+            float rear = smoothstep(-0.18,0.80,-cs);
+            float reach = smoothstep(0.22,0.78,cs)*smoothstep(0.01,0.24,abs(sn));
+            float k = h-399.0+15.0*sn+4.0*sn*cs;
+            float sideFold = h-374.0-18.0*sn;
+            float hipFold = h-605.0+26.0*abs(sn);
+            float shadow = bend*rear*(0.13*exp(-k*k/69.0)-0.052*exp(-(k-12.0)*(k-12.0)/125.0));
+            shadow += 0.076*bend*sn*sn*exp(-sideFold*sideFold/110.0);
+            shadow += 0.105*lift*reach*exp(-hipFold*hipFold/88.0);
+            _surface.diffuse.rgb *= 1.0-shadow;
+        }
+        """
 
     /// Creases that follow the pose, on the pattern chart: h is the height in millimetres,
     /// col runs around each leg (0 front, 16 and 48 the seams, 32 back). kneeLeft/Right are
@@ -259,6 +299,17 @@ enum BuiltinClothing {
         _surface.diffuse.rgb *= 1.0 + 0.075*slub*slubAA;
         """
 
+    /// Tangent-space RGB contains signed slopes. Retag the bytes as linear
+    /// data, without an sRGB transform. Keep one lazy image per UV atlas.
+    private static func relief(_ name: String) -> CGImage? {
+        guard let space = CGColorSpace(name:CGColorSpace.linearSRGB) else { return nil }
+        return OutfitPainter.image(folder.appendingPathComponent(name + "-normal.png"))?.copy(colorSpace:space)
+    }
+    private static let cottonRelief = relief("cotton")
+    private static let ivoryRelief = relief("ivory")
+    private static let fleeceRelief = relief("fleece")
+    private static let denimRelief = relief("denim")
+
     private static func material(_ finish: String) -> SCNMaterial {
         let m = SCNMaterial()
         m.name = finish
@@ -267,11 +318,17 @@ enum BuiltinClothing {
         func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
             NSColor(srgbRed:r/255,green:g/255,blue:b/255,alpha:1)
         }
+        func cloth(_ atlas: String, _ normal: CGImage?) {
+            m.diffuse.contents = OutfitPainter.bundledImage(folder.appendingPathComponent(atlas))
+            m.normal.contents = normal
+            for map in [m.diffuse,m.normal] {
+                map.mipFilter = .linear
+                map.maxAnisotropy = 16
+            }
+        }
         switch finish {
         case "ivory", "fleece":
-            m.diffuse.contents = OutfitPainter.bundledImage(folder.appendingPathComponent(finish + ".png"))
-            m.diffuse.mipFilter = .linear
-            m.diffuse.maxAnisotropy = 16
+            cloth(finish + ".png",finish == "ivory" ? ivoryRelief : fleeceRelief)
             m.specular.contents = color(27,25,24)
             m.shininess = 0.045
             m.shaderModifiers = [.surface:cottonFinish(thread:false)]
@@ -279,15 +336,7 @@ enum BuiltinClothing {
         case "cordEye": m.diffuse.contents = color(107,120,149)
         case "tip": m.diffuse.contents = color(199,200,214)
         case "denim", "loops":
-            m.diffuse.contents = OutfitPainter.bundledImage(folder.appendingPathComponent("denim.jpg"))
-            m.diffuse.mipFilter = .linear
-            m.diffuse.maxAnisotropy = 16
-            if let normal = OutfitPainter.bundledImage(folder.appendingPathComponent("denim-normal.png")) {
-                m.normal.contents = normal
-                m.normal.intensity = 0.88
-                m.normal.mipFilter = .linear
-                m.normal.maxAnisotropy = 16
-            }
+            cloth("denim.jpg",denimRelief)
             m.specular.contents = color(44,48,56)
             m.shininess = 0.08
         case "button", "buttonEdge":
@@ -301,14 +350,14 @@ enum BuiltinClothing {
                 _surface.emission.rgb += float3(0.19,0.17,0.15) * sheen;
                 """]
         case "cotton", "binding", "armhole", "thread":
-            m.diffuse.contents = color(233,232,236)
-            let cloth = OutfitPainter.dress(m,with:jersey)
-            cloth.diffuse.wrapS = .repeat
-            cloth.diffuse.mipFilter = .linear
-            cloth.diffuse.maxAnisotropy = 16
-            cloth.normal.intensity = 0.55
-            cloth.shaderModifiers = [.surface:cottonFinish(thread:finish=="thread")]
-            return cloth
+            cloth("cotton.png",cottonRelief)
+            // Preserve the weave where raised sleeves face the key light.
+            m.diffuse.intensity = 0.96
+            m.diffuse.wrapS = .repeat
+            m.normal.wrapS = .repeat
+            m.specular.contents = color(42,42,44)
+            m.shininess = 0.055
+            m.shaderModifiers = [.surface:cottonFinish(thread:finish=="thread")]
         case "sock": m.diffuse.contents = color(231,228,225)
         case "midriff", "waistExtension":
             // Map a soft radial shadow to the indentation in the mesh. A continuous
@@ -418,32 +467,26 @@ enum BuiltinClothing {
             m.specular.contents = NSColor(calibratedWhite:0.055,alpha:1)
         case "waistband":
             m.diffuse.contents = color(74,65,58)
-            m.shaderModifiers = [.surface:"""
-                #pragma body
-                float2 uv = _surface.diffuseTexcoord;
-                float2 yarn = float2(uv.x * 380.0, uv.y * 120.0);
-                float diag = yarn.x + yarn.y * 0.92;
-                float aa = 1.0 - smoothstep(0.22, 0.62, fwidth(diag));
-                float twill = aa * (0.065 * sin(diag * 6.283185) + 0.022 * cos(yarn.x * 6.283185) * cos(yarn.y * 6.283185));
-                float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
-                float nap = (1.0 - facing) * (1.0 - facing);
-                _surface.diffuse.rgb *= 1.0 + twill;
-                _surface.diffuse.rgb += float3(0.020, 0.018, 0.016) * nap;
-                """]
+            m.shaderModifiers = [.surface:woolFinish(waist:true)]
         default: m.diffuse.contents = color(233,190,168)
         }
         return m
     }
 
-    // The neck, seams and turnbacks are cut from the same jersey. Share
-    // the atlas and fibre maps, including in simultaneous studio previews.
-    private static let jersey: OutfitTexture? = {
-        guard let atlas = OutfitPainter.bundledImage(folder.appendingPathComponent("cotton.png")) else { return nil }
-        let m = SCNMaterial()
-        m.diffuse.contents = atlas
-        let fabric = WardrobeItem.Spec(name:"cotton",slot:.top,fabric:.cotton,fabricScale:0.94)
-        return OutfitPainter.paintGarment(m,spec:fabric)
-    }()
+    static func woolFinish(waist: Bool) -> String {
+        let scale = waist ? "float2(380.0,120.0)" : "float2(1150.0,1150.0)"
+        return """
+        #pragma body
+        float2 yarn = _surface.diffuseTexcoord * \(scale);
+        float diag = yarn.x + yarn.y * 0.92;
+        float aa = 1.0 - smoothstep(0.22,0.55,max(fwidth(diag),max(fwidth(yarn.x),fwidth(yarn.y))));
+        float twill = aa * (0.065*sin(diag*6.283185) + 0.022*cos(yarn.x*6.283185)*cos(yarn.y*6.283185));
+        float facing = abs(dot(normalize(_surface.view),normalize(_surface.normal)));
+        float nap = (1.0-facing)*(1.0-facing);
+        _surface.diffuse.rgb *= 1.0 + twill;
+        _surface.diffuse.rgb += float3(0.013,0.012,0.011)*nap;
+        """
+    }
 
     private static func cottonFinish(thread: Bool) -> String {
         // Match the physical stitch pitch across the body and sleeve charts.

@@ -65,7 +65,7 @@ final class WardrobePose {
             let b=character.sample(action,145.0/30)[i].rotation
             pose[i].rotation=simd_slerp(a,b,ease(138,145,Float(time*30)))
         }
-        for hand in hands { hand.fit(&pose,rest:character.rest) }
+        for hand in hands { hand.fit(&pose,rest:character.rest,action:action) }
         arms.fit(&pose,action:action,time:time,denim:denim,tee:tee)
     }
 
@@ -323,16 +323,18 @@ private struct ArmChain {
     let upper, elbow, wrist: Int
     let digits: [[Int]]
     let forearmAxis, upperAxis: SIMD3<Float>
+    let radial: Float
 
     init?(_ side: String, indices: [String:Int], rest: [Transform]) {
         let name = "mixamorig:" + side
         guard let u = indices[name+"Arm"], let e = indices[name+"ForeArm"],
               let w = indices[name+"Hand"] else { return nil }
         upper=u; elbow=e; wrist=w
+        radial = side == "Left" ? -1 : 1
         upperAxis=simd_normalize(rest[e].position)
         forearmAxis=simd_normalize(rest[w].position)
         digits=["Thumb","Index","Middle","Ring","Pinky"].map { finger in
-            (1...3).compactMap { indices[name+"Hand"+finger+String($0)] }
+            (1...4).compactMap { indices[name+"Hand"+finger+String($0)] }
         }
     }
 
@@ -365,7 +367,7 @@ private struct ArmChain {
         return simd_normalize(simd_quatf(angle:change,axis:simd_normalize(normal))*q)
     }
 
-    func fit(_ pose:inout [Transform], rest:[Transform]) {
+    func fit(_ pose:inout [Transform], rest:[Transform],action:PetAction) {
         // Pass excessive wrist roll to the forearm, then excessive forearm
         // roll to the humerus. Equal and opposite turns about each segment
         // leave joint positions and the world-space palm orientation intact.
@@ -395,35 +397,132 @@ private struct ArmChain {
             pose[elbow].rotation=bend(flex,around:upperAxis,from:135,to:146)*foreBind
         }
 
-        for (finger,joints) in digits.enumerated() where joints.count == 3 {
-            for (k,j) in joints.enumerated() {
+        guard digits.allSatisfy({$0.count == 4}) else { return }
+        // The coin contacts the right thumb, and the index finger aims the shot.
+        // Ease only the middle knuckle away as the grip closes. Keep the authored V.
+        if radial>0 && (action == .coinToss || action == .coinFlick || action == .peace) {
+            if action == .coinFlick {
+                let middle=digits[2]
+                let curl=abs(pose[middle[1]].rotation.imag.x)
+                let angle = -0.14*simd_smoothstep(Float(0.30),0.55,curl)
+                pose[middle[0]].rotation *= simd_quatf(angle:angle,axis:SIMD3(1,0,0))
+            }
+            return
+        }
+        if action == .sit {
+            // The seated hand is fitted to the lap. Separate only the two
+            // converging left fingertips, without lifting the palm.
+            if radial<0 { pose[digits[4][0]].rotation *= simd_quatf(angle:-0.06,axis:SIMD3(0,0,1)) }
+            return
+        }
+        for (finger,joints) in digits.enumerated() {
+            for (k,j) in joints.prefix(3).enumerated() {
                 let q=rest[j].rotation.inverse*pose[j].rotation
                 let sign:Float = q.real < 0 ? -1 : 1
                 let length=simd_length(q.imag)
-                guard length>0.10 else { continue }
-                var v=q.imag * (sign*2*atan2(length,abs(q.real))/(length*Self.degree))
+                // Evaluate near-zero rotations too. A dead band here introduces
+                // a discrete jump when a nearly straight finger begins to flex.
+                var v=q.imag * (sign*2*atan2(length,abs(q.real))/(max(length,1e-7)*Self.degree))
                 let old=v
                 if finger == 0 {
                     // Thumb opposition combines flexion, abduction and roll.
-                    v.y = k == 0 ? limit(v.y,38,58) : limit(v.y,12,22)
+                    v.y = k == 0 ? limit(v.y,30,46) : limit(v.y,8,16)
+                    if k==0 {
+                        v.x = v.x < 0 ? -soften(-v.x,10,24) : soften(v.x,33,53)
+                        let opposed = simd_smoothstep(Float(-9),23,v.x)
+                        let inward = radial*v.z
+                        v.z = radial*(inward < 0 ? -soften(-inward,18,30) : soften(inward,5+opposed*18,13+opposed*22))
+                    } else {
+                        v.x = v.x < 0 ? -soften(-v.x,8,21) : soften(v.x,34,52)
+                        let inward=radial*v.z
+                        v.z = radial*(inward < 0 ? -soften(-inward,6,15) : soften(inward,12,25))
+                    }
                     let angle=simd_length(v)
                     if angle>65 { v *= soften(angle,65,82)/angle }
                 } else {
                     if k == 0 {
-                        v.x = v.x < 0 ? -soften(-v.x,26,42) : soften(v.x,64,83)
-                        v.y = limit(v.y,10,18)
-                        v.z = limit(v.z,25,34)
+                        // Leave the shorter index a little more room over
+                        // the thumb webbing when closing a tight fist.
+                        v.x = v.x < 0 ? -soften(-v.x,20,32) : soften(v.x,48,finger==1 ? 55:59)
+                        // Splay belongs at the knuckles and recedes in a fist.
+                        // Keep the outer range for the index and little finger.
+                        let fold=simd_smoothstep(Float(8),57,v.x)
+                        let lateral = -radial*v.z
+                        let sway: Float
+                        switch finger {
+                        case 1: sway=lateral < 0 ? -soften(-lateral,0,1.3) : soften(lateral,20,28)
+                        case 2: sway=limit(lateral,0,2.5)
+                        case 3: sway=limit(lateral,0,2.2)
+                        default: sway=lateral < 0 ? -soften(-lateral,12,20) : soften(lateral,0,0.8)
+                        }
+                        v.z = -radial*sway*(1-0.88*fold)
+                        // The left little finger converges on the ring finger
+                        // even at bind. Just over 2 mm at the fingertip clears it.
+                        if finger==4 && radial<0 { v.z -= 4.2*(1-0.12*fold) }
+                        v.y = limit(v.y,1,4)*(1-0.65*fold)
                     } else {
+                        // Both interphalangeal joints act as hinges. The source
+                        // rig leaks as much as 21 degrees of flex into side bend.
                         v.x = v.x < 0 ? -soften(-v.x,8,16) :
-                            (k == 1 ? soften(v.x,77,96) : soften(v.x,49,65))
-                        v.y = limit(v.y,7,12)
-                        v.z = limit(v.z,12,21)
+                            (k == 1 ? soften(v.x,67,finger==1 ? 77:81) : soften(v.x,38,48))
+                        v.y = limit(v.y,0.3,1.6)
+                        v.z = limit(v.z,0.5,1.65)
                     }
                 }
                 guard old != v else { continue }
                 let angle=simd_length(v)
+                guard angle>1e-6 else { pose[j].rotation=rest[j].rotation; continue }
                 pose[j].rotation=simd_normalize(rest[j].rotation*simd_quatf(angle:angle*Self.degree,axis:v/angle))
             }
+        }
+        clearThumb(&pose)
+    }
+
+    // Compare each phalanx midpoint and endpoint in cylindrical coordinates
+    // about the thumb base. Only samples on the same swept arc can touch.
+    // Rotate the whole thumb once, keeping its curl and all bone lengths.
+    // Distances are in the rig's wrist-local centimetres. The padded contact
+    // radius includes the skin and the space between adjacent samples.
+    private func clearThumb(_ pose: inout [Transform]) {
+        typealias V=SIMD3<Float>
+        let root=digits[0][0]
+        let pivot=pose[root].position
+        let out=V(radial*0.8,0,0.6), forward=V(0,1,0)
+        let axis=simd_cross(forward,out)
+        func polar(_ p:V)->V {
+            let x=simd_dot(p,out), y=p.y
+            return V(hypot(x,y),simd_dot(p,axis),atan2(x,y))
+        }
+        func samples(_ ids:[Int], _ body:(V)->Void) {
+            var q=simd_quatf(real:1,imag:.zero)
+            var p=pose[ids[0]].position-pivot
+            for k in 0..<3 {
+                q=q*pose[ids[k]].rotation
+                let bone=q.act(pose[ids[k+1]].position)
+                body(p+bone*0.5)
+                p+=bone
+                body(p)
+            }
+        }
+        var thumb=[V]()
+        thumb.reserveCapacity(6)
+        samples(digits[0]) { p in thumb.append(polar(p)) }
+        var push:Float=0
+        for chain in digits[1...3] {
+            samples(chain) { p in
+                let a=polar(p)
+                // The first midpoint is still inside the palm.
+                for b in thumb.dropFirst() {
+                    let d2=(b.x-a.x)*(b.x-a.x)+(b.y-a.y)*(b.y-a.y)
+                    guard d2<3.24 else {continue}
+                    let angle=a.z-b.z+1.19/max(1.4,b.x)
+                    push=max(push,angle*(1-simd_smoothstep(Float(0.5),3.24,d2)))
+                }
+            }
+        }
+        if push>0 {
+            let q=simd_quatf(angle:soften(push,0.62,0.96),axis:axis)
+            pose[root].rotation=simd_normalize(q*pose[root].rotation)
         }
     }
 }

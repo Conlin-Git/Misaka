@@ -26,7 +26,7 @@ if '--install' in sys.argv:
     for cut in ('jeans', 'joggers'):
         pattern = plistlib.loads((clothing/(cut+'.mesh')).read_bytes())
         count = len(pattern['vertices'])//32
-        for part, stride in [('pelvis', 16), ('seat', 24), ('rise', 1)]:
+        for part, stride in [('pelvis', 16), ('seat', 24), ('rise', 1), ('squat', 20)]:
             name = f'{cut}-{part}.bin'
             if not count or (clothing/name).stat().st_size != count*stride:
                 raise ValueError(f'{name} does not match {cut}.mesh')

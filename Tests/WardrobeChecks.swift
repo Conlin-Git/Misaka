@@ -482,6 +482,7 @@ func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at start:Doubl
                         try check(liveSkirt != pants,"裙摆只跟随当前下装")
                     } else {
                         try checkPanels(view,pants:pants,tee:tee,wearingSocks:legwear == BuiltinClothing.socks || (!pants && legwear == nil))
+                        try checkBuiltinFabrics(view)
                     }
                     let body=character.bodyNode
                     try check(body?.geometry?.materials.contains { $0.name=="vestRib" } != true,
@@ -1114,6 +1115,36 @@ private func playOutfitFrames(_ view:PetView,label:String,pants:Bool,now:inout D
         SCNTransaction.flush()
     }
     return frames
+}
+
+private func checkBuiltinFabrics(_ view: PetView) throws {
+    guard let wardrobe = view.modular else { throw PetError("缺少分件材质") }
+    for part in wardrobe.parts {
+        guard let geometry = part.node.geometry else { throw PetError("缺少衣片") }
+        if part.piece.source == "school", let surface = geometry.firstMaterial {
+            let layer = part.piece.layer
+            let cloth = layer == .top || layer == .bottom || layer == .legwear
+            let grain = OutfitPainter.cgImage(surface.multiply.contents)
+            try check((grain != nil) == cloth, "织纹只覆盖校服与袜子，当前分件 \(layer)")
+            try check((surface.shaderModifiers?[.surface] != nil) == (layer == .bottom), "斜纹仅用于校裙")
+        }
+        for material in geometry.materials {
+            guard let name = material.name,
+                  ["cotton","binding","thread","armhole","ivory","fleece","denim","loops"].contains(name) else { continue }
+            guard let normal = OutfitPainter.cgImage(material.normal.contents),
+                  let atlas = OutfitPainter.cgImage(material.diffuse.contents) else {
+                throw PetError("\(name) 缺少面料法线或底色")
+            }
+            try check(normal.colorSpace?.name == CGColorSpace.linearSRGB &&
+                      normal.width*atlas.height == normal.height*atlas.width &&
+                      material.normal.mipFilter == .linear, "\(name) 法线使用线性数据，UV 比例与底图一致")
+            if name == "denim" || name == "fleece" {
+                let source = part.piece.fit.parts.first { $0.material.name == name }?.material
+                try check(source !== material && material.value(forKey:"kneeLeft") != nil &&
+                          material.value(forKey:"hipRight") != nil, "\(name) 褶皱随动作更新，独立于缓存材质")
+            }
+        }
+    }
 }
 
 private func checkPanels(_ view: PetView, pants: Bool, tee: Bool, wearingSocks: Bool) throws {

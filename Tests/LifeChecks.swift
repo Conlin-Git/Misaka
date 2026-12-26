@@ -92,6 +92,18 @@ import UniformTypeIdentifiers
                 view.dress(Outfit(accessories:[manual.rawValue]),items:[manual.makeWardrobeItem()])
                 advance(1)
                 try check(glasses.isHidden,"晴天不叠戴手动眼镜 "+manual.title)
+                if manual == .coolSunglasses {
+                    guard let worn = character.head.childNode(withName:"builtin-sunglasses",recursively:true) else {
+                        throw PetError("旧版墨镜搭配应自动换为学院风圆框眼镜")
+                    }
+                    try checkAcademyGlasses(worn)
+                    let center = character.head.simdWorldPosition + SIMD3<Float>(0,0.06,0)
+                    character.face?.apply(.neutral, blink:0, opening:0)
+                    try detail("学院风圆框眼镜",center:center,scale:0.13)
+                    try detail("学院风圆框眼镜-侧面",center:center,scale:0.13,angle:1.15)
+                    character.face?.apply(.smile, blink:1, opening:0)
+                    try detail("学院风圆框眼镜-眨眼",center:center,scale:0.13)
+                }
             }
             view.dress(nil,items:[])
             advance(1)
@@ -236,6 +248,25 @@ import UniformTypeIdentifiers
     try check(character.head.childNodes.contains { $0.name == "accessory" },"手动耳机仍存在")
     try check(failedGrips.isEmpty,failedGrips.joined()+"未完全包覆")
     print("本机电池可读", MacBattery.read() != nil, "检测到 AirPods", Earwear.connected() != nil)
+}
+
+private func checkAcademyGlasses(_ glasses: SCNNode) throws {
+    SCNTransaction.flush()
+    // A dark frame behind a tinted pane used to block the iris completely.
+    for x: CGFloat in [-0.029, 0.029] {
+        let hits = glasses.hitTestWithSegment(from: SCNVector3(x, 0.055, 0.11),
+                                               to: SCNVector3(x, 0.055, 0.05),
+                                               options: [SCNHitTestOption.searchMode.rawValue: SCNHitTestSearchMode.all.rawValue])
+        guard let pane = hits.first?.node, hits.allSatisfy({ $0.node === pane }),
+              let lens = pane.geometry as? SCNPlane, let tint = lens.firstMaterial,
+              let color = (tint.diffuse.contents as? NSColor)?.usingColorSpace(.sRGB) else {
+            throw PetError("学院风眼镜应只有一层镜片覆盖瞳孔")
+        }
+        try check(lens.width == lens.height && lens.cornerRadius >= lens.width * 0.49, "圆形镜片")
+        try check(color.redComponent > color.greenComponent && color.greenComponent > color.blueComponent &&
+                  (0.12...0.4).contains(tint.transparency), "浅棕镜片应清晰透出眼睛")
+        try check(pane.renderingOrder > 1 && !tint.writesToDepthBuffer && tint.readsFromDepthBuffer, "镜片与表情、刘海的绘制顺序")
+    }
 }
 
 func checkLifeRules() throws {

@@ -320,6 +320,29 @@ final class SkirtClearance {
                 positions[i] += delta.xyz * (sqrt(sqrt(s.freedom))*(1-state.y))
             }
         }
+        // A horizontal thigh rotates the free edge upward. Settle the
+        // outer front panel onto a continuous lap surface after projection,
+        // leaving both the original lining and the sewn waistband in place.
+        let bend = state.x*(1-state.y)
+        if bend > 0 {
+            let spread = simd_smoothstep(Float(0.08),0.72,simd_length(l.columns.1.xyz-r.columns.1.xyz))
+            for i in probes {
+                let p=skirt.fit.positions[i]
+                let t = bend * simd_smoothstep(Float(-0.015),0.026,p.z) *
+                    (1-simd_smoothstep(Float(0.660),0.682,p.y))
+                guard t>0 else {continue}
+                let hem = 1-simd_smoothstep(Float(0.590),0.655,p.y)
+                let drape = 1-simd_smoothstep(Float(0.002),0.045+0.031*spread,abs(p.x))
+                // In thigh coordinates -Y leads toward the knee and +Z
+                // runs above the leg. Preserve a fifth of each fold's relief.
+                let fall = (0.018+0.025*spread)*hem*drape
+                let root = 0.018*simd_smoothstep(Float(0.636),0.671,p.y)
+                let lap = V(p.x,0.617-0.038*hem,0.045+0.20*(p.z-0.041)-fall-root)
+                let side = simd_smoothstep(Float(-0.058),0.058,p.x)
+                let target = (l*Q(lap,1)).xyz*side+(r*Q(lap,1)).xyz*(1-side)
+                positions[i] += t*(target-positions[i])
+            }
+        }
     }
 
     func update(_ character: Character, state: SIMD4<Float>) {

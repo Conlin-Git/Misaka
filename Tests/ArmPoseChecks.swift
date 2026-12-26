@@ -1,5 +1,34 @@
 import simd
 
+/// A rotation can be legal while its fingertip passes through a neighbour.
+/// Compare each moving joint with the other four fingers' phalanges, in
+/// wrist-local centimetres. This catches deep intersections, not skin contact.
+private func checkFingerSpacing(_ ids:[Int], pose:[Transform]) -> Bool {
+    var points=[SIMD3<Float>]()
+    points.reserveCapacity(ids.count)
+    for base in stride(from:0,to:ids.count,by:4) {
+        var p=pose[ids[base]].position
+        var q=simd_quatf(real:1,imag:.zero)
+        points.append(p)
+        for j in base..<(base+3) {
+            q *= pose[ids[j]].rotation
+            p += q.act(pose[ids[j+1]].position)
+            points.append(p)
+        }
+    }
+    for start in points.indices where start%4 != 3 {
+        let a=points[start], segment=points[start+1]-a
+        let length2=simd_length_squared(segment)
+        guard length2>0 else { return false }
+        for other in points.indices where other%4 != 0 && other/4 != start/4 {
+            let delta=points[other]-a
+            let t=min(1,max(0,simd_dot(delta,segment)/length2))
+            if simd_length_squared(delta-t*segment) < 0.6*0.6 { return false }
+        }
+    }
+    return true
+}
+
 /// Check the sampled skeleton, including clothing corrections. A wrist
 /// rotation around the forearm and an actual bend have separate limits.
 func checkArmPoses(_ character: Character) throws {
@@ -15,7 +44,7 @@ func checkArmPoses(_ character: Character) throws {
     }
     let arms=try ["Left","Right"].map { side in
         let fingers=try ["Thumb","Index","Middle","Ring","Pinky"].flatMap { name in
-            try (1...3).map { try joint(side+"Hand"+name+String($0)) }
+            try (1...4).map { try joint(side+"Hand"+name+String($0)) }
         }
         return try Arm(upper:joint(side+"Arm"),elbow:joint(side+"ForeArm"),wrist:joint(side+"Hand"),fingers:fingers)
     }
@@ -29,6 +58,7 @@ func checkArmPoses(_ character: Character) throws {
         try character.prepare(action)
         let last=Int((character.duration(action)*30).rounded())
         var previous=Array(repeating:SIMD4<Float>.zero,count:outfits.count*arms.count)
+        var lastDigits=Array(repeating:Array(repeating:SIMD4<Float>.zero,count:20),count:previous.count)
         for frame in 0...last {
             let time=Double(frame)/30
             let base=character.sample(action,time)
@@ -44,6 +74,16 @@ func checkArmPoses(_ character: Character) throws {
                         throw PetError("手腕瞬间翻转 \(action.rawValue) 第 \(frame) 帧")
                     }
                     previous[slot]=wrist
+                    for (k,i) in arm.fingers.enumerated() {
+                        let rotation=pose[i].rotation.vector
+                        if frame>0 && abs(simd_dot(lastDigits[slot][k],rotation)) < cos(30*degree) {
+                            throw PetError("手指瞬间翻转 \(action.rawValue) 第 \(frame) 帧，\(character.info.bones[i].name)")
+                        }
+                        lastDigits[slot][k]=rotation
+                    }
+                    if !checkFingerSpacing(arm.fingers,pose:pose) {
+                        throw PetError("指骨间距不足 6 毫米 \(action.rawValue) 第 \(frame) 帧，腕骨 \(arm.wrist)")
+                    }
                     func valid(_ joint:Int, _ bend:Float, _ twist:Float)->Bool {
                         let q=pose[joint].rotation*rest[joint].rotation.inverse
                         let axis=simd_normalize(rest[joint].position)

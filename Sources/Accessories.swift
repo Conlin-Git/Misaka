@@ -48,7 +48,7 @@ enum BuiltinAccessory: String, CaseIterable, Identifiable {
         switch self {
         case .musicHeadphones: return "律动头戴耳机"
         case .starHairclip: return "星光小发卡"
-        case .coolSunglasses: return "夏日墨镜"
+        case .coolSunglasses: return "学院风圆框眼镜"
         case .miniCrown: return "音羽小皇冠"
         case .catEars: return "猫耳发箍"
         case .beretHat: return "画家贝雷帽"
@@ -63,7 +63,7 @@ enum BuiltinAccessory: String, CaseIterable, Identifiable {
         switch self {
         case .musicHeadphones: return "内置饰品 · 头部 · 听歌可自动佩戴"
         case .starHairclip: return "内置饰品 · 头部"
-        case .coolSunglasses: return "内置饰品 · 头部"
+        case .coolSunglasses: return "内置饰品 · 栗色圆框 · 浅棕透光镜片"
         case .miniCrown: return "内置饰品 · 头部"
         case .catEars: return "内置饰品 · 头部"
         case .beretHat: return "内置饰品 · 头部"
@@ -97,7 +97,7 @@ enum BuiltinAccessory: String, CaseIterable, Identifiable {
         switch self {
         case .musicHeadphones: return Self.buildHeadphones()
         case .starHairclip: return Self.buildStarHairclip()
-        case .coolSunglasses: return Self.buildSunglasses()
+        case .coolSunglasses: return Self.buildAcademyGlasses()
         case .miniCrown: return Self.buildMiniCrown()
         case .catEars: return Self.buildCatEars()
         case .beretHat: return Self.buildBeretHat()
@@ -255,50 +255,95 @@ enum BuiltinAccessory: String, CaseIterable, Identifiable {
         return root
     }
 
-    private static func buildSunglasses() -> SCNNode {
+    // Keep the original wardrobe key and milestone for existing outfits.
+    private static func buildAcademyGlasses() -> SCNNode {
         let root = SCNNode()
-        root.name = "builtin-sunglasses"
+        root.name = Self.coolSunglasses.rawValue
+        let chestnut = metalMaterial(NSColor(srgbRed: 0.34, green: 0.16, blue: 0.10, alpha: 1),
+                                     metalness: 0.12, roughness: 0.31)
+        let brass = metalMaterial(NSColor(srgbRed: 0.92, green: 0.69, blue: 0.36, alpha: 1),
+                                  metalness: 0.62, roughness: 0.28)
 
-        let frameMat = metalMaterial(NSColor(srgbRed: 0.14, green: 0.14, blue: 0.18, alpha: 1), metalness: 0.85, roughness: 0.2)
-        let lensMat = SCNMaterial()
-        lensMat.lightingModel = .physicallyBased
-        lensMat.diffuse.contents = NSColor(srgbRed: 0.08, green: 0.10, blue: 0.18, alpha: 0.86)
-        lensMat.metalness.contents = 0.45
-        lensMat.roughness.contents = 0.08
-        lensMat.transparency = 0.86
+        // A single circular sheet avoids stacking the two faces of a closed lens.
+        // Keep the tint above PaintedFace's eyelids (order 1) and behind opaque hair.
+        let tea = SCNMaterial()
+        tea.lightingModel = .constant
+        tea.diffuse.contents = NSColor(srgbRed: 0.49, green: 0.24, blue: 0.09, alpha: 1)
+        tea.transparency = 0.28
+        tea.shaderModifiers = [.surface: """
+            #pragma body
+            float2 uv = _surface.diffuseTexcoord;
+            // Soft reflection near the upper edge, leaving the pupil unobstructed.
+            float glint = 1.0 - smoothstep(0.0, 0.05, abs(length(uv - 0.5) - 0.415));
+            glint *= 1.0 - smoothstep(0.06, 0.24, length(uv - float2(0.24, 0.18)));
+            float shade = 1.0 - 0.4 * smoothstep(0.15, 0.94, uv.y);
+            _surface.diffuse.rgb = mix(_surface.diffuse.rgb, float3(1.0, 0.9, 0.75), glint * 0.55);
+            _surface.diffuse *= shade;
+            """]
+        tea.isDoubleSided = true
+        tea.writesToDepthBuffer = false
 
-        let glasses = SCNNode()
-        glasses.simdPosition = SIMD3(0, 0.062, 0.084)
-
+        // Head-space iris centres are about 57 mm apart and 55 mm above the joint.
         for side: Float in [-1, 1] {
-            let lens = SCNBox(width: 0.042, height: 0.026, length: 0.003, chamferRadius: 0.007)
-            lens.materials = [lensMat]
-            let lensNode = SCNNode(geometry: lens)
-            lensNode.simdPosition = SIMD3(side * 0.029, 0, 0)
-            glasses.addChildNode(lensNode)
+            let frame = SCNNode()
+            frame.simdPosition = SIMD3(side * 0.029, 0.0565, 0.078)
+            frame.simdEulerAngles = SIMD3(0.17, side * 0.16, 0)
+            root.addChildNode(frame)
 
-            let rim = SCNBox(width: 0.046, height: 0.030, length: 0.0022, chamferRadius: 0.008)
-            rim.materials = [frameMat]
-            let rimNode = SCNNode(geometry: rim)
-            rimNode.simdPosition = SIMD3(side * 0.029, 0, -0.001)
-            glasses.addChildNode(rimNode)
+            let rim = SCNTorus(ringRadius: 0.023, pipeRadius: 0.0015)
+            rim.ringSegmentCount = 64
+            rim.pipeSegmentCount = 10
+            rim.materials = [chestnut]
+            let edge = SCNNode(geometry: rim)
+            edge.simdEulerAngles.x = .pi / 2
+            frame.addChildNode(edge)
 
-            // Temple arm reaching back cleanly to the ear
-            let arm = SCNBox(width: 0.003, height: 0.004, length: 0.072, chamferRadius: 0.001)
-            arm.materials = [frameMat]
-            let armNode = SCNNode(geometry: arm)
-            armNode.simdPosition = SIMD3(side * 0.054, 0.003, -0.036)
-            armNode.simdEulerAngles = SIMD3(0, side * 0.14, 0)
-            glasses.addChildNode(armNode)
+            let lens = SCNPlane(width: 0.044, height: 0.044)
+            lens.cornerRadius = 0.022
+            lens.cornerSegmentCount = 16
+            lens.materials = [tea]
+            let pane = SCNNode(geometry: lens)
+            pane.name = "tea-lens"
+            pane.renderingOrder = 2
+            frame.addChildNode(pane)
+
+            let hinge = SCNBox(width: 0.007, height: 0.0037, length: 0.0032, chamferRadius: 0.0013)
+            hinge.chamferSegmentCount = 2
+            hinge.materials = [brass]
+            let fitting = SCNNode(geometry: hinge)
+            fitting.simdPosition = SIMD3(side * 0.0255, 0.005, 0)
+            frame.addChildNode(fitting)
+
+            // Splay towards the ears instead of converging behind the eyes.
+            let arm = SCNBox(width: 0.0026, height: 0.0034, length: 0.093, chamferRadius: 0.0012)
+            arm.chamferSegmentCount = 2
+            arm.materials = [chestnut]
+            let temple = SCNNode(geometry: arm)
+            temple.simdPosition = SIMD3(side * 0.063, 0.0645, 0.028)
+            temple.simdEulerAngles = SIMD3(0.07, -side * 0.14, 0)
+            root.addChildNode(temple)
         }
 
-        let bridge = SCNBox(width: 0.018, height: 0.004, length: 0.003, chamferRadius: 0.001)
-        bridge.materials = [frameMat]
-        let bridgeNode = SCNNode(geometry: bridge)
-        bridgeNode.simdPosition = SIMD3(0, 0.006, 0)
-        glasses.addChildNode(bridgeNode)
-
-        root.addChildNode(glasses)
+        // Draw the saddle in mm to keep the Bezier contour above SceneKit's
+        // tessellation tolerance, then convert it to the rest of the frame's units.
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: -7, y: 3))
+        path.curve(to: NSPoint(x: 7, y: 3), controlPoint1: NSPoint(x: -4, y: 7), controlPoint2: NSPoint(x: 4, y: 7))
+        path.line(to: NSPoint(x: 7, y: 5.5))
+        path.curve(to: NSPoint(x: -7, y: 5.5), controlPoint1: NSPoint(x: 4, y: 9.5), controlPoint2: NSPoint(x: -4, y: 9.5))
+        path.close()
+        path.flatness = 0.04
+        let bridge = SCNShape(path: path, extrusionDepth: 2)
+        bridge.chamferRadius = 0.45
+        let bevel = NSBezierPath()
+        bevel.move(to: NSPoint(x: 0, y: 1))
+        bevel.line(to: NSPoint(x: 1, y: 0))
+        bridge.chamferProfile = bevel
+        bridge.materials = [brass]
+        let saddle = SCNNode(geometry: bridge)
+        saddle.simdScale = SIMD3(repeating: 0.001)
+        saddle.simdPosition = SIMD3(0, 0.0565, 0.0823)
+        root.addChildNode(saddle)
         return root
     }
 
@@ -657,12 +702,12 @@ struct CompanionMilestone: Identifiable, Equatable {
                 id: "music_lover",
                 title: "节拍共振",
                 detail: "累计音乐伴舞 30 分钟，或陪伴 7 天",
-                rewardTitle: "解锁饰品：夏日墨镜",
+                rewardTitle: "解锁饰品：" + BuiltinAccessory.coolSunglasses.title,
                 progress: min(1, max(Double(mins) / 30.0, Double(days) / 7.0)),
                 currentText: "\(mins)/30 分钟 · \(days)/7 天",
                 unlocked: mins >= 30 || days >= 7,
                 accessory: .coolSunglasses,
-                bonusLine: "戴上墨镜，今天也是酷酷的一天。"
+                bonusLine: "戴上圆框眼镜，一起去图书馆吧。"
             ),
             CompanionMilestone(
                 id: "veteran_partner",

@@ -53,28 +53,62 @@ def bind_mesh(obj, rig, joints, weights):
 
 
 
-def material(name, resources):
-    if name in bpy.data.materials:
-        return bpy.data.materials[name]
-    mat = bpy.data.materials.new(name)
+def material(name, resources, layer):
+    # The school atlas is also used on the face, limbs and shoes. Keep the
+    # weave on the clothing slots, as in the assembled SceneKit panels.
+    uniform = name in ('school', 'uniform')
+    woven = uniform and layer in ('Tops', 'Bottoms', 'Socks')
+    key = name + ' cloth' if woven else name
+    if key in bpy.data.materials:
+        return bpy.data.materials[key]
+    mat = bpy.data.materials.new(key)
     mat.use_nodes = True
     shader = mat.node_tree.nodes.get('Principled BSDF')
-    textures = dict(school='school.jpg', uniform='../uniform.jpg', waistband='school.jpg',
+    textures = dict(school='school.jpg', uniform='../uniform.jpg',
                     cotton='cotton.png', binding='cotton.png', armhole='cotton.png', thread='cotton.png',
                     ivory='ivory.png', fleece='fleece.png', denim='denim.jpg', loops='denim.jpg')
-    if name in textures:
+
+    def texture(file, y):
         node = mat.node_tree.nodes.new('ShaderNodeTexImage')
-        node.image = bpy.data.images.load(str((resources/'Clothing'/textures[name]).resolve()), check_existing=True)
-        node.location = (-410, 220)
-        mat.node_tree.links.new(node.outputs['Color'], shader.inputs['Base Color'])
+        node.image = bpy.data.images.load(str((resources/'Clothing'/file).resolve()), check_existing=True)
+        if name in ('denim', 'loops', 'fleece'):
+            # v=0 is the waistband. Never wrap the cuff over its top edge.
+            node.extension = 'EXTEND'
+        node.location = (-740, y)
+        return node
+
+    if name in textures:
+        atlas = textures[name]
+        color = texture(atlas, 300).outputs['Color']
+        links = mat.node_tree.links
+        if woven:
+            mix = mat.node_tree.nodes.new('ShaderNodeMixRGB')
+            mix.location = (-330, 220)
+            mix.blend_type = 'MULTIPLY'
+            mix.inputs[0].default_value = 1
+            links.new(color, mix.inputs[1])
+            links.new(texture('uniform-weave.png', -10).outputs['Color'], mix.inputs[2])
+            color = mix.outputs['Color']
+        elif not uniform:
+            relief = texture(atlas.rsplit('.', 1)[0]+'-normal.png', -10)
+            relief.image.colorspace_settings.name = 'Non-Color'
+            normal = mat.node_tree.nodes.new('ShaderNodeNormalMap')
+            normal.location = (-330, -90)
+            links.new(relief.outputs['Color'], normal.inputs['Color'])
+            links.new(normal.outputs['Normal'], shader.inputs['Normal'])
+        links.new(color, shader.inputs['Base Color'])
     else:
-        colors = dict(patent='32292a', piping='3b3133', rubber='292529', sole='0f0e11', lining='231d1d',
+        colors = dict(waistband='4a413a', schoolLining='ecebea', patent='32292a', piping='3b3133',
+                      rubber='292529', sole='0f0e11', lining='231d1d',
                       stitch='645456', welt='1d1c21', edge='302f33', silver='b4ada4', button='ae9888',
                       buttonEdge='775e4a', sockRib='e7e4e1', drawcord='b7bfd5', tip='c7c8d6', cordEye='6b7895')
         rgb = tuple((v/255)**2.2 for v in bytes.fromhex(colors.get(name, 'ebbfaa')))
         mat.diffuse_color = (*rgb, 1.)
         shader.inputs['Base Color'].default_value = mat.diffuse_color
     shader.inputs['Roughness'].default_value = .23 if name == 'patent' else .62
+    if woven or name == 'schoolLining' or (name in textures and not uniform):
+        shader.inputs['Roughness'].default_value = .78
+        shader.inputs['Sheen Weight'].default_value = .10
     if name in ('silver', 'button', 'eyelet'):
         shader.inputs['Metallic'].default_value = .65
     return mat
@@ -134,9 +168,12 @@ def panel(piece, layer, parts, look, rig, ctrl, collections, resources, correcti
         mesh.attributes.new('form_triangle', 'INT', 'POINT').data.foreach_set(
             'value', np.array([i for _,_,i,_ in hits], '<i4'))
     for i, (finish, _) in enumerate(parts):
-        if finish == 'school' and look in (1,2,5):
+        if finish == 'school' and layer == 'Bottoms' and i == 1:
+            # Earlier exports left both school material slots unnamed.
+            finish = 'schoolLining'
+        elif finish == 'school' and look in (1,2,5):
             finish = 'uniform'
-        mesh.materials.append(material(finish, resources))
+        mesh.materials.append(material(finish, resources, layer))
     indices = np.concatenate([np.full(len(f), i, '<i4') for i, (_, f) in enumerate(parts)])
     mesh.polygons.foreach_set('material_index', indices)
     joint = array(piece['runJoints' if running else 'joints'], 4, '<u2')[ids]

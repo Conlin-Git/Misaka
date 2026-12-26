@@ -182,9 +182,10 @@ struct ModularOutfit {
         for layer in Layer.allCases {
             let triangles = streams[Int(layer.rawValue)]
             if triangles.isEmpty { continue }
-            var parts = [GarmentMesh.Part(triangles:triangles,material:surface.material)]
+            let material = BuiltinClothing.schoolPanel(surface.material, layer:layer)
+            var parts = [GarmentMesh.Part(triangles:triangles,material:material)]
             if layer == .legwear, let sockStyle {
-                parts[0].material = BuiltinClothing.variation(surface.material,sockStyle)
+                parts[0].material = BuiltinClothing.variation(material,sockStyle)
             }
             if layer == .bottom, let lining { parts.append(lining) }
             var piece = OutfitPiece(layer:layer,source:"school",mesh:source,parts:parts)
@@ -414,6 +415,27 @@ final class ModularWardrobe {
 /// A variation keeps the entire fit (including seat keys and coverage), but
 /// owns its material copies. Never colour skin, a facing or metal hardware.
 extension BuiltinClothing {
+    // Skirts and trousers start from two different school atlases. Keep the
+    // corresponding UV transform, and use triangle ownership to isolate wool
+    // and knit from skin, hair and shoes, regardless of their painted colour.
+    static func schoolPanel(_ source: SCNMaterial, layer: OutfitPiece.Layer) -> SCNMaterial {
+        let panel = source.copy() as! SCNMaterial
+        panel.diffuse.maxAnisotropy = 16
+        panel.shaderModifiers = layer == .bottom ? [.surface:woolFinish(waist:false)] : nil
+        if layer == .body || layer == .shoes {
+            panel.multiply.contents = nil
+        } else if OutfitPainter.cgImage(panel.multiply.contents) == nil {
+            // SceneKit initializes this property with a solid white color.
+            panel.multiply.contents = OutfitPainter.bundledImage(folder.appendingPathComponent("uniform-weave.png"))
+            panel.multiply.contentsTransform = panel.diffuse.contentsTransform
+            panel.multiply.wrapS = panel.diffuse.wrapS
+            panel.multiply.wrapT = panel.diffuse.wrapT
+            panel.multiply.mipFilter = .linear
+            panel.multiply.maxAnisotropy = 16
+        }
+        return panel
+    }
+
     static func variation(_ material: SCNMaterial, _ item: WardrobeItem) -> SCNMaterial {
         var spec = item.spec
         spec.tint = nil

@@ -57,7 +57,7 @@ func captureMasterSource(_ view: PetView, to dir: URL, contacts: Bool = false, t
     if contacts { try Data().write(to:drawFile) }
     let drawOut = contacts ? try FileHandle(forWritingTo:drawFile) : nil
     defer { try? drawOut?.close() }
-    for action in PetAction.allCases where top == nil || action.rawValue == "Chicken_Dance" {
+    for action in PetAction.allCases where top == nil || ["Chicken_Dance","Air_Squat","Crouch_Idle_02_Looking_Around"].contains(action.rawValue) {
         try c.prepare(action)
         view.player.play(action,at:now,repeating:true)
         let duration = c.duration(action), last = Int((duration*30).rounded())
@@ -135,6 +135,17 @@ func captureSquats(_ view: PetView, to dir: URL) throws {
         try chart.withUnsafeBytes { try Data($0).write(to:file.appendingPathExtension("uv")) }
         let bind = rear.map { m.positions[$0] }
         try bind.withUnsafeBytes { try Data($0).write(to:file.appendingPathExtension("bind")) }
+        // Export the actual panel topology and animated texture coordinates.
+        // Belt loops and pocket stitches can share chart coordinates.
+        if let fabric = m.parts.first(where:{ ["denim","fleece"].contains($0.material.name ?? "") }) {
+            let index = Dictionary(uniqueKeysWithValues:rear.enumerated().map { (UInt32($0.element),UInt32($0.offset)) })
+            var triangles = [UInt32]()
+            for i in stride(from:0,to:fabric.triangles.count,by:3) {
+                let face = fabric.triangles[i..<i+3].compactMap { index[$0] }
+                if face.count == 3 { triangles.append(contentsOf:face) }
+            }
+            try triangles.withUnsafeBytes { try Data($0).write(to:file.appendingPathExtension("tri")) }
+        }
         let hips = c.bones[0]
         for (name,phase) in [("Air_Squat",0.43),("Crouch_Idle_02_Looking_Around",0.5)] {
             guard let action = PetAction(rawValue:name) else { throw PetError(name) }
@@ -144,7 +155,7 @@ func captureSquats(_ view: PetView, to dir: URL) throws {
             view.player.play(action,at:now,repeating:true)
             let duration = c.duration(action)
             let start = now+view.player.entryDuration
-            var data = Data()
+            var data = Data(), mapped = Data()
             let key = bottom+"-"+name
             for t in -Int(view.player.entryDuration*30)...Int((duration*30).rounded()) {
                 try autoreleasepool {
@@ -153,10 +164,16 @@ func captureSquats(_ view: PetView, to dir: URL) throws {
                     let root = c.root.simdWorldTransform.inverse
                     let frame = root*hips.simdWorldTransform
                     var positions = [SIMD3<Float>]()
+                    var tex = chart
                     if let draw = c.root.childNodes.first(where:{ $0.name == "denim-fitted" }),
                        !draw.isHidden, let source = draw.geometry?.sources(for:.vertex).first {
                         let v = MeshReader.vectors(source)
                         positions = rear.map { SIMD3(v[$0].x,v[$0].y,v[$0].z) }
+                        guard let uv = draw.geometry?.sources(for:.texcoord).first, uv.vectorCount == v.count else {
+                            throw PetError("缺少裤装动态纹理坐标")
+                        }
+                        let st = MeshReader.vectors(uv)
+                        tex = rear.map { SIMD2(st[$0].x,st[$0].y) }
                     } else {
                         let weight = Float(cloth.node.morpher?.weight(forTargetAt:0) ?? 0)
                         let inv = c.schoolSkin!.boneInverseBindTransforms!
@@ -173,8 +190,9 @@ func captureSquats(_ view: PetView, to dir: URL) throws {
                               "下蹲衣片坐标异常")
                     withUnsafeBytes(of:frame) { data.append(contentsOf:$0) }
                     positions.withUnsafeBytes { data.append(contentsOf:$0) }
+                    if bottom != "school" { tex.withUnsafeBytes { mapped.append(contentsOf:$0) } }
                     guard t == Int(phase*duration*30) else { return }
-                    for (angle,yaw) in [("side",Float.pi/2), ("rear",Float.pi), ("oblique",Float.pi*0.72)] {
+                    for (angle,yaw) in [("front",Float.zero), ("side",Float.pi/2), ("rear",Float.pi), ("oblique",Float.pi*0.72)] {
                         view.resetView()
                         view.setCameraYaw(yaw)
                         view.cameraNode.camera?.orthographicScale = 0.258
@@ -188,6 +206,7 @@ func captureSquats(_ view: PetView, to dir: URL) throws {
                 }
             }
             try data.write(to:dir.appendingPathComponent(key+".bin"))
+            if !mapped.isEmpty { try mapped.write(to:dir.appendingPathComponent(key+".uv")) }
             now = start+duration
         }
     }

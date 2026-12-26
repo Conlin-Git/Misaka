@@ -55,7 +55,9 @@ final class DenimPose {
     // Blender shape-key deltas in the pelvis frame. W is the left share,
     // so both sides always move a shared centre vertex to the same point.
     private var support = [(Int,SIMD4<Float>)]()
-    private var pocketUV: [(vertex: Int, shift: SIMD2<Float>, squat: SIMD2<Float>)] = []
+    private var squatKey = [(vertex:Int, lift:Float, depth:Float)]()
+    private var thighKey = [(vertex:Int, lift:Float)]()
+    private var pocketUV = [(vertex:Int, shift:SIMD2<Float>)]()
     private var seamCopies = [Int]()
     private var coordinates: [SIMD2<Float>]
     private var ankles = [[Int](),[Int]()]
@@ -229,26 +231,23 @@ final class DenimPose {
                 if abs(depth)>0.00005 { gathers.append((k,j,depth)) }
             }
         }
-        // The lower edge of a standing pocket rolls underneath the thigh
-        // during a squat. Shorten its run across the curve while leaving
-        // the yoke, fly, inseam and hardware on the original UV chart.
-        for (k,height) in heights.enumerated() where height>458 && height<722 {
-            let h=Float(height)
-            let hem=ease(458,655,h)*(1-ease(655,702,h))
-            let fold=ease(466,568,h)*(1-ease(612,695,h))
-            for j in 10..<32 {
-                let col=Float(j)
-                let tuck=hem*ease(12,23,col)*(1-ease(29,32,col))
-                let seam=ease(9,16,col)*(1-ease(16,19,col))
-                let pocket=ease(17,20,col)*(1-ease(26,32,col))
-                // Convert columns and pattern millimetres to atlas units.
-                let shift=0.86*pocket*hem+1.35*seam*fold
-                let offset = pattern == "jeans"
-                    ? SIMD2<Float>(shift*511/64/1024,50*tuck/635)
-                    : SIMD2<Float>(0,32*tuck/635)
-                let legacyTuck = hem*ease(13,26,col)*(1-ease(29,32,col))
-                let regular = pattern == "jeans" ? SIMD2<Float>(offset.x,50*legacyTuck/635) : .zero
-                for leg in legs { pocketUV.append((leg.rows[k][j],regular,offset-regular)) }
+        // Tools/bake_squat.py stores the Blender correction in pelvis axes
+        // followed by a UV offset and wide-stance thigh lift. Move a sewn
+        // vertex once, keeping both sides of a UV split independent.
+        let keyFile = BuiltinClothing.folder.appendingPathComponent(pattern+"-squat.bin")
+        if let data = try? Data(contentsOf:keyFile), data.count == positions.count*20 {
+            data.withUnsafeBytes { bytes in
+                let f = bytes.bindMemory(to:Float.self)
+                for i in positions.indices {
+                    let k = i*5
+                    if welded[i] == i {
+                        if f[k] != 0 || f[k+1] != 0 { squatKey.append((i,f[k],f[k+1])) }
+                        if f[k+4] != 0 { thighKey.append((i,f[k+4])) }
+                    }
+                    if f[k+2] != 0 || f[k+3] != 0 {
+                        pocketUV.append((i,SIMD2(f[k+2],f[k+3])))
+                    }
+                }
             }
         }
         // Share one neighbourhood across the front, back and inseam UV splits.
@@ -727,7 +726,7 @@ final class DenimPose {
     /// proportional to its posed length. Fade the shift around each leg
     /// so adjacent columns follow the same thread, with no change to
     /// the knee, waistband, zipper or welded geometry.
-    private func pocketSource(_ flex:Float, squat:Float, amount:Float) -> SCNGeometrySource {
+    private func pocketSource(squat:Float, amount:Float) -> SCNGeometrySource {
         guard let a=heights.firstIndex(of:475), let b=heights.firstIndex(of:615), b>a else { return uv }
         coordinates=fit.uvs
         var lengths=[Float](repeating:0,count:b-a+1)
@@ -751,7 +750,10 @@ final class DenimPose {
             }
         }
         for i in seamCopies { coordinates[i].y=coordinates[weld[i]].y }
-        for (i,shift,extra) in pocketUV { coordinates[i]+=(shift+extra*squat)*flex }
+        // Hip flexion starts the fold. Once both knees tuck in, keep the
+        // stitched panel at full length even in a wide, turned-out stance.
+        let takeUp = max(squat,ease(0.34,1.66,min(legs[0].lift,legs[1].lift))*amount)
+        for (i,shift) in pocketUV { coordinates[i] += shift*takeUp }
         let output = clothIDs?.map { coordinates[$0] } ?? coordinates
         return SCNGeometrySource(data:output.withUnsafeBytes { Data($0) },semantic:.texcoord,
             vectorCount:output.count,usesFloatComponents:true,componentsPerVector:2,
@@ -892,7 +894,7 @@ final class DenimPose {
         }
     }
 
-    /// Knee bend and hip flexion of each leg, for the creases in the denim shader.
+    /// Knee bend and hip flexion of each leg for denim and fleece creases.
     private var shownFolds = SIMD4<Float>(repeating:-1)
     private func updateFolds(_ bones:[SCNNode], _ root:SCNNode) {
         let pelvis=bones[hips].simdConvertTransform(matrix_identity_float4x4,to:root)*inverse[hips]
@@ -911,7 +913,7 @@ final class DenimPose {
         folds=(folds*200).rounded(.toNearestOrAwayFromZero)/200
         guard folds != shownFolds else { return }
         shownFolds=folds
-        for material in geometry.materials where material.name=="denim" && material.shaderModifiers != nil {
+        for material in geometry.materials where (material.name=="denim" || material.name=="fleece") && material.shaderModifiers != nil {
             for (key,value) in zip(["kneeLeft","kneeRight","hipLeft","hipRight"],[folds.x,folds.y,folds.z,folds.w]) {
                 material.setValue(value,forKey:key)
             }
@@ -1020,6 +1022,15 @@ final class DenimPose {
         let squat: Float = formDepth == 0 ? 0 : ease(1.02,1.54,min(legs[0].lift,legs[1].lift))
             * ease(1.18,1.94,min(legs[0].bend,legs[1].bend)) * amount
         roundRear(up:up,front:front,amount:squat)
+        if squat > 0 {
+            let opening = squat * ease(0.36,1.15,simd_distance(left,right))
+            if opening > 0 {
+                for (i,lift) in thighKey { positions[i] += up*(lift*opening) }
+            }
+            for (i,lift,depth) in squatKey {
+                positions[i] += (up*lift + front*depth)*squat
+            }
+        }
         applyGluteBounce(transforms[hips], amount: (1-seat)*(1-0.8*squat))
         tuckUnderTee(pelvis:transforms[hips],transforms:transforms,seat:seat,lift:hemLift)
         for i in positions.indices where i != weld[i] {positions[i]=positions[weld[i]]}
@@ -1045,7 +1056,7 @@ final class DenimPose {
         }
         let points = clothIDs?.map { positions[$0] } ?? positions
         let shading = clothIDs?.map { normals[$0] } ?? normals
-        let mesh=SCNGeometry(sources:[source(points,.vertex),source(shading,.normal),pocketSource(crouch,squat:squat,amount:amount)],elements:geometry.elements)
+        let mesh=SCNGeometry(sources:[source(points,.vertex),source(shading,.normal),pocketSource(squat:squat,amount:amount)],elements:geometry.elements)
         mesh.materials=geometry.materials
         draw.geometry=mesh
     }

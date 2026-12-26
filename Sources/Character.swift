@@ -458,9 +458,12 @@ final class Character {
                 silhouetteTriangles.append(triangles)
                 elements.append(SCNGeometryElement(data:triangles,primitiveType:.triangles,primitiveCount:count,bytesPerIndex:4))
                 let lining = SCNMaterial()
+                lining.name = "schoolLining"
                 lining.lightingModel = .blinn
                 lining.isDoubleSided = true
-                lining.diffuse.contents = NSColor.white
+                // Matte cotton: retain detail as the skirt turns into the key light.
+                lining.diffuse.contents = NSColor(srgbRed:0.925,green:0.922,blue:0.918,alpha:1)
+                lining.specular.contents = NSColor.black
                 materials.append(lining)
             }
             let geometry = SCNGeometry(sources:sources,elements:elements)

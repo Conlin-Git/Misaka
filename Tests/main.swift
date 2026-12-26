@@ -269,8 +269,12 @@ do {
     try check(dragWindow.frame.origin == NSPoint(x:origin.x+80,y:origin.y+48),"窗口重定位后拖动可恢复原抓取点")
     dragWindow.contentView = nil
     let uniform = c.root.childNode(withName:"character",recursively:false)?.skinner?.baseGeometry
-    try check(uniform?.elements.count == 2 && uniform?.materials.last?.diffuse.contents as? NSColor == .white,
+    let schoolLining = uniform?.materials.last
+    try check(uniform?.elements.count == 2 && schoolLining?.name == "schoolLining",
               "白色打底与腿部共用同一套蒙皮")
+    try check(schoolLining?.isDoubleSided == true &&
+              schoolLining?.diffuse.contents as? NSColor == NSColor(srgbRed:0.925,green:0.922,blue:0.918,alpha:1) &&
+              schoolLining?.specular.contents as? NSColor == .black, "内衬保持双面哑光暖白")
     let resources = Bundle.main.resourceURL!
     let skinFaces = try Data(contentsOf:resources.appendingPathComponent("character.tri"))
     let liningFaces = try Data(contentsOf:resources.appendingPathComponent("character-lining.tri"))

@@ -102,6 +102,8 @@ open -g 'otoha://codex/clear'
 
 三件上衣、三件下装、三种袜子选项和两双鞋共可搭出 54 种组合。袜子选「原样」时，校裙保留白袜，两款裤装露出脚踝。也可以单独选择白袜或不穿袜子。
 
+原「夏日墨镜」换为「学院风圆框眼镜」，栗色细框配浅棕色透光镜片。原有搭配和解锁进度保留，晴天自动佩戴的「文艺圆框眼镜」仍为独立款式。
+
 穿上任一内置裤装都会分离原裙摆、内衬和被替换的腿部网格，停用裙摆弹簧。下装切回「原样」即可恢复。校服背心和校裙由原版网格分件装配，保留原有贴图，内衬随校裙一起切换。短 T 配校裙时，腰头和原裙共用接缝处的骨骼权重。深蹲时腰头随屈髋程度抬高，前后裙褶分别跟随大腿和骨盆。短 T 配牛仔裤时保留露出裤腰的原版长度。
 
 「导入」菜单支持以下五种自备素材。
@@ -218,6 +220,8 @@ python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources --project 
 swiftc -O Tools/project_denim.swift -o Build/project_denim
 Build/project_denim "$SEATED_REFERENCE" Resources/Clothing/denim.jpg Build/seat-panels.bin Resources/Clothing/denim-seat.jpg
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-Lounge.blend --lounge
+python3 Tools/bake_fabric.py Resources/Clothing
+python3 Tools/bake_squat.py Resources/Clothing Build/Squat.blend
 ./Tools/build.sh
 ```
 
@@ -225,8 +229,14 @@ python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Cloth
 
 ```sh
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-Lounge.blend --lounge
+python3 Tools/bake_fabric.py Resources/Clothing
+python3 Tools/bake_squat.py Resources/Clothing Build/Squat.blend
 ./Tools/build.sh
 ```
+
+重做底色贴图后运行 `bake_fabric.py`，在命令末尾加 `--check` 可单独验证法线贴图。改动裤装网格后运行 `bake_squat.py`。工程中的两个形态键分别控制臀腿衔接和宽蹲时大腿外侧的支撑，`Standing` 与 `Squat` 是同一块布料的两套纹理坐标。应用按屈髋、屈膝和大腿张角混合修正。每个 `*-squat.bin` 按原顶点顺序保存 5 个小端浮点数，依次为骨盆局部向上及向前位移、纹理 U 和 V 偏移、宽蹲向上位移。
+
+构建后用 `Tests/run.sh --squat-scan "$PWD/Build/squat-views"` 采集两种蹲姿，再用 `python3 Tests/check_pockets.py Build/squat-views` 检查左右后袋的布面长度、侧缝下陷和贴图翻转。对照前后两轮采样时，`Tests/check_squat.py` 可检查后片弯曲角、腰头位移和相邻帧变化。
 
 侧坐动作、牛仔裤修形和侧面贴图已预先烘焙。仅在重做坐姿贴图时，将 \`SEATED_REFERENCE\` 指向本人提供的 1536 × 1440 侧坐参考图。只改手臂姿态时，可单独运行 \`python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources\`。构建时仅替换 \`SideSit\` 的帧段。
 
