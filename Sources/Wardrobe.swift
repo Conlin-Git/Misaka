@@ -236,9 +236,13 @@ struct OutfitPreset: Codable, Equatable, Identifiable {
     static let originalDefaults: [OutfitPreset] = {
         var casual = Outfit()
         for item in BuiltinClothing.denimSet { casual.worn[item.spec.slot.rawValue] = item.id }
+        var yoga = casual
+        yoga.worn[WardrobeSlot.bottom.rawValue] = BuiltinClothing.yoga
+        yoga.worn[WardrobeSlot.shoes.rawValue] = BuiltinClothing.sneakers
         return [
             OutfitPreset(id: "preset-school", name: "校服原版", outfit: Outfit(), isBuiltin: true),
             OutfitPreset(id: "preset-casual", name: "休闲牛仔", outfit: casual, isBuiltin: true),
+            OutfitPreset(id: "preset-yoga", name: "白T瑜伽裤", outfit: yoga, isBuiltin: true),
             OutfitPreset(id: "preset-lounge", name: "居家睡衣", outfit: Nightwear.outfit(nil), isBuiltin: true)
         ]
     }()

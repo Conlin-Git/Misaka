@@ -93,6 +93,29 @@ func checkOptimizations(_ character: Character, scratch: URL) throws {
     let after = try Library(directory:renamed,defaults:names)
     try check(after.profile("original").name == "汐见音羽" && after.profile("original").yaw == 0.5 &&
               after.profile("imported").name == "御坂美琴","内置角色旧名迁移，导入角色不变")
+    try check(library.profile("original").outfit == nil && after.profile("original").outfit == nil &&
+              after.profile("imported").outfit == nil,"新增裤装和鞋子不改变默认穿搭")
+    let presets = after.outfitPresets(for:"original")
+    guard let casual = presets.first(where:{ $0.id == "preset-casual" }),
+          let yoga = presets.first(where:{ $0.id == "preset-yoga" }) else { throw PetError("缺少牛仔或瑜伽裤套装") }
+    try check(casual.outfit == Outfit(worn:["top":BuiltinClothing.tee,"bottom":BuiltinClothing.jeans,
+                                           "shoes":BuiltinClothing.maryJanes]),"休闲牛仔保留原白 T、牛仔裤和玛丽珍鞋")
+    var expectedYoga = casual.outfit
+    expectedYoga.worn[WardrobeSlot.bottom.rawValue] = BuiltinClothing.yoga
+    expectedYoga.worn[WardrobeSlot.shoes.rawValue] = BuiltinClothing.sneakers
+    let pieces = yoga.outfit.resolve(after.wardrobe("original")).garments
+    try check(expectedYoga == yoga.outfit && yoga.name == "白T瑜伽裤" &&
+              Set(pieces.map(\.id)) == [BuiltinClothing.tee,BuiltinClothing.yoga,BuiltinClothing.sneakers],
+              "白T瑜伽裤保留原上衣，搭配瑜伽裤和白色运动鞋")
+    var dressed = after.profile("original")
+    dressed.outfit = casual.outfit
+    after.save(dressed)
+    try check(try Library(directory:renamed,defaults:names).profile("original").outfit == casual.outfit,"原有牛仔套装重启后保留")
+    expectedYoga.accessories = ["hairclip"]
+    dressed.outfit = expectedYoga
+    after.save(dressed)
+    try check(try Library(directory:renamed,defaults:names).profile("original").outfit == expectedYoga,
+              "瑜伽裤、运动鞋和饰品重启后保留")
     let reminder = Reminders(library)
     var count = 0
     reminder.onFire = { tasks,_ in count += tasks.count }
@@ -479,9 +502,9 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
     let unlocked = CompanionMilestone.unlockedAccessories(for: stats)
     try check(unlocked.contains(.musicHeadphones) && unlocked.contains(.starHairclip) && unlocked.contains(.coolSunglasses),"里程碑解锁对应内置饰品")
     let presetsBefore = library.outfitPresets(for: "original")
-    try check(Set(presetsBefore.filter(\.isBuiltin).map(\.id)).isSuperset(of:["preset-school","preset-casual","preset-lounge"]) &&
-              !library.outfitPresets(for:"custom").contains { $0.id == "preset-lounge" },
-              "内置角色提供校服、休闲牛仔和居家睡衣预设，导入角色保留自己的衣橱")
+    try check(Set(presetsBefore.filter(\.isBuiltin).map(\.id)).isSuperset(of:["preset-school","preset-casual","preset-yoga","preset-lounge"]) &&
+              !library.outfitPresets(for:"custom").contains(where:\.isBuiltin),
+              "音羽提供校服、休闲牛仔、白T瑜伽裤和居家睡衣，导入角色保留自己的衣橱")
     let savedPreset = library.saveOutfitPreset(name: "舞台装", outfit: Outfit(accessories: [BuiltinAccessory.musicHeadphones.rawValue]), profile: "original")
     try check(library.outfitPresets(for: "original").contains(where: { $0.id == savedPreset.id }),"自定义套装预设可保存")
     library.deleteOutfitPreset(id: savedPreset.id, profile: "original")

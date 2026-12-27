@@ -4,11 +4,13 @@ import simd
 enum BuiltinClothing {
     static let tee = "otoha-cotton-tee"
     static let jeans = "otoha-straight-jeans"
+    static let yoga = "otoha-yoga-leggings"
     static let loungeTee = "otoha-ivory-tee"
     static let joggers = "otoha-blue-joggers"
     static func isTee(_ id:String) -> Bool { id == tee || id == loungeTee }
-    static func isTrousers(_ id:String) -> Bool { id == jeans || id == joggers }
+    static func isTrousers(_ id:String) -> Bool { id == jeans || id == joggers || id == yoga }
     static let maryJanes = "otoha-patent-mary-janes"
+    static let sneakers = "otoha-white-sneakers"
     static let socks = "otoha-white-socks"
     static let bareLegs = "otoha-bare-legs"
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("Clothing")
@@ -25,7 +27,9 @@ enum BuiltinClothing {
         WardrobeItem(id:loungeTee,folder:folder,spec:.init(name:"米白刺绣宽松短袖 T 恤",slot:.top,mesh:"lounge-tee.mesh")),
         WardrobeItem(id:joggers,folder:folder,spec:.init(name:"浅蓝抽绳束脚卫裤",slot:.bottom,mesh:"joggers.mesh"))
     ]
-    static let items = denimSet + legwearSet + loungeSet
+    static let yogaItem = WardrobeItem(id:yoga,folder:folder,spec:.init(name:"灰紫高腰瑜伽裤",slot:.bottom,mesh:"yoga.mesh"))
+    static let sneakerItem = WardrobeItem(id:sneakers,folder:folder,spec:.init(name:"白色系带运动鞋",slot:.shoes,mesh:"sneakers.mesh"))
+    static let items = denimSet + legwearSet + loungeSet + [yogaItem,sneakerItem]
 
     // The source has separate UV islands along the arm. A pair of
     // coincident points must still rotate as one at the elbow and wrist.
@@ -327,6 +331,14 @@ enum BuiltinClothing {
             }
         }
         switch finish {
+        case "sneakers":
+            cloth("sneakers.jpg",nil)
+            m.specular.contents = color(29,29,30)
+            m.shininess = 0.12
+        case "yoga":
+            cloth("yoga.jpg",nil)
+            m.specular.contents = color(16,16,19)
+            m.shininess = 0.08
         case "ivory", "fleece":
             cloth(finish + ".png",finish == "ivory" ? ivoryRelief : fleeceRelief)
             m.specular.contents = color(27,25,24)
@@ -616,6 +628,18 @@ enum BuiltinClothing {
                 var fit = garment.fit
                 fit.parts.removeAll()
                 return .init(item:bareLegs,fit:fit,materials:garment.materials)
+            }
+            if garment.item == socks && garments.contains(where: { $0.item == yoga }) {
+                // The tapered cuffs cover less of the sock than straight jeans.
+                // Keep the visible ribbing and shoe contact in their original positions.
+                var fit = garment.fit
+                for i in fit.positions.indices where fit.positions[i].y > 0.1 {
+                    let p = fit.positions[i]
+                    let center = SIMD3<Float>(p.x > 0 ? 0.062 : -0.062, p.y, -0.031)
+                    fit.positions[i] -= (p - center) * (0.08 * simd_smoothstep(0.115,0.148,p.y))
+                    fit.positions[i].y = 0.1 + (p.y - 0.1) * 0.66
+                }
+                return .init(item:socks,fit:fit,materials:garment.materials)
             }
             if garment.item == socks && !pants {
                 var fit = garment.fit

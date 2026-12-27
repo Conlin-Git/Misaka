@@ -135,6 +135,7 @@ struct ModularOutfit {
               bend.bodyCount == plan.count else { return nil }
         let pants = separated != nil
         let tee = clothes.contains { BuiltinClothing.isTee($0.item) }
+        let sneakers = clothes.contains { $0.item == BuiltinClothing.sneakers }
         let bare = clothes.contains { $0.item == BuiltinClothing.bareLegs }
         let socks = clothes.contains { $0.item == BuiltinClothing.socks } || (!pants && !bare)
         let source: GarmentFit
@@ -176,6 +177,7 @@ struct ModularOutfit {
             guard face < plan.owners.count, let owner = Layer(rawValue:plan.owners[face]) else { return nil }
             // The original sock mask overlaps the shoe rim by a few triangles.
             // Keep those triangles with the loafer when trousers replace the calf.
+            if pants && sneakers && owner == .legwear { continue }
             let layer: Layer = pants && owner == .legwear ? .shoes : owner
             streams[Int(layer.rawValue)].append(contentsOf:surface.triangles[t*3..<t*3+3])
         }
@@ -229,7 +231,7 @@ struct ModularOutfit {
                     if BuiltinClothing.isTee(id) { owner = .top }
                     else if BuiltinClothing.isTrousers(id) { owner = .bottom }
                     else if id == BuiltinClothing.socks { owner = .legwear }
-                    else if id == BuiltinClothing.maryJanes { owner = .shoes }
+                    else if id == BuiltinClothing.maryJanes || id == BuiltinClothing.sneakers { owner = .shoes }
                     else { return nil }
                 }
                 groups[owner,default:[]].append(part)
@@ -458,7 +460,7 @@ extension BuiltinClothing {
                 switch original.name {
                 case "sock", "sockRib": template = socks
                 case "cotton", "binding", "thread", "armhole", "ivory", "fleece",
-                     "denim", "loops", "patent", "piping": template = garment.item
+                     "denim", "yoga", "loops", "patent", "piping", "sneakers": template = garment.item
                 default: continue
                 }
                 if let variant = patterns[template] { materials[key] = variation(original,variant) }

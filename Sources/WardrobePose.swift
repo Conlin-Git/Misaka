@@ -16,6 +16,7 @@ final class WardrobePose {
     private let waist: WaistFit
     private let knees, feet: DenimFeet
     private let denim, tee: Bool
+    var yoga = false
 
     init?(_ character:Character, denim:Bool = false, tee:Bool = false) {
         self.character=character
@@ -67,6 +68,21 @@ final class WardrobePose {
         }
         for hand in hands { hand.fit(&pose,rest:character.rest,action:action) }
         arms.fit(&pose,action:action,time:time,denim:denim,tee:tee)
+    }
+
+    // The lifted leg crosses the support shin during the blend into this
+    // pose. Give the swing foot a shallow forward arc while preserving the
+    // ankle orientation, bone lengths and both authored endpoints.
+    func crossStep(_ pose: inout [Transform], progress: Float) {
+        guard yoga else { return }
+        let chain = chains[0], knee = chain[1], foot = chain[2]
+        let phase = ease(0,0.32,progress)*ease(0.87,0.32,progress)
+        guard phase > 0 else { return }
+        let parent = pose[chain[0]].rotation
+        let axis = parent.inverse.act(Point(1,0,0))
+        let old = pose[knee].rotation
+        pose[knee].rotation = simd_quatf(angle:-0.31*phase,axis:axis)*old
+        pose[foot].rotation = pose[knee].rotation.inverse*old*pose[foot].rotation
     }
 
     // The hem's vertical stretch is already interpolated by the player,

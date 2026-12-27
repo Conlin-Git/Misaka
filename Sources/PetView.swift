@@ -198,6 +198,8 @@ final class PetView: NSView {
         }
     }
     private var denimPose: DenimPose?
+    private var yogaPose: YogaPose?
+    var yogaPositions: [SIMD3<Float>]? { yogaPose?.visiblePositions }
     private weak var seatedDenim: SCNMorpher?
     private weak var seatedRib: SCNMorpher?
     private weak var denimMaterial: SCNMaterial?
@@ -216,6 +218,8 @@ final class PetView: NSView {
         seatedRib=nil
         denimPose?.draw.removeFromParentNode()
         denimPose=nil
+        yogaPose?.draw.removeFromParentNode()
+        yogaPose=nil
         seatedDenim=nil
         denimMaterial=nil
     }
@@ -225,6 +229,14 @@ final class PetView: NSView {
         // hidden for window perching. Use only the final part of the bend.
         let t = CGFloat(min(1,max(0,(player.pose[seatIndex].scale.x-0.5)*2)))
         let weight = t*t*(3-2*t)
+        if let yogaPose {
+            yogaPose.update(player.character,seat:Float(weight))
+            if let seatedRib {
+                seatedRib.setWeight(CGFloat(yogaPose.hemLift)*(1-weight),forTargetAt:0)
+                seatedRib.setWeight(weight,forTargetAt:1)
+            }
+            return
+        }
         guard let seatedDenim else { return }
         denimPose?.update(seat:Float(weight),action:player.action,time:player.clipTime)
         let lift=CGFloat(denimPose?.hemLift ?? 0)*(1-weight)
@@ -320,6 +332,7 @@ final class PetView: NSView {
             self.buildSprings(includeSkirt:!prep.trousers,garments:prep.dressed.map(\.fit))
         }
         self.dressedKey=key
+        self.hitCache=nil
         self.garmentStatus = prep.status
         if let first=self.bodyParts.first,let parent=first.node.parent {
             for garment in prep.dressed where !garment.fit.parts.isEmpty {
@@ -333,6 +346,12 @@ final class PetView: NSView {
                     self.schoolTop=node
                 } else if garment.item == BuiltinClothing.loungeTee {
                     self.seatedRib=BuiltinClothing.seatedRib(garment.fit,on:node)
+                } else if garment.item == BuiltinClothing.yoga {
+                    if let cloth, let pose = YogaPose(cloth,character:player.character) {
+                        self.yogaPose = pose
+                        self.player.wardrobePose?.yoga = true
+                        parent.addChildNode(pose.draw)
+                    }
                 } else if BuiltinClothing.isTrousers(garment.item) {
                     self.seatedDenim = BuiltinClothing.seatCorrection(for:node,tuckedVest:prep.vestWaist != nil,
                         joggers:garment.item == BuiltinClothing.joggers,total:garment.fit.positions.count,
@@ -352,7 +371,7 @@ final class PetView: NSView {
                 }
                 if cloth == nil { parent.addChildNode(node);self.garmentNodes.append(node) }
             }
-            if seatedDenim != nil { fitDenim() }
+            if seatedDenim != nil || yogaPose != nil { fitDenim() }
         }
         if model == nil && !prep.lining {
             fitSchoolWaist()
@@ -449,7 +468,15 @@ final class PetView: NSView {
             let lining=dressed.contains {$0.fit.hidesLining}
             let bottoms = dressed.first { BuiltinClothing.isTrousers($0.item) }
             let trousers = bottoms != nil
-            let waist = uniformTop ? bottoms.flatMap { BuiltinClothing.VestWaist($0) } : nil
+            // The leggings share the jeans' turned lip. Their own scan UVs
+            // have no numbered columns for the tucked vest to follow.
+            let waist = uniformTop ? bottoms.flatMap { pants -> BuiltinClothing.VestWaist? in
+                if pants.item == BuiltinClothing.yoga,
+                   let jeans = BuiltinClothing.denimSet.first(where:{ $0.id == BuiltinClothing.jeans }) {
+                    return GarmentLibrary.shared.dressed(jeans,on:body).flatMap(BuiltinClothing.VestWaist.init)
+                }
+                return BuiltinClothing.VestWaist(pants)
+            } : nil
             var sourceFaces = [Int]()
             let separated = trousers ? BuiltinClothing.separateBody(body,hidden:hidden[0] ?? [],waist:waist,
                 retainedFace:{ sourceFaces.append($0) }) : nil
@@ -529,7 +556,7 @@ final class PetView: NSView {
         if !poseFrozen {
             player.tick(time)
         }
-        if seatedDenim != nil { fitDenim() }
+        if seatedDenim != nil || yogaPose != nil { fitDenim() }
         else if imported == nil && player.character.usesSkirtSit { fitSchoolWaist() }
         updateFootShadow()
         hitCache = nil
