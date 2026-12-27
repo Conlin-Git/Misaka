@@ -1254,7 +1254,6 @@ final class Player {
             let k=t/enter
             idleClearance=initialClearance*(1-simd_smoothstep(Float(0),1,Float(k)))
             blend(from,first,k)
-            if a.rawValue == "Female_Dance_Pose_2" { wardrobePose?.crossStep(&pose,progress:Float(k)) }
             if releasingWaist, let arm = leftArmChain.last {
                 // The left hand takes an outward arc as it leaves the waist.
                 let parent = leftArmChain.dropLast().reduce(simd_quatf(real:1,imag:.zero)) { $0 * pose[$1].rotation }
@@ -1332,7 +1331,6 @@ final class Player {
             let start:Float = length == 0 ? initialClearance : 0
             idleClearance=start+(1-start)*simd_smoothstep(Float(0),1,Float(k))
             blend(last,breathPose,k)
-            if a.rawValue == "Female_Dance_Pose_2" { wardrobePose?.crossStep(&pose,progress:1-Float(k)) }
         } else { action=nil;idleClearance=1;pose=breathPose }
         applyPose()
     }

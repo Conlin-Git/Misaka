@@ -327,6 +327,9 @@ final class Library:ObservableObject {
         musicSourceMode = defaults.string(forKey:"musicSourceMode").flatMap(MusicSourceMode.init(rawValue:)) ?? .auto
         danceStyleFilter = defaults.string(forKey:"danceStyleFilter").flatMap(DanceStyleFilter.init(rawValue:)) ?? .all
         musicAutoHeadphones = flag("musicAutoHeadphones",true)
+        if defaults.string(forKey:"musicOutfitPresetID") == "preset-yoga" {
+            defaults.removeObject(forKey:"musicOutfitPresetID")
+        }
         musicOutfitPresetID = defaults.string(forKey:"musicOutfitPresetID") ?? ""
         musicTrackBubble = flag("musicTrackBubble",true)
         lightingMode = defaults.string(forKey:"lightingMode").flatMap(LightingMode.init(rawValue:)) ?? .auto

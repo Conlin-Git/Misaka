@@ -14,8 +14,6 @@ JOBS="${OTOHA_JOBS:-$(( $(sysctl -n hw.ncpu) / 2 ))}"
 OBJ="$BUILD/cache/obj/Validation"
 mkdir -p "$OBJ"
 sources=()
-sources+=("$PWD/Tests/YogaChecks.swift")
-sources+=("$PWD/Sources/YogaPose.swift")
 sources+=("$PWD/Sources/CodexFeed.swift" "$PWD/Sources/CodexCompanion.swift" "$PWD/Sources/CodexViews.swift" "$PWD/Sources/CodexOverlay.swift")
 for f in Sources/{AnyPeakMove,ToolPackages,ToolCenter,ToolPanel,LifeSystem,LifeScene,WeatherEffects,TextScore,Dialogue,Bubble,Face,Companion,Speech,Appearance,ClipCodec,Interaction,SystemWatch,Atmosphere,Accessories,MusicSync,MusicEffect,Character,FlickEffect,PetView,PhotoStudio,ImportedModel,Storage,Reminders,Settings,Wardrobe,WardrobeView,BuiltinClothing,BodyMaster,SkirtClearance,ModularWardrobe,DenimArms,DenimFeet,WaistFit,WardrobePose,DenimPose,Garment,Spring,HotKeyShortcut,ActionThumbnails,Diagnostics}.swift Tests/ToolChecks.swift Tests/LifeChecks.swift Tests/CompanionChecks.swift Tests/WardrobeChecks.swift Tests/MasterChecks.swift Tests/ArmPoseChecks.swift Tests/GarmentChecks.swift Tests/SpringChecks.swift Tests/FeatureChecks.swift Tests/main.swift; do sources+=("$PWD/$f"); done
 {
@@ -33,22 +31,6 @@ if [[ ${1:-} == "--master-source" && -f "$APP/Contents/Resources/Clothing/body-m
     mv "$APP/Contents/Resources/Clothing/body-master.bin" "$QA/previous-master.bin"
 fi
 codesign --force --sign - "$APP"
-if [[ $# == 2 && "$1" == "--yoga-motion" ]]; then
-    workers="${YOGA_JOBS:-$JOBS}"
-    (( workers <= 4 )) || workers=4
-    (( workers >= 1 )) || workers=1
-    mkdir -p "$2"
-    pids=()
-    for ((i=0; i<workers; ++i)); do
-        "$APP/Contents/MacOS/ShiomiOtoha" "$1" "$2" "$i" "$workers" &
-        pids+=("$!")
-    done
-    status=0
-    for pid in "${pids[@]}"; do wait "$pid" || status=1; done
-    (( status == 0 )) || exit "$status"
-    "$APP/Contents/MacOS/ShiomiOtoha" --yoga-report "$2" "$workers"
-    exit 0
-fi
 if [[ $# == 1 && ( "$1" == "--outfit-frames" || "$1" == "--skirt-frames" ) ]]; then
     # Each process owns its SceneKit scene on its main thread. Split by sock/shoe pair.
     status=0

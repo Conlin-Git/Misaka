@@ -94,28 +94,35 @@ func checkOptimizations(_ character: Character, scratch: URL) throws {
     try check(after.profile("original").name == "汐见音羽" && after.profile("original").yaw == 0.5 &&
               after.profile("imported").name == "御坂美琴","内置角色旧名迁移，导入角色不变")
     try check(library.profile("original").outfit == nil && after.profile("original").outfit == nil &&
-              after.profile("imported").outfit == nil,"新增裤装和鞋子不改变默认穿搭")
+              after.profile("imported").outfit == nil,"未选择服装时保留默认穿搭")
     let presets = after.outfitPresets(for:"original")
-    guard let casual = presets.first(where:{ $0.id == "preset-casual" }),
-          let yoga = presets.first(where:{ $0.id == "preset-yoga" }) else { throw PetError("缺少牛仔或瑜伽裤套装") }
+    guard let casual = presets.first(where:{ $0.id == "preset-casual" }) else { throw PetError("缺少牛仔套装") }
     try check(casual.outfit == Outfit(worn:["top":BuiltinClothing.tee,"bottom":BuiltinClothing.jeans,
                                            "shoes":BuiltinClothing.maryJanes]),"休闲牛仔保留原白 T、牛仔裤和玛丽珍鞋")
-    var expectedYoga = casual.outfit
-    expectedYoga.worn[WardrobeSlot.bottom.rawValue] = BuiltinClothing.yoga
-    expectedYoga.worn[WardrobeSlot.shoes.rawValue] = BuiltinClothing.sneakers
-    let pieces = yoga.outfit.resolve(after.wardrobe("original")).garments
-    try check(expectedYoga == yoga.outfit && yoga.name == "白T瑜伽裤" &&
-              Set(pieces.map(\.id)) == [BuiltinClothing.tee,BuiltinClothing.yoga,BuiltinClothing.sneakers],
-              "白T瑜伽裤保留原上衣，搭配瑜伽裤和白色运动鞋")
     var dressed = after.profile("original")
     dressed.outfit = casual.outfit
     after.save(dressed)
     try check(try Library(directory:renamed,defaults:names).profile("original").outfit == casual.outfit,"原有牛仔套装重启后保留")
-    expectedYoga.accessories = ["hairclip"]
-    dressed.outfit = expectedYoga
+    let fallback = Outfit(worn:["top":BuiltinClothing.tee,"legwear":BuiltinClothing.socks,
+                                "shoes":BuiltinClothing.sneakers],accessories:["hairclip"])
+    var retired = fallback
+    retired.worn["bottom"] = "otoha-yoga-leggings"
+    dressed.outfit = retired
     after.save(dressed)
-    try check(try Library(directory:renamed,defaults:names).profile("original").outfit == expectedYoga,
-              "瑜伽裤、运动鞋和饰品重启后保留")
+    let saved = after.saveOutfitPreset(name:"我的搭配",outfit:retired,profile:"original")
+    after.musicOutfitPresetID = "preset-yoga"
+    let migrated = try Library(directory:renamed,defaults:names)
+    try check(migrated.profile("original").outfit == fallback &&
+              migrated.outfitPresets(for:"original").first(where:{ $0.id == saved.id })?.outfit == fallback,
+              "旧穿搭和自定义套装仅还原下装，保留白 T、袜子、运动鞋和饰品")
+    try check(!presets.contains { $0.id == "preset-yoga" } &&
+              migrated.musicOutfitPresetID.isEmpty && names.string(forKey:"musicOutfitPresetID") == nil,
+              "下架的伴舞套装回退到保持当前穿搭")
+    migrated.musicOutfitPresetID = saved.id
+    try check(try Library(directory:renamed,defaults:names).musicOutfitPresetID == saved.id,"自定义伴舞套装不受影响")
+    try check(!migrated.wardrobe("original").contains { $0.id == Outfit.retiredBottom } &&
+              ["yoga.mesh","yoga.jpg"].allSatisfy { !FileManager.default.fileExists(atPath:BuiltinClothing.folder.appendingPathComponent($0).path) },
+              "已移除的裤装不在衣橱和资源包中")
     let reminder = Reminders(library)
     var count = 0
     reminder.onFire = { tasks,_ in count += tasks.count }
@@ -139,6 +146,17 @@ func checkOptimizations(_ character: Character, scratch: URL) throws {
     try check(count == 3 && next?.snoozed == nil && next?.due == plan.nextDate(after:later) && next?.reminderPending == true,"稍后提醒结束恢复周计划")
     let editor = Studio(library:library,character:character,tab:0)
     try check(!editor.hasUnsavedChanges,"打开草稿已同步")
+    let variant = library.wardrobeFolder("original").appendingPathComponent("old-variant")
+    try FileManager.default.createDirectory(at:variant,withIntermediateDirectories:true)
+    let spec = WardrobeItem.Spec(name:"旧版改色",slot:.bottom,tint:"#5588CC",pattern:Outfit.retiredBottom)
+    let file = variant.appendingPathComponent("item.json")
+    try JSONEncoder().encode(spec).write(to:file)
+    editor.reloadWardrobe()
+    editor.draft.outfit = Outfit(worn:["bottom":variant.lastPathComponent,"shoes":BuiltinClothing.sneakers])
+    try check(!editor.wardrobe.contains { $0.id == variant.lastPathComponent } &&
+              editor.worn(.bottom) == nil && editor.worn(.shoes) == BuiltinClothing.sneakers &&
+              FileManager.default.fileExists(atPath:file.path),"失效的改色版型显示为原样，保留文件及其他衣物")
+    editor.revert()
     editor.draft.slots = Profile.paddedSlots([])
     try check(editor.hasUnsavedChanges,"清空轮播标记草稿")
     editor.revert()
@@ -502,9 +520,9 @@ private func checkDistractionAndShuffle(scratch: URL) throws {
     let unlocked = CompanionMilestone.unlockedAccessories(for: stats)
     try check(unlocked.contains(.musicHeadphones) && unlocked.contains(.starHairclip) && unlocked.contains(.coolSunglasses),"里程碑解锁对应内置饰品")
     let presetsBefore = library.outfitPresets(for: "original")
-    try check(Set(presetsBefore.filter(\.isBuiltin).map(\.id)).isSuperset(of:["preset-school","preset-casual","preset-yoga","preset-lounge"]) &&
+    try check(presetsBefore.filter(\.isBuiltin).map(\.id) == ["preset-school","preset-casual","preset-lounge"] &&
               !library.outfitPresets(for:"custom").contains(where:\.isBuiltin),
-              "音羽提供校服、休闲牛仔、白T瑜伽裤和居家睡衣，导入角色保留自己的衣橱")
+              "音羽提供校服、休闲牛仔和居家睡衣，导入角色保留自己的衣橱")
     let savedPreset = library.saveOutfitPreset(name: "舞台装", outfit: Outfit(accessories: [BuiltinAccessory.musicHeadphones.rawValue]), profile: "original")
     try check(library.outfitPresets(for: "original").contains(where: { $0.id == savedPreset.id }),"自定义套装预设可保存")
     library.deleteOutfitPreset(id: savedPreset.id, profile: "original")

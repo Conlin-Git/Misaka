@@ -1,16 +1,147 @@
 """Fit the Hunyuan trainers to the existing ankle, foot and toe joints.
 
-Uses the same source GLB, NumPy and Blender 4.5 environment as bake_yoga.py.
+Requires the original sport GLB, NumPy, Blender 4.5 bpy and macOS sips.
 All fitting is done in the character's standing pose, in millimetres.
 """
 import argparse
+import hashlib
+import json
 from pathlib import Path
 import plistlib
+import struct
+import subprocess
 import tempfile
 
 import numpy as np
 
-from bake_yoga import bind_palette, boundary, components, decimate, fabric_atlas, read_scan, smooth
+
+def components(faces, count):
+    """Connected components, including triangles that meet on UV seams."""
+    group = np.arange(count)
+    while True:
+        ids = group[faces]
+        parent = ids.min(1)
+        if np.all(ids.max(1) == parent):
+            return group
+        for col in ids.T:
+            np.minimum.at(group, col, parent)
+        while not np.array_equal(group[group], group):
+            group = group[group]
+
+
+def read_scan(path, atlas):
+    source = path.read_bytes()
+    # The collar cuts and embedded albedo refer to this scan only.
+    if hashlib.sha256(source).hexdigest() != '2786818649602f4818befd2aa1e0756e61154c820c74d52f8d2ac9479674c059':
+        raise ValueError('Expected the 1,999,438 triangle sport GLB')
+    size = struct.unpack_from('<I', source, 12)[0]
+    views = json.loads(source[20:20+size])['bufferViews']
+
+    def data(i):
+        start = 28+size+views[i]['byteOffset']
+        return memoryview(source)[start:start+views[i]['byteLength']]
+
+    faces = np.frombuffer(data(0), '<u4').reshape(-1, 3)
+    points = np.frombuffer(data(1), '<f4').reshape(-1, 3)*1000
+    uv = np.frombuffer(data(2), '<f4').reshape(-1, 2)
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)/'base.jpg'
+        base.write_bytes(data(4))
+        subprocess.run(['sips', '-Z', '4096', '-s', 'formatOptions', '94', str(base),
+                        '--out', str(atlas)], check=True)
+    return points, faces, uv
+
+
+def decimate(p, t, uv, ratio):
+    """Reduce welded geometry with independent per-corner texture coordinates."""
+    import bpy
+    print('Scan', len(p), len(t), flush=True)
+    mesh = bpy.data.meshes.new('Scan')
+    mesh.vertices.add(len(p))
+    mesh.vertices.foreach_set('co', (p/1000).astype('f').ravel())
+    mesh.loops.add(t.size)
+    mesh.loops.foreach_set('vertex_index', t.astype('i').ravel())
+    mesh.polygons.add(len(t))
+    mesh.polygons.foreach_set('loop_start', np.arange(0, t.size, 3, dtype='i'))
+    mesh.update(calc_edges=True)
+    mesh.uv_layers.new(name='Atlas').data.foreach_set('uv', uv.ravel())
+    obj = bpy.data.objects.new('Body', mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    mod = obj.modifiers.new('Runtime', 'DECIMATE')
+    mod.ratio = ratio
+    mod.use_collapse_triangulate = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    mesh = obj.data
+    points = np.empty((len(mesh.vertices), 3), 'f')
+    mesh.vertices.foreach_get('co', points.ravel())
+    faces = np.empty((len(mesh.polygons), 3), 'i')
+    mesh.loops.foreach_get('vertex_index', faces.ravel())
+    uv = np.empty((len(mesh.loops), 2), 'f')
+    mesh.uv_layers.active.data.foreach_get('uv', uv.ravel())
+    print('Reduced', len(points), len(faces), flush=True)
+    return dict(points=points.astype(float)*1000, faces=faces, uv=uv.reshape(-1, 3, 2))
+
+
+def smooth(a, b, x):
+    v = np.clip((x-a)/(b-a), 0., 1.)
+    return v*v*(3-2*v)
+
+
+def bind_palette(resources, names):
+    """The lower skeleton of Character.standingPose is HairBrush at frame 0."""
+    rig = json.loads((resources/'pet.json').read_bytes())
+    start = next(clip['offset'] for clip in rig['clips'] if clip['name']=='HairBrush')
+    bones = rig['bones']
+    pose = np.fromfile(resources/'motion.bin', '<f4', count=10*len(bones),
+                       offset=start*4).reshape(-1, 10).astype(float)
+    world, skin = [], {}
+    for bone, v in zip(bones, pose):
+        x, y, z, w = v[3:7]
+        k = np.array([[0,-z,y],[z,0,-x],[-y,x,0]])
+        local = np.eye(4)
+        local[:3, :3] = (np.eye(3)+2*(w*k+k@k))*v[7:]
+        local[:3, 3] = v[:3]
+        parent = bone['parent']
+        world.append(local if parent<0 else world[parent]@local)
+        matrix = world[-1]@np.asarray(bone['inverse']).reshape(4,4).T
+        matrix[:3, 3] *= 1000
+        skin[bone['name']] = matrix
+    return np.stack([skin['mixamorig:'+n] for n in names])
+
+
+def boundary(t):
+    edges = np.vstack([t[:,[0,1]], t[:,[1,2]], t[:,[2,0]]])
+    _, i, n = np.unique(np.sort(edges, axis=1), axis=0, return_index=True, return_counts=True)
+    return edges[i[n == 1]]
+
+
+def fabric_atlas(src, mesh, dest, *, background, lining, saturation):
+    """Retain the first item's UV tiles with a mipmap margin."""
+    import bpy
+    data = plistlib.loads(mesh.read_bytes())
+    uv = np.frombuffer(data['vertices'], '<f4').reshape(-1, 8)[:, 6:]
+    indices = np.frombuffer(data['parts'][0]['indices'], '<u4').reshape(-1, 3)
+    grid = np.clip(np.floor(uv[indices]*512).astype(int), 0, 511)
+    tiles = np.zeros((512, 512), dtype=bool)
+    for (x, y), (u, v) in zip(grid.min(1), grid.max(1)):
+        tiles[max(0, y-1):v+2, max(0, x-1):u+2] = True
+    image = bpy.data.images.load(str(src))
+    pixels = np.empty((4096, 4096, 4), np.float32)
+    image.pixels.foreach_get(pixels.ravel())
+    if saturation != 1:
+        # Retain the source shading while reducing reflected colour on whites.
+        rgb = pixels[:, :, :3]
+        grey = rgb @ np.array([.27, .60, .13], dtype='f')
+        rgb *= saturation
+        rgb += grey[..., None]*(1-saturation)
+    pixels[::-1][~tiles.repeat(8, axis=0).repeat(8, axis=1)] = background
+    pixels[::-1][:24, :24] = lining
+    image.pixels.foreach_set(pixels.ravel())
+    image.filepath_raw = str(dest.resolve())
+    image.file_format = 'JPEG'
+    image.save()
+    bpy.data.images.remove(image)
 
 
 def extract(glb, atlas):

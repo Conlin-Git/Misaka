@@ -106,7 +106,10 @@ final class Studio:ObservableObject {
     }
     // MARK: Wardrobe
     private func dressPreview() {preview?.dress(draft.outfit,items:wardrobe)}
-    func worn(_ slot:WardrobeSlot)->String? {draft.outfit?.worn[slot.rawValue]}
+    func worn(_ slot:WardrobeSlot)->String? {
+        guard let id = draft.outfit?.worn[slot.rawValue] else { return nil }
+        return wardrobe.contains { $0.id == id && $0.spec.slot == slot } ? id : nil
+    }
     func wear(_ id:String?,in slot:WardrobeSlot) {
         var outfit=draft.outfit ?? Outfit()
         outfit.worn[slot.rawValue]=id

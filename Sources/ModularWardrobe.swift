@@ -460,7 +460,7 @@ extension BuiltinClothing {
                 switch original.name {
                 case "sock", "sockRib": template = socks
                 case "cotton", "binding", "thread", "armhole", "ivory", "fleece",
-                     "denim", "yoga", "loops", "patent", "piping", "sneakers": template = garment.item
+                     "denim", "loops", "patent", "piping", "sneakers": template = garment.item
                 default: continue
                 }
                 if let variant = patterns[template] { materials[key] = variation(original,variant) }

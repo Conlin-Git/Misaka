@@ -14,11 +14,6 @@ func capture(_ view:PetView,_ file:URL)throws {
 }
 do {
     let args=CommandLine.arguments
-    if args.count >= 3 && ["--yoga-focus","--yoga-motion","--yoga-report"].contains(args[1]) {
-        try runYogaChecks(args)
-        print("PASS")
-        exit(0)
-    }
     if args.count == 3 && ["--tools","--tools-live"].contains(args[1]) {
         _ = NSApplication.shared
         Task { @MainActor in
@@ -87,7 +82,7 @@ do {
         }
         exit(0)
     }
-    if ((2...3).contains(args.count) && args[1] == "--panels") || (args.count == 3 && args[1] == "--yoga-preview") {
+    if (2...3).contains(args.count) && args[1] == "--panels" {
         _ = NSApplication.shared
         let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
         view.preview = true
@@ -95,11 +90,7 @@ do {
         view.lightingMode = .day
         let directory = args.count == 3 ? URL(fileURLWithPath:args[2]) : nil
         if let directory { try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true) }
-        if args[1] == "--yoga-preview", let directory {
-            try checkYogaPreview(view,to:directory)
-        } else {
-            try checkModularOutfits(view,photos:directory)
-        }
+        try checkModularOutfits(view,photos:directory)
         print("PASS")
         exit(0)
     }

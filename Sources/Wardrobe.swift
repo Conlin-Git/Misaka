@@ -180,8 +180,9 @@ struct Outfit: Codable, Equatable {
     var worn: [String:String] = [:]
     var accessories: [String] = []
 
-    /// Ids of built-in pieces from before the rename, kept only to read saved outfits.
+    /// Legacy built-in IDs kept only to read saved outfits.
     static let retiredShoe = "misaka-black-loafers"
+    static let retiredBottom = "otoha-yoga-leggings"
     static let renamed = ["misaka-cotton-tee":BuiltinClothing.tee,"misaka-straight-jeans":BuiltinClothing.jeans,
                           "misaka-patent-mary-janes":BuiltinClothing.maryJanes]
     init(worn: [String:String] = [:], accessories: [String] = []) {
@@ -193,9 +194,9 @@ struct Outfit: Codable, Equatable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         worn = try fields.decodeIfPresent([String:String].self, forKey: .worn) ?? [:]
         accessories = try fields.decodeIfPresent([String].self, forKey: .accessories) ?? []
-        // Only retire the bundled shoe. Preserve custom pairs and the other slots.
-        let slot = WardrobeSlot.shoes.rawValue
-        if worn[slot] == Self.retiredShoe { worn[slot] = nil }
+        // Restore the original garment only in the slot of a retired piece.
+        if worn[WardrobeSlot.shoes.rawValue] == Self.retiredShoe { worn[WardrobeSlot.shoes.rawValue] = nil }
+        if worn[WardrobeSlot.bottom.rawValue] == Self.retiredBottom { worn[WardrobeSlot.bottom.rawValue] = nil }
         // Built-in pieces saved under the app's earlier name.
         for (key,value) in worn { if let renamed = Self.renamed[value] { worn[key] = renamed } }
     }
@@ -236,13 +237,9 @@ struct OutfitPreset: Codable, Equatable, Identifiable {
     static let originalDefaults: [OutfitPreset] = {
         var casual = Outfit()
         for item in BuiltinClothing.denimSet { casual.worn[item.spec.slot.rawValue] = item.id }
-        var yoga = casual
-        yoga.worn[WardrobeSlot.bottom.rawValue] = BuiltinClothing.yoga
-        yoga.worn[WardrobeSlot.shoes.rawValue] = BuiltinClothing.sneakers
         return [
             OutfitPreset(id: "preset-school", name: "校服原版", outfit: Outfit(), isBuiltin: true),
             OutfitPreset(id: "preset-casual", name: "休闲牛仔", outfit: casual, isBuiltin: true),
-            OutfitPreset(id: "preset-yoga", name: "白T瑜伽裤", outfit: yoga, isBuiltin: true),
             OutfitPreset(id: "preset-lounge", name: "居家睡衣", outfit: Nightwear.outfit(nil), isBuiltin: true)
         ]
     }()
@@ -266,6 +263,8 @@ extension Library {
             guard folder.pathExtension != "partial",
                   let data = try? Data(contentsOf:folder.appendingPathComponent("item.json")),
                   let spec = try? JSONDecoder().decode(WardrobeItem.Spec.self,from:data) else { return nil }
+            // Keep custom colours on disk, but don't offer a cut we can no longer render.
+            guard spec.pattern != Outfit.retiredBottom else { return nil }
             let created = (try? folder.resourceValues(forKeys:[.creationDateKey]).creationDate) ?? .distantPast
             return (created,WardrobeItem(id:folder.lastPathComponent,folder:folder,spec:spec))
         }
