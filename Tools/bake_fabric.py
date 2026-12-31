@@ -1,6 +1,7 @@
-"""Bake relief for the four finished fabric atlases in Blender 4.5.
+"""Bake relief for the two lounge fabric atlases in Blender 4.5.
 
-Run after the diffuse bakes (including bake_denim_detail.py):
+The short tee and the jeans bring their own relief from knit_jersey.py and weave_denim.py.
+Run after the diffuse bakes of the lounge set:
     python3 Tools/bake_fabric.py Resources/Clothing
     python3 Tools/bake_fabric.py Resources/Clothing --check
 Only *-normal.png is written. The inputs are the shipped diffuse atlases,
@@ -131,5 +132,5 @@ if __name__ == '__main__':
     target = args.output or args.source
     if not args.check:
         target.mkdir(parents=True, exist_ok=True)
-    for finish in ('cotton', 'ivory', 'fleece', 'denim'):
+    for finish in ('ivory', 'fleece'):
         bake(args.source, target, finish, args.check)

@@ -217,11 +217,34 @@ open Build/ShiomiOtoha.app
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-clothes.blend
 python3 Tools/bake_school_waist.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/SchoolWaist.blend
 python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources --project Build/seat-panels.bin
-swiftc -O Tools/project_denim.swift -o Build/project_denim
-Build/project_denim "$SEATED_REFERENCE" Resources/Clothing/denim.jpg Build/seat-panels.bin Resources/Clothing/denim-seat.jpg
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-Lounge.blend --lounge
 python3 Tools/bake_fabric.py Resources/Clothing
-python3 Tools/bake_squat.py Resources/Clothing Build/Squat.blend
+./Tools/build.sh
+```
+
+`tailor.py` 裁出的白 T 是张臂的原始裁片，牛仔裤也是未修裤腿的版本，之后要按下面两组命令完成。
+
+**白 T**　`bake_sleeves.py` 按全部动作里的手臂姿态算出袖子形状。垂手时袖子贴着手臂和侧腰，抬手时袖口张开，衣身在腋下让位。`tee.mesh` 的静止形状就是站姿，其余姿态的变化存入 `tee-sleeves.bin`，由 `SleeveShape.swift` 在显卡上叠加。面料、缝线和褶影由 `knit_jersey.py` 绘制，与几何褶皱共用同一组路径。`CUT` 是另存的裁片副本。
+
+```sh
+cp Resources/Clothing/tee.mesh "$CUT"
+Tests/run.sh --arm-poses Build/arm-poses
+python3 Tools/bake_sleeves.py Build/arm-poses "$CUT" Resources/Clothing
+python3 Tools/knit_jersey.py Resources/Clothing
+python3 Tools/bake_school_waist.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing
+python3 Tools/reseal_patterns.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing
+```
+
+**牛仔裤和卫裤**　`hip_solver.cpp` 用软组织网格求解屈髋时的裤身，`bake_hips.py` 从全部动作中选取代表姿态拟合，保持站姿的体积，并用未参与拟合的姿态检查误差。`HipShape.swift` 在运行时按两侧髋部的转动插值。布纹、洗水、缝线和标牌由 `weave_denim.py` 绘制，不读取照片。加 `--plain` 可去掉红标、双弧线和皮牌文字。
+
+```sh
+clang++ -O3 -std=c++17 Tools/hip_solver.cpp -framework Accelerate -o Build/hip-solver
+python3 Tools/bake_hips.py shape Resources/Clothing
+Tests/run.sh --hip-poses Build/hip-poses
+python3 Tools/bake_hips.py bake Build/hip-poses Resources/Clothing --solver Build/hip-solver
+python3 Tools/bake_hips.py seated Build/hip-poses Build/seat.f4
+python3 Tools/weave_denim.py Resources/Clothing --seat Build/seat.f4
+python3 Tools/reseal_patterns.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing
 ./Tools/build.sh
 ```
 
@@ -255,15 +278,14 @@ python3 Tools/bake_feet.py "$APP_RES" Resources/Clothing
 ```sh
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-Lounge.blend --lounge
 python3 Tools/bake_fabric.py Resources/Clothing
-python3 Tools/bake_squat.py Resources/Clothing Build/Squat.blend
 ./Tools/build.sh
 ```
 
-重做底色贴图后运行 `bake_fabric.py`，在命令末尾加 `--check` 可单独验证法线贴图。改动牛仔裤或卫裤网格后运行 `bake_squat.py`。工程中的两个形态键分别控制臀腿衔接和宽蹲时大腿外侧的支撑，`Standing` 与 `Squat` 是同一块布料的两套纹理坐标。应用按屈髋、屈膝和大腿张角混合修正。每个 `*-squat.bin` 按原顶点顺序保存 5 个小端浮点数，依次为骨盆局部向上及向前位移、纹理 U 和 V 偏移、宽蹲向上位移。
+重做米白 T 或卫裤的底色后运行 `bake_fabric.py`，在命令末尾加 `--check` 可单独验证法线贴图。
 
 构建后用 `Tests/run.sh --squat-scan "$PWD/Build/squat-views"` 采集两种蹲姿，再用 `python3 Tests/check_pockets.py Build/squat-views` 检查左右后袋的布面长度、侧缝下陷和贴图翻转。对照前后两轮采样时，`Tests/check_squat.py` 可检查后片弯曲角、腰头位移和相邻帧变化。
 
-侧坐动作、牛仔裤修形和侧面贴图已预先烘焙。仅在重做坐姿贴图时，将 \`SEATED_REFERENCE\` 指向本人提供的 1536 × 1440 侧坐参考图。只改手臂姿态时，可单独运行 \`python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources\`。构建时仅替换 \`SideSit\` 的帧段。
+侧坐动作、牛仔裤修形和侧面贴图已预先烘焙。只改手臂姿态时，可单独运行 \`python3 Tools/bake_seated.py Build/ShiomiOtoha.app/Contents/Resources\`。构建时仅替换 \`SideSit\` 的帧段。
 
 分件校服跑步时只切换裙褶的蒙皮权重，身体始终使用自身权重。前侧裙褶在抬腿时让开。旧版兼容路径保留原有跑步补丁。重做校服贴图、网格或 `school-bend.bin` 后，在 Blender 4.5 的 Python 环境运行 `python3 Tools/bake_school_run.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing`，再重新构建。
 

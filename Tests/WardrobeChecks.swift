@@ -171,6 +171,7 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
     let finishes = Set(outfitNodes.flatMap { $0.geometry?.materials.compactMap(\.name) ?? [] })
     try check(["patent","rubber","silver","stitch","thread","midriff","ankle","button","loops","armhole"].allSatisfy(finishes.contains),
               "短 T、腰部和厚底鞋的细节材质齐全")
+    try checkSleeves(view, at: 1100)
     guard let shirt = outfitNodes.compactMap(\.geometry).first(where:{ $0.material(named:"cotton") != nil }),
           let shirtChart = shirt.sources(for:.texcoord).first,
           let seams = shirt.materials.firstIndex(where:{ $0.name == "armhole" }) else {
@@ -365,7 +366,11 @@ func checkWardrobe(_ view: PetView, library: Library, scratch: URL) throws {
         try halfway(squat)
         try check(fittedPants()?.isHidden == false,"深蹲时启用屈膝和髋部修正")
         guard let mesh = pants.geometry else { throw PetError("深蹲裤型缺失") }
-        try checkSquat(mesh,chart:chart,triangles:triangles,pelvis:character.bones[0].simdPosition)
+        guard let hips = character.skinBones.firstIndex(where:{ $0.name == "mixamorig:Hips" }),
+              let inverse = character.schoolSkin?.boneInverseBindTransforms?[hips] else { throw PetError("骨盆缺失") }
+        let pelvis = character.root.simdWorldTransform.inverse*character.skinBones[hips].simdWorldTransform
+            * simd_float4x4(inverse.scnMatrix4Value)
+        try checkSquat(mesh,standing:original,chart:chart,triangles:triangles,pelvis:pelvis)
         for side in ["Left","Right"] {
             func joint(_ part:String) throws -> SIMD3<Float> {
                 let name="mixamorig:"+side+part
@@ -552,7 +557,8 @@ func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at start:Doubl
                                       "跑步裙褶支撑 "+action.rawValue)
                             let p=joints.map { $0.simdConvertPosition(.zero,to:character.root) }
                             try check(p.allSatisfy {simd_length_squared($0).isFinite},"混搭关节数据有效")
-                            if pants, let rib=view.modular?.parts.first(where: { $0.piece.layer == .top })?.node.morpher ?? body?.morpher {
+                            // The short tee ends above the waistband. Its morpher shapes the sleeves instead.
+                            if pants, top != BuiltinClothing.tee, let rib=view.modular?.parts.first(where: { $0.piece.layer == .top })?.node.morpher ?? body?.morpher {
                                 try check(rib.targets.count==2 && rib.weight(forTargetAt:0)+rib.weight(forTargetAt:1)<=1.0001,
                                           "抬腿与坐姿的下摆收拢不会叠加过量")
                                 if action == .sit {
@@ -582,6 +588,54 @@ func checkBuiltinCombinations(_ view:PetView,items:[WardrobeItem],at start:Doubl
     view.player.resetToIdle(at:now+60)
     try check(outfits == (skirtOnly ? 3 : 9) * (framePair == nil ? 6 : 1) && samples >= outfits*PetAction.allCases.count,"未覆盖全部组合")
     print("混搭回归通过，\(outfits) 种上衣、下装、袜子和鞋的组合，合计 \(samples) 个动作姿势")
+}
+
+/// The sleeve of the short tee hangs against the arm at rest, opens as the arm goes up
+/// and returns to the same shape. Both cuffs must keep clear of the arm inside them.
+private func checkSleeves(_ view: PetView, at start: Double) throws {
+    guard let wardrobe = view.modular,
+          let tee = wardrobe.parts.first(where: { $0.piece.layer == .top && $0.piece.source == BuiltinClothing.tee }),
+          let key = tee.node.morpher, !key.targets.isEmpty else { throw PetError("白 T 袖子未接入手臂姿态") }
+    let c = view.player.character, m = tee.piece.fit
+    guard let inverse = c.schoolSkin?.boneInverseBindTransforms?.map({ simd_float4x4($0.scnMatrix4Value) }) else { throw PetError("缺少绑定骨架") }
+    let moves = key.targets.map { MeshReader.vectors($0.sources(for:.vertex)[0]) }
+    let cuffs = m.positions.indices.filter { m.uvs[$0].y > 0.985 && m.uvs[$0].y < 0.9975 }
+    try check(cuffs.count > 60,"白 T 缺少袖口采样点")
+    func gaps() throws -> [Float] {
+        let root = c.root.simdWorldTransform.inverse
+        let palette = zip(c.skinBones,inverse).map { root*$0.simdWorldTransform*$1 }
+        let w = moves.indices.map { Float(key.weight(forTargetAt:$0)) }
+        func joint(_ n: String) throws -> SIMD3<Float> {
+            guard let b = c.skinBones.first(where: { $0.name == "mixamorig:"+n }) else { throw PetError(n) }
+            return b.simdConvertPosition(.zero,to:c.root)
+        }
+        let arms = [(try joint("LeftArm"),try joint("LeftForeArm")),(try joint("RightArm"),try joint("RightForeArm"))]
+        return cuffs.map { i in
+            var p = SIMD4(m.positions[i],1)
+            for k in moves.indices where w[k] != 0 { p += SIMD4(moves[k][i].x,moves[k][i].y,moves[k][i].z,0)*w[k] }
+            var q = SIMD4<Float>.zero
+            for k in 0..<4 { q += palette[Int(m.joints[i][k])]*p*m.weights[i][k] }
+            let (a,b) = arms[m.positions[i].x > 0 ? 0:1], v = b-a, x = SIMD3(q.x,q.y,q.z)-a
+            return simd_length(x-v*(simd_dot(x,v)/simd_length_squared(v)))
+        }
+    }
+    view.player.resetToIdle(at:start); view.tick(start)
+    let hanging = try gaps()
+    try check(hanging.min()! > 0.0165 && hanging.max()! < 0.043,"垂手时袖口贴着手臂 \(hanging.min()!) \(hanging.max()!)")
+    var widest: Float = 0
+    for (name, phase) in [("Waving",0.5),("Air_Squat",0.43),("Jazz_Dancing",0.26),("Run",0.22)] {
+        guard let action = PetAction(rawValue:name) else { continue }
+        try c.prepare(action)
+        view.player.resetToIdle(at:start+10); view.player.play(action,at:start+10,repeating:true)
+        view.tick(start+10+view.player.entryDuration+c.duration(action)*phase)
+        let raised = try gaps()
+        widest = max(widest,raised.max()!)
+        try check(raised.min()! > 0.012 && raised.max()! < 0.060,"\(name) 袖口陷入手臂或撑得过开 \(raised.min()!) \(raised.max()!)")
+    }
+    try check(widest > hanging.max()!-0.004,"抬手时袖口没有打开")
+    view.player.resetToIdle(at:start+40); view.tick(start+40)
+    let again = try gaps()
+    try check(zip(hanging,again).allSatisfy { abs($0-$1) < 0.004 },"放下手臂后袖子没有回到原来的形状")
 }
 
 /// Check the facing panels while the shin is still crossing the other knee.
@@ -635,6 +689,9 @@ private func checkRiseFollow(_ view: PetView, pants: SCNNode, chart: [SIMD4<Floa
     view.player.resetToIdle(at:time)
     view.player.play(action,at:time,repeating:true)
     let duration = view.player.character.duration(action)
+    let character = view.player.character
+    guard let hips = character.skinBones.firstIndex(where:{ $0.name == "mixamorig:Hips" }),
+          let inverse = character.schoolSkin?.boneInverseBindTransforms?[hips] else { throw PetError("骨盆缺失") }
     var depth = [Float](), gap = [Float]()
     for step in 1..<64 {
         view.tick(time+view.player.entryDuration+duration*Double(step)/64)
@@ -645,15 +702,32 @@ private func checkRiseFollow(_ view: PetView, pants: SCNNode, chart: [SIMD4<Floa
         try check(p[seam.0] == p[seam.1],"裤装中缝在摆动时保持闭合")
         let z = (p[back.0].z+p[back.1].z)*0.5
         depth.append(z)
-        gap.append(p[seam.0].z-z)
+        // The two points lie at different heights. Compare them in the frame of the pelvis,
+        // or its pitch alone counts as a gap.
+        let upright = (character.root.simdWorldTransform.inverse*character.skinBones[hips].simdWorldTransform
+            * simd_float4x4(inverse.scnMatrix4Value)).inverse
+        func inside(_ i: Int) -> Float { (upright*SIMD4(p[i].x,p[i].y,p[i].z,1)).z }
+        gap.append(inside(seam.0)-(inside(back.0)+inside(back.1))*0.5)
     }
     let travel = depth.max()! - depth.min()!
-    try check(travel > 0.05 && gap.max()! - gap.min()! < 0.8*travel,"裤装中缝随后片前后移动")
+    try check(travel > 0.05 && gap.max()! - gap.min()! < 0.4*travel,"裤装中缝随后片前后移动")
 }
 
-private func checkSquat(_ mesh: SCNGeometry, chart: [SIMD4<Float>], triangles: [Int], pelvis: SIMD3<Float>) throws {
+private func checkSquat(_ mesh: SCNGeometry, standing: SCNGeometry, chart: [SIMD4<Float>], triangles: [Int],
+                        pelvis: simd_float4x4) throws {
     let p = MeshReader.vectors(mesh.sources(for:.vertex)[0])
+    let rest = MeshReader.vectors(standing.sources(for:.vertex)[0])
+    let upright = pelvis.inverse
     let uv = MeshReader.vectors(mesh.sources(for:.texcoord)[0])
+    // The rise changes chart direction twice. Even welded vertices can
+    // pull the topstitching apart if either panel slides past this edge.
+    let rise = Set(triangles).filter { i in
+        let col = ((chart[i].x*1024).truncatingRemainder(dividingBy:512)-0.5)*64/511
+        let h = 750-635*chart[i].y
+        return (abs(h-615)<0.01 && col>=31.99) || (h>=614.99 && (abs(col)<0.01 || abs(col-32)<0.01))
+    }
+    try check(rise.count>64 && rise.allSatisfy { abs(uv[$0].y-chart[$0].y)<1e-6 },
+              "深蹲时牛仔裤前后中缝和裆底的走线保持相接")
     let rear = Set(triangles).filter { i in
         let col = (chart[i].x*1024).truncatingRemainder(dividingBy:512)
         return (175...257).contains(col) && (600...720).contains(750-635*chart[i].y)
@@ -672,9 +746,30 @@ private func checkSquat(_ mesh: SCNGeometry, chart: [SIMD4<Float>], triangles: [
                       "深蹲后片在后袋下方出现折角")
         }
         let panel = rear.filter { (chart[$0].x>0.5) == left }
-        try check(panel.contains { p[$0].y < pelvis.y-0.104 } && panel.contains { p[$0].z < pelvis.z-0.069 },
-                  "深蹲时后片保留厚度，后袋下方没有塌陷")
-        try check(panel.contains { uv[$0].y-chart[$0].y > 0.06 },"后袋底边随髋部弯曲上移")
+        // Compare with the standing cut in the frame of the pelvis. A collapsed seat loses
+        // depth and one propped up from inside gains it.
+        let level = panel.filter { (634...713).contains(750-635*chart[$0].y) }
+        let depth = level.map { -(upright*SIMD4(p[$0].x,p[$0].y,p[$0].z,1)).z }.max() ?? 0
+        let before = level.map { -rest[$0].z }.max() ?? 0
+        try check(abs(depth-before) < 0.004,"深蹲时后片厚度与站姿一致，后袋下方没有塌陷，也不额外鼓出")
+        // The pocket is sewn on. Its length along the cloth stays, however far the seat turns.
+        for column in [22,25,28] {
+            let strip = Set(triangles).filter { i in
+                let x = chart[i].x*1024-(left ? 512:0)-0.5
+                return abs(x*64/511-Float(column)) < 0.01 && (474...722).contains(750-635*chart[i].y)
+            }.sorted { chart[$0].y < chart[$1].y }
+            func length(_ points: [SIMD4<Float>], _ map: [SIMD4<Float>]) -> Float {
+                var total: Float = 0
+                for (a,b) in zip(strip,strip.dropFirst()) {
+                    let top = 750-635*map[a].y, low = 750-635*map[b].y
+                    let share = max(0,min(top,682)-max(low,620))/max(top-low,0.001)
+                    total += simd_distance(points[a],points[b])*share
+                }
+                return total
+            }
+            let ratio = length(p,uv)/length(rest,chart)
+            try check(ratio > 0.8 && ratio < 1.25,"深蹲时后袋保持原来的长度")
+        }
         // Follow a warp over the kneecap and a second one down the side
         // seam. The old knee pulled a single 9 mm interval out to 22 mm.
         for column in [0,16] {
@@ -1455,6 +1550,59 @@ private func checkPanelSeat(_ view:PetView, _ instance:ModularWardrobe, _ start:
     }
 }
 
+/// Check the standing cut before a sleeve or a squat morph takes over.
+private func checkCasualCut(_ view: PetView) throws {
+    guard let parts = view.modular?.parts,
+          let shirt = parts.first(where: { $0.piece.source == BuiltinClothing.tee && $0.piece.layer == .top })?.piece.fit,
+          let pants = parts.first(where: { $0.piece.source == BuiltinClothing.jeans && $0.piece.layer == .bottom })?.piece.fit,
+          let waist = view.player.character.skinBones.firstIndex(where: { $0.name == "mixamorig:Spine" }) else {
+        throw PetError("缺少休闲牛仔套装的衣片或腰部骨骼")
+    }
+    let hem = shirt.positions.indices.filter { shirt.positions[$0].y < 0.792 }
+    // The waist ring at 792 mm has radii 62 and 43 mm, centred at z = -2 mm.
+    try check(hem.count > 100 && hem.allSatisfy { i in
+        let p = shirt.positions[i]
+        let radius = simd_length(SIMD2(p.x/0.062,(p.z+0.002)/0.043))
+        return (1.02...1.28).contains(radius) && (0..<4).contains {
+            shirt.joints[i][$0] == waist && shirt.weights[i][$0] > 0.7
+        }
+    }, "白 T 折边贴合腰围，前后中缝与两侧一起随腰部活动")
+    let frontHem = hem.filter { shirt.positions[$0].z > 0.045 }.map { shirt.positions[$0].y }.min()
+    let rearHem = hem.filter { shirt.positions[$0].z < -0.045 }.map { shirt.positions[$0].y }.min()
+    guard let frontHem, let rearHem else { throw PetError("白 T 前后折边不完整") }
+    try check((0.004...0.011).contains(frontHem - rearHem),"白 T 后摆略长于前摆")
+    for sign: Float in [-1,1] {
+        let side = pants.positions.filter { (0.55...0.72).contains($0.y) }
+        guard let widest = side.max(by: { sign*$0.x < sign*$1.x }) else { throw PetError("缺少牛仔裤侧缝") }
+        try check((0.585...0.625).contains(widest.y),"牛仔裤的横向最宽处在后袋下方")
+        let panel = pants.positions.filter { sign*$0.x > 0.015 && sign*$0.x < 0.060 && $0.z < 0 }
+        guard let peak = panel.min(by: { $0.z < $1.z }) else { throw PetError("缺少牛仔裤后片") }
+        let seam = pants.positions.filter { abs($0.x) < 0.001 && abs($0.y-peak.y) < 0.006 }
+        try check((0.640...0.662).contains(peak.y) && !seam.isEmpty &&
+                  seam.allSatisfy { $0.z > peak.z + 0.002 }, "牛仔裤后片弧顶在后袋下半部，中缝自然内收")
+        // Measure the upper arc relative to the fullest point on each side.
+        // A correct peak alone can still leave the waistband projecting backwards.
+        let arc = try [730,707,680].map { row -> Float in
+            let ring = pants.positions.filter { sign*$0.x >= 0 && abs($0.y*1000-Float(row)) < 4 }
+            guard let back = ring.map({ $0.z }).min() else { throw PetError("缺少牛仔裤后腰截面") }
+            return back - peak.z
+        }
+        try check((0.024...0.031).contains(arc[0]) && (0.016...0.022).contains(arc[1]) &&
+                  (0.003...0.008).contains(arc[2]),"牛仔裤后腰贴身，侧面从腰头向臀峰逐渐展开")
+        // Follow the rear silhouette across the thigh, independent of which
+        // column is furthest back as the two panels turn into separate legs.
+        let profile = try [565,520,475,439].map { row -> Float in
+            let ring = pants.positions.indices.filter { i in
+                sign*pants.positions[i].x > 0 && abs(750-635*pants.uvs[i].y-Float(row)) < 0.01
+            }
+            guard let rear = ring.map({ pants.positions[$0].z }).min() else { throw PetError("缺少牛仔裤大腿截面") }
+            return rear
+        }
+        try check((0.016...0.024).contains(profile[0]-peak.z) && profile.max()!-profile.min()! < 0.005,
+                  "臀部弧线在大腿根收住，大腿后缘到膝盖上方接近直线")
+    }
+}
+
 func checkModularOutfits(_ view:PetView, photos:URL?) throws {
     try checkPatternVariations(view)
     var now = 1000.0
@@ -1474,6 +1622,9 @@ func checkModularOutfits(_ view:PetView, photos:URL?) throws {
                         try checkFeet(view,outfit:outfit,at:now)
                         try checkPanels(view,pants:bottom != nil,tee:top != nil,
                                         wearingSocks:sock == BuiltinClothing.socks || (bottom == nil && sock == nil))
+                        if top == BuiltinClothing.tee, bottom == BuiltinClothing.jeans, sock == nil, shoe == nil {
+                            try checkCasualCut(view)
+                        }
                         if let photos, bottom == nil && sock == nil && shoe == nil {
                             let label = top == nil ? "Vest" : top == BuiltinClothing.tee ? "T" : "Ivory"
                             try checkOutfitViews(view,label:label+"Skirt",folder:photos,now:&now)

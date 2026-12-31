@@ -67,6 +67,15 @@ do {
         try scan(view,URL(fileURLWithPath:args[2]))
         exit(0)
     }
+    if args.count == 3 && ["--hip-poses","--arm-poses"].contains(args[1]) {
+        _ = NSApplication.shared
+        let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))
+        view.preview = true
+        view.show(nil,profile:.original)
+        let capture = args[1] == "--arm-poses" ? captureArmPoses : captureHipPoses
+        try capture(view,URL(fileURLWithPath:args[2]))
+        exit(0)
+    }
     if args.count == 3 && ["--master-source","--master-poses","--skirt-contacts"].contains(args[1]) {
         _ = NSApplication.shared
         let view = PetView(character:try Character(resources:Bundle.main.resourceURL!))

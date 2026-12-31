@@ -1,5 +1,5 @@
 """Build the skinned garments in the fitted character's bind space (millimetres).
-Prebake cotton.png with bake_jersey.swift and denim.jpg with project_denim.swift.
+Prebake cotton.jpg with knit_jersey.py and denim.jpg with weave_denim.py.
 Run with Blender 4.5 bpy:
 python3 Tools/tailor.py Build/ShiomiOtoha.app/Contents/Resources Resources/Clothing Build/Otoha-clothes.blend
 The binary plists store the mesh, material groups, bone names and original faces replaced.
@@ -240,9 +240,21 @@ def jeans():
     mesh.save('jeans',lower & ~shoe)
 
 
-def cut_tee():
+# The short white tee, measured on its four-view reference: height, half width, front and
+# back depth. It falls from the chest in a straight line and stands off the waist all round.
+CROPPED = [(796,71.0,57.8,-58.6),(790,73.0,60.4,-61.0),(791,73.3,61.0,-61.4),(798,73.3,60.8,-61.3),
+           (799,73.3,60.7,-61.2),(800,73.3,60.7,-61.2),(801,73.3,60.6,-61.1),(804,73.3,60.6,-61.0),
+           (812,73.2,60.6,-60.8),(824,73.0,60.7,-60.6),(836,72.6,60.8,-60.4),(848,72.0,61.0,-60.2),
+           (858,71.4,61.2,-60.2),(866,71.1,61.2,-60.2),(875,71.6,60.4,-60.2),(884,73.0,58.4,-60.2),
+           (896,75.4,52.8,-60.0),(911,77.6,43.4,-59.4),(922,78.2,38.0,-58.2),(932,77.4,35.0,-56.6),
+           (939,73.6,33.4,-54.6),(947,63.6,31.2,-51.4),(950,55.4,30.0,-49.4),(951,52.8,29.6,-48.7),
+           (952,51.9,29.2,-48.4),(953,51.3,28.7,-48.4),(955,49.6,27.0,-47.8),(958,46.7,24.2,-46.8),
+           (961,43.6,21.4,-45.6),(962,42.2,20.4,-44.8),(960.4,41.0,19.4,-44.0)]
+
+
+def cut_tee(cropped=False):
     mesh = Mesh()
-    # Layout in bake_jersey.swift. The two sleeves have their own grain
+    # Layout in knit_jersey.py. The two sleeves have their own grain
     # and cuff direction. Leave a gutter between charts for mip filtering.
     def body_uv(u, h):
         return u, (24 + 640*(h-792)/170)/1024
@@ -276,14 +288,15 @@ def cut_tee():
     # and a distinct 1x1 ribbed crewneck collar.
     previous = None
     rows = {}
-    for h,rx,rz,centre in [
+    profile = [(h,rx,(front-rear)/2,(front+rear)/2) for h,rx,front,rear in CROPPED] if cropped else [
             (796,76.5,56.0,-0.5),(790,79.5,58.8,-0.5),(791,80.5,59.6,-0.5),(798,80.3,59.4,-0.5),
             (799,79.9,59.1,-0.4),(800,80.2,59.3,-0.4),(801,79.8,59.0,-0.4),(804,79.8,59.2,-0.3),
             (812,79.4,59.0,0.0),(824,78.8,58.8,0.6),(836,78.4,58.8,1.2),(848,78.2,58.9,1.8),
             (858,78.2,59.0,2.2),(866,78.4,59.0,2.4),(875,78.6,58.5,2.0),(884,79.0,57.5,1.0),(896,79.5,55.2,-1.0),
             (911,80.0,52.0,-5.0),(922,80.5,48.0,-9.0),(932,79.5,44.0,-12.5),(939,76.0,40.5,-14.0),(947,64.5,36.5,-15.0),
             (950,55.0,33.8,-15.0),(951,51.5,32.8,-15.0),(952,51.2,32.6,-15.0),(953,51.6,33.4,-15.0),
-            (955,50.4,33.6,-15.0),(958,47.4,32.6,-15.0),(961,44.0,30.8,-15.0),(962,42.2,29.4,-15.0),(960,40.6,28.0,-15.0)]:
+            (955,50.4,33.6,-15.0),(958,47.4,32.6,-15.0),(961,44.0,30.8,-15.0),(962,42.2,29.4,-15.0),(960,40.6,28.0,-15.0)]
+    for h,rx,rz,centre in profile:
         ring = []
         for sn,cs,u in ellipse(96):
             angle = 2*np.pi*u
@@ -294,10 +307,17 @@ def cut_tee():
             fold = (.65*np.sin(5*angle+.012*h+.4)+.40*np.cos(8*angle-.015*h))*(1-smooth(h,804,872))
             fold += 1.35*np.sin(.14*h+abs(sn)*8+sn)*np.exp(-((h-868)/28)**2)*abs(sn)**3
             fold += .85*np.cos(10*angle+h*.032)*np.exp(-((h-824)/42)**2)*abs(sn)
+            if cropped:
+                fold *= .25    # the folds of this one are laid in finish_clothing.drape
             # Subtle side seam welt.
             fold += (1-smooth(h,864,900))*(.42*np.exp(-((abs(cs)-.055)/.042)**2)-.68*np.exp(-(cs/.035)**2))
             x = (rx+fold)*sn
             y = h-(24*max(cs,0)**1.85+4*max(-cs,0)**2)*smooth(h,908,958)
+            if cropped:
+                # The neckband lies flat on the collarbones. It dips a little at the nape
+                # and only leans up where it crosses the shoulders.
+                y -= (3.5*max(cs,0)**1.85+6.5*max(-cs,0)**1.6)*smooth(h,916,956)
+                y -= .42*max(h-952,0)*sn*sn
             y += (1.2*cs+0.55*np.sin(angle*3+.3)+0.45*np.cos(5*angle))*(1-smooth(h,798,840))
             z = centre+(rz+fold)*cs
             if h>=939:
@@ -320,17 +340,38 @@ def cut_tee():
         finish = 'binding' if h>=953 or h<=804 else 'cotton'
         previous = mesh.row(ring,'thread' if h in (799,801,952) else finish,previous)
         rows[h] = previous
+    previous = None if cropped else previous
     # Stitch the neck directly to the inner ring of the ribbing. The front
     # drops farther than the nape, including when the head looks down.
-    for h,rx,rz,drop,neck,head_weight in [(962,35.5,26.5,22,.18,0),(966,26,23,12,.48,0),
-                                         (973,23,21,4,.8,0),(989,22,21,0,1,.36),(1012,24,24,0,1,1)]:
+    neckline = [(962,35.5,26.5,22,.18,0),(966,26,23,12,.48,0),(973,23,21,4,.8,0),(989,22,21,0,1,.36),(1012,24,24,0,1,1)]
+    if cropped:
+        # The lower collar shows where the neck runs out into the shoulders.
+        neckline = [(921,48,28,11,.02,0),(931,44,26.6,15,.03,0),(940,40.5,25.6,18.5,.04,0),(949,39.2,25.8,20.5,.08,0),(955.5,35.8,25.8,21,.13,0),(960.5,31.2,25,18.5,.22,0),
+                    (966,27,23.2,12.5,.45,0),(973,23.6,21.4,5,.76,0),(982,22.2,21,1.2,.94,.10)] + neckline[3:]
+    for h,rx,rz,drop,neck,head_weight in neckline:
         weights = {'Spine2':1-neck,'Neck':neck-head_weight,'Head':head_weight}
-        previous = mesh.row([((rx*s,h-drop*max(c,0)**2,-16+rz*c),weights,(u,0))
+        chest = 9.5*(1-smooth(h,944,974))+5*(1-smooth(h,918,942)) if cropped else 0
+        previous = mesh.row([((rx*s,h-drop*max(c,0)**2,-16+rz*c+chest*max(c,0)**2),weights,(u,0))
                              for s,c,u in ellipse(96)],'skin',previous)
     for side, arm in [(1,'Left'),(-1,'Right')]:
         sleeve_bone = 'TeeSleeve_' + ('L' if side > 0 else 'R')
         def section(t, radius):
+            cut = t
             for s,c,u in ellipse(48):
+                if cropped:
+                    t = cut
+                    # Close to the arm above and below, a little fuller front to back. The underarm is
+                    # cut short, as on a real set-in sleeve, so nothing bunches when the arm hangs.
+                    under = max(-s,0)
+                    t = t-16*max(0,t-38)/41.2*((1-s)/2)**1.25
+                    flat = radius*(.80-.04*under-.03*max(s,0)*(1-smooth(t,36,80)))*s
+                    x = side*(64+.83*t+.56*flat)
+                    y = 925-.56*t+.83*flat-1.6*under*smooth(t,36,82)
+                    z = -20.5+.05*t+radius*(.93-.09*under)*c
+                    cuff = .54*smooth(t,36,80)*(.45+.55*under)
+                    weights = {arm+'Arm':1-cuff,sleeve_bone:cuff} if cuff > 1e-4 else {arm+'Arm':1}
+                    yield (x,y,z), weights, sleeve_uv(u,cut/110)
+                    continue
                 ripple = 1.05*np.cos(6*u*2*np.pi+.028*t)*np.exp(-((t-50)/26)**2) if radius>=27 else 0
                 r = radius+ripple
                 # Natural slight downward drape at the open cuff underside.
@@ -344,7 +385,10 @@ def cut_tee():
         previous = None
         # One continuous surface from inside the sleeve through the elbow.
         # Bury the final rings in the existing wrist, retaining finger weights.
-        for t,r,z in [(41,20,-18),(77,19,-15),(100,17.6,-14),(120,16.7,-13.5),
+        # Under the short sleeve the first rings taper, or the open end shows at the shoulder
+        # as soon as the arm reaches forward.
+        for t,r,z in ([(43,11.5,-18.4),(50,15.2,-17.8),(58,18.0,-17),(66,19.1,-16),(77,19,-15)] if cropped else [(41,20,-18),(77,19,-15)]) + [
+                      (100,17.6,-14),(120,16.7,-13.5),
                       (135,16.3,-13.5),(146,17.3,-13),(155,18.3,-12),(162,18.8,-11),
                       (170,18.8,-10),(178,18.6,-9),(188,17.9,-8),(200,16.5,-6),
                       (215,15,-4),(230,13.4,-2),(242,12.4,-.4),(250,11.5,1),
@@ -373,27 +417,52 @@ def cut_tee():
         seam = []
         for (s,c,u), index in zip(ellipse(48),loop):
             target = np.array([side*(66+5*s+3*s*s),910+35*s,-11+34*c-3.5*s])
-            point = mix(np.array(mesh.points[index]),target,.76)
+            if cropped:
+                target = np.array([side*(66+5.5*s+3.2*s*s),914.5+30.5*s,-12+32.5*c-4*s])
+            point = mix(np.array(mesh.points[index]),target,1 if cropped else .76)
             mesh.points[index] = point
             seam.append((point,mesh.weights[index],sleeve_uv(u,0)))
         seam.append((seam[0][0],seam[0][1],sleeve_uv(1,0)))
         # Blender welds both UV charts along the armhole. Smooth natural shoulder slope,
         # easing into a relaxed slightly flared short sleeve.
         previous = mesh.row(seam,'cotton')
-        for f,d,finish in [(.035,-.35,'armhole'),(.085,.32,'cotton'),(.16,.34,'cotton'),
-                           (.34,0,'cotton'),(.61,0,'cotton'),(.84,0,'cotton'),(1,0,'cotton')]:
+        rolls = [(.035,-.05,'armhole'),(.085,.12,'cotton'),(.16,.15,'cotton')] if cropped else [
+            (.035,-.35,'armhole'),(.085,.32,'cotton'),(.16,.34,'cotton')]
+        joint = list(section(40,29.4)) if cropped else None
+        for f,d,finish in rolls + [(.34,0,'cotton'),(.61,0,'cotton'),(.84,0,'cotton'),(1,0,'cotton')]:
             ring = []
             for i,(s,c,u) in enumerate(ellipse(48)):
                 root,w,_ = seam[i]
                 end = np.array([side*(64+.83*40+.56*33.2*s),925-.56*40+.83*33.2*s,-18.2+33.2*c])
+                if cropped:
+                    end = np.array(joint[i][0])
                 p = mix(root,end,f)
                 extra = np.array([side*(1.2+1.2*max(s,0)),1.5*s,2.0*c])
+                if cropped:
+                    extra = np.array([side*.5*max(s,0),.4*max(s,0),-.6*abs(c)*c])
                 p += 4*f*(1-f)*extra + d*np.array([side*.55,.82*s,c])
                 blend = smooth(f,0,1)
+                if cropped:
+                    # The cap follows the arm early. The short gusset below it needs a slower turn.
+                    blend = mix(np.sin(f*np.pi/2),blend,smooth(-s,-.3,.6))
                 weights = {b:v*(1-blend) for b,v in w.items()}
                 weights[arm+'Arm'] = weights.get(arm+'Arm',0)+blend
                 ring.append((p,weights,sleeve_uv(u,f*.36)))
             previous = mesh.row(ring,finish,previous,side>0)
+        if cropped:
+            # A raw cut. The edge wanders a little and short loose yarns hang from it.
+            def raw(t, radius, fringe=None):
+                for (p,w,uv),(s,c,u) in zip(section(t,radius),ellipse(48)):
+                    a = 2*np.pi*u
+                    shift = smooth(t,62,79)*(.9*np.sin(3*a+side)+.6*np.sin(7*a+1.3*side)+.35*np.sin(16*a+.6))
+                    p = (p[0]+side*.83*shift,p[1]-.56*shift,p[2])
+                    yield p,w,(u*230,fringe) if fringe is not None else uv
+            for t,r in [(47,29.8),(54,30.5),(61,31.4),(67.5,32.4),(73.5,33.4),(77,34.0),(79.2,34.3)]:
+                previous = mesh.row(list(raw(t,r)),'cotton',previous,side>0)
+            previous = mesh.row(list(raw(79.2,34.3,0)),'cotton')
+            for t,r,v in [(80.8,34.5,.5),(82.4,34.4,1)]:
+                previous = mesh.row(list(raw(t,r,v)),'fray',previous,side>0)
+            continue
         for t,r in [(48,33.8),(56,34.5),(64,35.2),(70,35.8),(71.0,35.7),(71.6,35.9),(72.2,35.8),
                     (73.0,36.1),(79,36.4),(82,36.2),(82,33.6),(78,33.2)]:
             finish = 'thread' if t in (71.0,72.2) else 'binding' if t>=70 else 'cotton'
@@ -402,7 +471,7 @@ def cut_tee():
 
 
 def tee():
-    mesh, _ = cut_tee()
+    mesh, _ = cut_tee(cropped=True)
     mesh.save('tee',upper)
 
 

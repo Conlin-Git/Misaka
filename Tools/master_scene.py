@@ -65,7 +65,7 @@ def material(name, resources, layer):
     mat.use_nodes = True
     shader = mat.node_tree.nodes.get('Principled BSDF')
     textures = dict(school='school.jpg', uniform='../uniform.jpg',
-                    cotton='cotton.png', binding='cotton.png', armhole='cotton.png', thread='cotton.png',
+                    cotton='cotton.jpg', binding='cotton.jpg', armhole='cotton.jpg', thread='cotton.jpg',
                     ivory='ivory.png', fleece='fleece.png', denim='denim.jpg', loops='denim.jpg')
 
     def texture(file, y):

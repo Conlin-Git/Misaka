@@ -350,6 +350,7 @@ final class ModularWardrobe {
     }
     let parts: [Part]
     let clearance: SkirtClearance?
+    private let sleeves: SleeveDriver?
     let low, high: Float
     private var last: SIMD4<Float>?
     private(set) var running = false
@@ -389,6 +390,9 @@ final class ModularWardrobe {
             built.append(Part(piece,node:node,run:running))
         }
         parts = built
+        sleeves = built.first { $0.piece.layer == .top && $0.piece.source == BuiltinClothing.tee }.flatMap {
+            SleeveDriver(node:$0.node,original:$0.piece.original,bones:bones,inverses:inverses.map { simd_float4x4($0.scnMatrix4Value) })
+        }
         if let body = built.first(where: { $0.piece.layer == .body && $0.piece.source == "school" }),
            let skirt = built.first(where: { $0.piece.layer == .bottom && $0.piece.source == "school" }) {
             clearance = SkirtClearance(body:body.piece,skirt:skirt.piece,node:skirt.node,
@@ -397,10 +401,11 @@ final class ModularWardrobe {
     }
 
     func finishPose(_ character: Character) {
-        guard let clearance else { return }
+        guard clearance != nil || sleeves != nil else { return }
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        clearance.update(character,state:last ?? .zero)
+        clearance?.update(character,state:last ?? .zero)
+        sleeves?.update(character.root)
         SCNTransaction.commit()
     }
 
@@ -472,7 +477,7 @@ extension BuiltinClothing {
                 let template: String
                 switch original.name {
                 case "sock", "sockRib": template = socks
-                case "cotton", "binding", "thread", "armhole", "ivory", "fleece",
+                case "cotton", "binding", "thread", "armhole", "fray", "ivory", "fleece",
                      "denim", "loops", "patent", "piping", "sneakers", "court": template = garment.item
                 default: continue
                 }

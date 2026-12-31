@@ -123,7 +123,21 @@ enum BuiltinClothing {
 
     private static func seatData(joggers: Bool, count: Int) -> Data? {
         let file = folder.appendingPathComponent(joggers ? "joggers-seat.bin" : "jeans-seat.bin")
-        guard let data = try? Data(contentsOf:file,options:.mappedIfSafe), data.count == count*24 else { return nil }
+        // The seated target contains absolute positions. Keep the same waist
+        // throughout the blend and only map the unmodified jogger buffer.
+        guard var data = try? Data(contentsOf:file,options:joggers ? .mappedIfSafe : []),
+              data.count == count*24 else { return nil }
+        if !joggers {
+            data.withUnsafeMutableBytes { raw in
+                let seat = raw.bindMemory(to:Float.self)
+                for i in stride(from:0,to:seat.count,by:6) {
+                    guard let shift = WaistShift(seat[i+1]) else { continue }
+                    seat[i+2] += shift.depth
+                    let n = shift.normal(SIMD3(seat[i+3],seat[i+4],seat[i+5]))
+                    seat[i+3] = n.x; seat[i+4] = n.y; seat[i+5] = n.z
+                }
+            }
+        }
         return data
     }
 
@@ -198,26 +212,21 @@ enum BuiltinClothing {
                 float hipLeft;
                 float hipRight;
                 #pragma body
+                // From afar a twill line is as wide as a pixel. Read half a level lower to keep it calm.
+                float2 span = fwidth(_surface.diffuseTexcoord)*4096.0;
+                float far = smoothstep(1.4, 3.0, max(span.x, span.y));
+                _surface.diffuse.rgb = mix(_surface.diffuse.rgb,
+                    u_diffuseTexture.sample(u_diffuseTextureSampler, _surface.diffuseTexcoord, bias(0.8)).rgb, far);
                 _surface.diffuse.rgb = mix(_surface.diffuse.rgb, _surface.emission.rgb, seatFold);
                 _surface.emission.rgb = float3(0.0);
                 \(foldShader)
-                // A three-over-one diagonal twill, aligned with each panel.
-                // Fade the individual yarns before they alias at desktop scale.
-                float2 uv = _surface.diffuseTexcoord;
-                float2 yarn = uv * float2(612.0, 828.0);
-                float pitch = yarn.x - yarn.y * 0.57;
-                float detail = 1.0 - smoothstep(0.24,0.55,max(fwidth(pitch),fwidth(yarn.y)));
-                float ridges = sin(pitch*6.283185 + 0.48*sin(yarn.y*3.14159));
-                float fiber = cos(6.283185*yarn.y);
-                float weave = 0.086*ridges + 0.038*min(ridges,0.0) + 0.045*fiber;
-                float fade = 1.0 - smoothstep(0.016,0.24,uv.y);
-                float seam = abs(fract(uv.x*4.0+0.5)-0.5);
-                float welting = exp(-seam*seam*2500.0);
+                \(riseStitches)
+                \(denimShading)
+                // The weave, the seams and the wash are in the atlas. Only the nap is added here.
                 float facing = abs(dot(normalize(_surface.view), normalize(_surface.normal)));
                 float fuzz = (1.0-facing)*(1.0-facing);
-                _surface.diffuse.rgb *= 1.0 + detail*weave - 0.038*welting;
                 \(tuckedVest ? vestContact : "")
-                _surface.diffuse.rgb += float3(0.013,0.017,0.024)*fuzz*(1.0-0.38*fade);
+                _surface.diffuse.rgb += float3(0.013,0.017,0.024)*fuzz;
                 """]
             for key in ["seatFold","kneeLeft","kneeRight","hipLeft","hipRight"] { fabric.setValue(Float(0),forKey:key) }
             geometry.materials[i] = fabric
@@ -255,7 +264,6 @@ enum BuiltinClothing {
     /// knee bends and hipLeft/Right hip flexion in radians, set by DenimPose every frame.
     /// The fold height F (mm) bends the normal and shades the valleys; a seated pose
     /// already shows its baked folds, so these fade out as seatFold rises.
-    /// Ring-spun yarn also leaves faint streaks along the warp.
     private static let foldShader = """
         float2 st = _surface.diffuseTexcoord;
         float side = st.x >= 0.5 ? 0.0 : 1.0;
@@ -264,38 +272,31 @@ enum BuiltinClothing {
         float bend = side < 0.5 ? kneeLeft : kneeRight;
         float lift = side < 0.5 ? hipLeft : hipRight;
         float knee = smoothstep(0.22, 1.30, bend)*(1.0 - seatFold);
-        float flex = smoothstep(0.12, 1.10, lift)*(1.0 - seatFold);
-        float stand = (1.0 - smoothstep(0.15, 0.75, lift))*(1.0 - seatFold);
+        float flex = smoothstep(0.35, 1.35, lift)*(1.0 - seatFold);
         float foldF[3];
         for (int k = 0; k < 3; k++) {
             float h = h0 + (k == 1 ? 1.0 : 0.0);
             float col = col0 + (k == 2 ? 0.25 : 0.0);
             float a = col*0.0981748;
-            float c = cos(a);
-            float rear = smoothstep(0.05, 0.75, -c);
-            float facing = smoothstep(0.25, 0.85, c);
-            // Folds have broad crowns and narrow valleys: crest(p) is 1 on the crown, -1 in the valley.
-            // Behind the knee: a few deep compression creases, bowed like a smile.
-            float dk = h - 402.0 + 8.0*(1.0 + c);
-            float pit = exp(-dk*dk/3000.0)*rear;
-            float pk = (h - 398.0 - 6.0*sin(a*2.0))/(28.0 - 6.0*knee);
-            float vk = pow(0.5 - 0.5*cos(6.283185*pk), 2.0);
-            float f = 2.6*knee*pit*(0.45 - 1.45*vk);
-            // Inner and outer knee: diagonal folds where the sides bunch.
-            float flank = 1.0 - abs(c);
-            float dk2 = h - 400.0;
-            float pf = (h - 1.8*abs(col - 32.0))/30.0;
-            float vf = pow(0.5 - 0.5*cos(6.283185*pf), 2.0);
-            f += 2.0*knee*flank*exp(-dk2*dk2/2200.0)*(0.45 - 1.45*vf);
-            // Front of the hip: whiskers fanning out from the crotch as the thigh lifts.
-            float dw = h - 596.0;
-            float whisk = flex*facing*exp(-dw*dw/1800.0);
-            float pw = (h + 2.6*abs(col - (col > 32.0 ? 64.0 : 0.0)))/24.0;
-            float vw = pow(0.5 - 0.5*cos(6.283185*pw), 2.0);
-            f += 1.9*whisk*(0.45 - 1.45*vw);
-            // Below the seat: one soft banana fold while the leg is straight.
-            float du = h - 588.0 - 4.0*cos(a*2.0);
-            f -= 1.6*stand*smoothstep(0.35, 0.9, -c)*exp(-du*du/45.0);
+            float c = cos(a), sn = sin(a);
+            // Heavy cloth folds in a few broad crowns. Each runs out before it meets the next,
+            // and no two have the same length or slope.
+            float f = 0.0;
+            float rear = smoothstep(0.0, 0.8, -c);
+            float d1 = h - 398.0 - 9.0*sn - 6.0*(1.0 + c);
+            float d2 = h - 421.0 + 7.0*sn - 5.0*(1.0 + c);
+            float d3 = h - 375.0 + 5.0*sn + 5.0*(1.0 + c);
+            f -= knee*rear*(2.3*exp(-d1*d1/46.0) + 1.5*exp(-d2*d2/40.0)*smoothstep(-0.9, 0.5, sn)
+                            + 1.4*exp(-d3*d3/42.0)*smoothstep(0.9, -0.5, sn));
+            f += knee*rear*0.8*exp(-(h - 398.0)*(h - 398.0)/2600.0);
+            // Pulls from the kneecap to both seams.
+            float flank = (1.0 - c*c)*smoothstep(-0.55, 0.25, c);
+            float e1 = h - 412.0 - 34.0*(1.0 - c), e2 = h - 377.0 + 30.0*(1.0 - c);
+            f -= knee*flank*(1.5*exp(-e1*e1/60.0) + 1.3*exp(-e2*e2/60.0));
+            // The atlas already has the whiskers of the hip. Bending only deepens the topmost one.
+            float lap = smoothstep(0.15, 0.85, c);
+            float w1 = h - 640.0 - 36.0*abs(sn);
+            f -= 0.9*flex*lap*exp(-w1*w1/110.0);
             foldF[k] = f;
         }
         // Slopes in mm per mm; one chart column is about 5 mm of cloth.
@@ -312,23 +313,94 @@ enum BuiltinClothing {
             // B follows +v, which runs down the leg; raise the normal against the height gradient.
             _surface.normal = normalize(foldN - 0.9*(gc*(foldT/lt) - gh*(foldB/lb)));
         }
-        _surface.diffuse.rgb *= 1.0 + 0.19*clamp(foldF[0], -2.6, 0.0) + 0.05*clamp(foldF[0], 0.0, 1.0);
+        _surface.diffuse.rgb *= 1.0 + 0.12*clamp(foldF[0], -2.6, 0.0) + 0.05*clamp(foldF[0], 0.0, 1.0);
         // A stretched knee shows more of the white weft.
         float dkf = h0 - 394.0;
         float tight = knee*smoothstep(0.35, 0.9, cos(col0*0.0981748))*exp(-dkf*dkf/2600.0);
-        _surface.diffuse.rgb = mix(_surface.diffuse.rgb, _surface.diffuse.rgb*1.12 + float3(0.010,0.012,0.016), tight*0.6);
-        // Slub: uneven yarn thickness, long along the warp, faded before it aliases.
-        float sx = st.x*900.0;
-        float sy = h0/48.0;
-        float ix = floor(sx), fx = sx - ix, iy = floor(sy), fy = sy - iy;
-        float r00 = fract(sin(ix*12.9898 + iy*78.233)*43758.5453);
-        float r10 = fract(sin((ix + 1.0)*12.9898 + iy*78.233)*43758.5453);
-        float r01 = fract(sin(ix*12.9898 + (iy + 1.0)*78.233)*43758.5453);
-        float r11 = fract(sin((ix + 1.0)*12.9898 + (iy + 1.0)*78.233)*43758.5453);
-        float ux = fx*fx*(3.0 - 2.0*fx), uy = fy*fy*(3.0 - 2.0*fy);
-        float slub = mix(mix(r00, r10, ux), mix(r01, r11, ux), uy) - 0.5;
-        float slubAA = 1.0 - smoothstep(0.35, 0.8, fwidth(sx));
-        _surface.diffuse.rgb *= 1.0 + 0.075*slub*slubAA;
+        _surface.diffuse.rgb = mix(_surface.diffuse.rgb, _surface.diffuse.rgb*1.10 + float3(0.010,0.012,0.016), tight*0.6);
+        """
+
+    /// The centre seam turns twice in the atlas: column 0 (also 64),
+    /// row 615, then column 32. Carry the same two rows of existing stitches
+    /// around both turns instead of showing the ends of three separate strips.
+    private static let riseStitches = """
+        if (side < 0.5 && h0 > 590.0 && h0 < 624.0) {
+            float inner = max(0.0, min(col0-32.0,64.0-col0));
+            float outer = max(0.0, min(col0,32.0-col0));
+            float below = max(0.0,615.0-h0);
+            // Interpolate the opening at the first two rings (610, 601).
+            // Each inner column also descends, so the allowance narrows
+            // around the turn in the same way as the projected cloth.
+            float corner = 0.12*min(5.0,below) + 0.46*max(0.0,below-5.0) + 0.26*max(0.0,below-14.0);
+            float width = 10.0*outer + mix(corner*(1.0-0.08*inner),0.34*below,smoothstep(5.0,15.0,inner));
+            float turn = 615.0-h0 + 1.6*inner;
+            float across = width*(1.0+0.92*smoothstep(-7.0,14.0,turn)) + 0.63*smoothstep(-6.0,6.0,turn);
+            float blend = (1.0-smoothstep(9.0,14.0,width))*smoothstep(590.0,601.0,h0);
+            blend *= 1.0-smoothstep(615.0,624.0,h0);
+            if (blend > 0.0) {
+                float run = 625.0 + (615.0-h0) + 2.0*inner;
+                float column = 32.0-min(across,12.0+0.2*width)*0.1;
+                float2 sewn = float2((512.5+511.0*column/64.0)/1024.0,(750.0-run)/635.0);
+                float3 stitches = u_diffuseTexture.sample(u_diffuseTextureSampler,sewn,bias(0.25)).rgb;
+                // On the underside the fold hides the bright topstitch.
+                // Use the adjacent twill to soften it as it turns away.
+                // Stay inside the plain strip between the seam and the back pocket.
+                sewn.x = (512.5+511.0*(31.0-0.045*width)/64.0)/1024.0;
+                float3 twill = u_diffuseTexture.sample(u_diffuseTextureSampler,sewn,bias(0.25)).rgb;
+                float3 selvedge = mix(stitches,twill,0.91*smoothstep(0.0,17.0,turn));
+                _surface.diffuse.rgb = mix(_surface.diffuse.rgb,selvedge,blend*(1.0-seatFold));
+            }
+        }
+        """
+
+    /// Broad reflected light and contact shadows on the standing cut. Follow
+    /// the two panel charts through their join, keeping one light level at
+    /// the centre seam as either thigh rises. The seated map has its own shadows.
+    private static let denimShading = """
+        if (h0 > 420.0 && h0 < 715.0) {
+            float angle = col0*0.09817477;
+            float sn = sin(angle), cs = cos(angle);
+            float joined = smoothstep(540.0,615.0,h0);
+            float x = mix(50.0*(1.0+sn),102.0*max(0.0,sn),joined);
+            float stand = (1.0-seatFold)*(1.0-smoothstep(0.25,1.15,max(hipLeft,hipRight)));
+            float envelope = smoothstep(420.0,480.0,h0)*(1.0-smoothstep(684.0,715.0,h0));
+            float rear = smoothstep(0.06,0.78,-cs);
+            float front = smoothstep(0.10,0.75,cs);
+            // The shadow just below each pocket follows the curve into
+            // the inseam. The short return fold beneath it catches light.
+            float dip = h0-609.0+0.29*x-0.0048*x*x;
+            float arc = dip/(dip > 0.0 ? 38.0 : 11.8);
+            float valley = exp(-arc*arc-x*x/3000.0);
+            float underSeat = exp(-dip*dip/91.0-(x-31.0)*(x-31.0)/220.0);
+            float diagonal = h0-555.0-0.61*x;
+            float underFold = exp(-diagonal*diagonal/30.0-(x-51.0)*(x-51.0)/360.0);
+            float returnFold = exp(-(diagonal+8.0)*(diagonal+8.0)/43.0-(x-37.0)*(x-37.0)/345.0);
+            float seatLight = exp(-(h0-651.0)*(h0-651.0)/4900.0);
+            float legLight = exp(-(h0-567.0)*(h0-567.0)/1600.0);
+            float panel = exp(-(x-59.0)*(x-59.0)/1600.0);
+            float rearLight = (0.28+0.60*panel)*seatLight + 0.74*panel*legLight;
+            rearLight += 0.34*exp(-(x-50.0)*(x-50.0)/660.0-(h0-643.0)*(h0-643.0)/900.0);
+            rearLight += 0.53*panel*exp(-(h0-615.0)*(h0-615.0)/230.0);
+            rearLight -= 0.38*exp(-(h0-492.0)*(h0-492.0)/3100.0);
+            float backShade = (1.0+rearLight+0.51*returnFold-0.54*underFold)
+                            * (1.0-0.71*valley)*(1.0-0.28*underSeat)-1.0;
+            // Two tapered shadows at the fly. Lift the light on the outer
+            // thigh so the folds end before reaching the side seam.
+            float pull = h0-622.0-0.28*x;
+            float crease = h0-604.5-0.13*x;
+            float inside = exp(-x*x/3150.0);
+            float frontShade = 0.36*panel*exp(-(h0-582.0)*(h0-582.0)/2200.0);
+            frontShade -= 0.21*inside*exp(-(h0-654.0)*(h0-654.0)/870.0);
+            frontShade -= inside*(0.74*exp(-pull*pull/56.0)+0.81*exp(-crease*crease/34.0));
+            frontShade -= 0.25*exp(-pull*pull/48.0-(x-41.0)*(x-41.0)/410.0);
+            float rim = pull+12.0;
+            frontShade += 0.47*exp(-rim*rim/46.0-(x-39.0)*(x-39.0)/1000.0);
+            float contact = (1.0-smoothstep(555.0,612.0,h0))*0.35*(1.0-smoothstep(10.0,32.0,x));
+            float seamShade = (1.0-smoothstep(599.0,620.0,h0))*smoothstep(557.0,593.0,h0)
+                            * (1.0-smoothstep(0.0,18.0,x));
+            float light = 1.0 + rear*backShade + front*frontShade - contact;
+            _surface.diffuse.rgb *= mix(1.0,light*(1.0-0.39*seamShade),stand*envelope);
+        }
         """
 
     /// Tangent-space RGB contains signed slopes. Retag the bytes as linear
@@ -376,7 +448,7 @@ enum BuiltinClothing {
             cloth(finish + ".png",finish == "ivory" ? ivoryRelief : fleeceRelief)
             m.specular.contents = color(27,25,24)
             m.shininess = 0.045
-            m.shaderModifiers = [.surface:cottonFinish(thread:false)]
+            m.shaderModifiers = [.surface:cottonFinish]
         case "drawcord": m.diffuse.contents = color(183,191,213)
         case "cordEye": m.diffuse.contents = color(107,120,149)
         case "tip": m.diffuse.contents = color(199,200,214)
@@ -395,14 +467,42 @@ enum BuiltinClothing {
                 _surface.emission.rgb += float3(0.19,0.17,0.15) * sheen;
                 """]
         case "cotton", "binding", "armhole", "thread":
-            cloth("cotton.png",cottonRelief)
-            // Preserve the weave where raised sleeves face the key light.
-            m.diffuse.intensity = 0.96
+            cloth("cotton.jpg",cottonRelief)
             m.diffuse.wrapS = .repeat
             m.normal.wrapS = .repeat
-            m.specular.contents = color(42,42,44)
-            m.shininess = 0.055
-            m.shaderModifiers = [.surface:cottonFinish(thread:finish=="thread")]
+            m.specular.contents = color(30,30,32)
+            m.shininess = 0.04
+            m.shaderModifiers = [.surface:jerseyFinish,.fragment:jerseyTone]
+        case "fray":
+            // Short loose yarns on the raw cuff: uneven tufts with a few longer ends.
+            m.diffuse.contents = color(244,244,247)
+            m.blendMode = .alpha
+            m.writesToDepthBuffer = false
+            m.shaderModifiers = [.surface:"#pragma body\n" + jerseyLight,.fragment:"""
+                #pragma transparent
+                #pragma body
+                float2 yarn = _surface.diffuseTexcoord;
+                float edge = 0.0;
+                float grow = 0.55;
+                float rate = 0.35;
+                float near = fwidth(yarn.x);
+                for (int k = 0; k < 4; k++) {
+                    // Value noise, each octave dropped before its tufts are finer than a pixel.
+                    float at = yarn.x*rate + float(k)*17.3;
+                    float cell = floor(at), f = at - cell;
+                    float a = fract(sin(cell*12.9898)*43758.5453), b = fract(sin((cell + 1.0)*12.9898)*43758.5453);
+                    float n = mix(a, b, f*f*(3.0 - 2.0*f));
+                    edge += grow*mix(n, 0.5, smoothstep(0.35, 0.9, near*rate));
+                    rate *= 2.3;
+                    grow *= 0.62;
+                }
+                // Mostly a ragged rim. Where several tufts coincide an end hangs lower.
+                float reach = 0.10 + 1.35*pow(clamp(edge/1.25, 0.0, 1.0), 2.6);
+                float soft = max(fwidth(yarn.y)*0.7, 0.05);
+                float cover = 1.0 - smoothstep(reach - soft, reach + soft, yarn.y);
+                \(jerseyTone)
+                _output.color = float4(_output.color.rgb*cover, cover);
+                """]
         case "sock": m.diffuse.contents = color(231,228,225)
         case "midriff", "waistExtension":
             // Map a soft radial shadow to the indentation in the mesh. A continuous
@@ -553,24 +653,83 @@ enum BuiltinClothing {
         """
     }
 
-    private static func cottonFinish(thread: Bool) -> String {
-        // Match the physical stitch pitch across the body and sleeve charts.
-        // The second ply at a turned edge is the same white as the cloth.
-        let stitching = thread ? """
-        float run = _surface.diffuseTexcoord.x * 170.0;
-        float strand = smoothstep(0.03,0.22,abs(fract(run)-0.5));
-        float filtered = mix(strand,0.75,smoothstep(0.14,0.55,fwidth(run)));
-        _surface.diffuse.rgb *= 0.91 + 0.08*filtered;
-        """ : ""
-        return """
+    private static let cottonFinish = """
         #pragma body
-        \(stitching)
         float facing = abs(dot(normalize(_surface.normal),normalize(_surface.view)));
         float nap = 0.020*(1.0-facing)*(1.0-facing);
         _surface.emission.rgb += _surface.diffuse.rgb * (0.19+nap);
         _surface.diffuse.rgb *= 0.80;
         """
-    }
+
+    /// Fold shadows on white cotton are soft but still read, so let less fill light into them.
+    private static let jerseyLight = """
+        float facing = abs(dot(normalize(_surface.normal),normalize(_surface.view)));
+        _surface.ambientOcclusion *= 0.80;
+        _surface.emission.rgb += _surface.diffuse.rgb * (0.045 + 0.02*(1.0-facing)*(1.0-facing));
+        """
+    /// The key light would bleach a shoulder and leave the chest grey. Ease the lit end into
+    /// white so both keep their weave, mute the tint of the lamps and cool the shadows a little.
+    private static let jerseyTone = """
+        float3 cotton = max(_output.color.rgb, float3(0.0));
+        float value = 1.47*dot(cotton, float3(0.3,0.5,0.2));
+        float eased = 0.972*value/pow(1.0 + pow(value, 5.0), 0.2);
+        // A slightly warm lamp should not yellow white cotton. A sunset should still reach it.
+        float3 lamp = cotton/max(value/1.47, 0.0001);
+        float tinted = smoothstep(0.10, 0.45, max(lamp.r, max(lamp.g, lamp.b)) - min(lamp.r, min(lamp.g, lamp.b)));
+        cotton = mix(float3(eased), lamp*eased, 0.30 + 0.38*tinted);
+        // The curve above would flatten the folds drawn in the atlas. Lay them in again after it.
+        float3 hollow = clamp(_surface.diffuse.rgb/float3(0.93,0.93,0.95), 0.0, 1.0);
+        cotton *= pow(hollow, float3(0.54));
+        _output.color.rgb = cotton*mix(float3(0.992,0.975,1.030), float3(1.0), smoothstep(0.50, 0.90, eased));
+        """
+    /// Inside a sleeve, a hem or a tucked fold only little light arrives. The charts tell the two
+    /// sides of the cloth apart: dP/du x dP/dv points outwards on the body and on one sleeve, and
+    /// inwards on the other, which is its mirror image.
+    private static let jerseyFinish = """
+        #pragma body
+        float2 chart = _surface.diffuseTexcoord;
+        float3 px = dfdx(_surface.position), py = dfdy(_surface.position);
+        float2 cx = dfdx(chart), cy = dfdy(chart);
+        float turn = (cx.x*cy.y - cx.y*cy.x)/max(length(cx)*length(cy), 1e-12);
+        float mirror = chart.y > 0.69 && chart.x < 0.5 ? -1.0 : 1.0;
+        float3 plane = cross(px,py);
+        float side = dot(plane, _surface.view)/max(length(plane), 1e-12)*turn*mirror;
+        // Edge pixels have unreliable slopes. Only a surface that clearly faces away counts.
+        float inner = smoothstep(0.06, 0.30, -side);
+        _surface.ambientOcclusion *= 1.0 - 0.20*inner;
+        _surface.diffuse.rgb *= mix(float3(1.0), float3(0.78,0.77,0.80), inner);
+        // Follow the grain of the jersey. Long front folds hang from the
+        // chest, while the rear pulls diagonally from the two armholes.
+        if (chart.y < 0.51) {
+            float a = chart.x*6.283185;
+            float x = sin(a), z = cos(a);
+            float h = max(0.0,chart.y-0.02);
+            float drop = 1.0-smoothstep(0.10,0.51,chart.y);
+            float centre = x-0.117-0.11*h;
+            float flank = x-0.79+0.16*h;
+            float left = x+0.71+0.24*h;
+            float small = x+0.35-0.20*h;
+            float front = 0.256*exp(-centre*centre/0.026)+0.12*exp(-flank*flank/0.016);
+            front += (0.25*exp(-left*left/0.006)+0.185*exp(-small*small/0.009))*(1.0-smoothstep(0.06,0.34,h));
+            float pull = h - 0.38*z;
+            float underarm = smoothstep(0.08,0.40,z)*(1.0-smoothstep(0.68,0.99,z));
+            front += underarm*(0.13*exp(-pull*pull/0.0026)-0.12*exp(-(pull-0.081)*(pull-0.081)/0.0018));
+            // Soften the deep baked fold on the back. Light returns on
+            // the ridge on either side instead of ending in a dark stripe.
+            float bias = x+0.076+1.31*h;
+            float edge = abs(x)-0.58-1.03*h;
+            float back = -0.112*exp(-bias*bias/0.042) + 0.055*exp(-edge*edge/0.015);
+            back += 0.10*exp(-(bias+0.205)*(bias+0.205)/0.044);
+            float shade = mix(back-0.090,front-0.15,smoothstep(-0.25,0.50,z));
+            float shoulder = x - (z > 0.0 ? 0.72 : -0.76);
+            float under = smoothstep(0.12,0.32,h)*(1.0-smoothstep(0.33,0.48,h));
+            under *= smoothstep(0.0,0.42,abs(z));
+            _surface.diffuse.rgb *= 1.0-drop*shade-0.138*under*exp(-shoulder*shoulder/0.055);
+        } else if (chart.y > 0.69) {
+            float seam = chart.y-0.719;
+            _surface.diffuse.rgb *= 1.0-0.12*exp(-seam*seam/0.000011);
+        }
+        """ + "\n" + jerseyLight
 
     // Keep the hem shadow for either outfit. Cast a soft shadow along the
     // jeans waistband or the pleated skirt waistband right below the bare midriff.
@@ -586,7 +745,8 @@ enum BuiltinClothing {
         float c = cos(a), front = max(c, 0.0);
         float y = 766.0 + (uv.y - 0.5) * 128.0;
         float rim = \(rimExpr);
-        float shade = 0.24 * smoothstep(780.0, 797.0, y - 3.0*c);
+        float hem = 789.0 + 1.2*c - 4.0*min(c,0.0)*min(c,0.0);
+        float shade = 0.22 * smoothstep(hem-10.0, hem+2.0, y);
         shade += \(rimStrength) * (1.0 - smoothstep(0.0, 6.0, abs(y - rim)));
         _surface.diffuse.rgb *= 1.0 - shade;
         """
@@ -652,9 +812,12 @@ enum BuiltinClothing {
                 var fit = garment.fit
                 fit.parts.removeAll { $0.material.name == "waistExtension" || $0.material.name == "waistband"
                     || (longTee && $0.material.name == "midriff") }
+                let skin = fit.parts.first(where: { $0.material.name == "midriff" })
+                if let skin, garments.contains(where: { $0.item == jeans }) {
+                    shiftWaist(&fit.positions,&fit.normals,indices:Set(skin.triangles).lazy.map(Int.init))
+                }
                 var materials = garment.materials
-                if let body = fit.parts.first(where: { $0.material.name == "midriff" })?.material,
-                   let shaded = body.copy() as? SCNMaterial {
+                if let body = skin?.material, let shaded = body.copy() as? SCNMaterial {
                     shaded.shaderModifiers = [.surface:waistShadow(denim:true)]
                     materials[ObjectIdentifier(body)] = shaded
                 }
@@ -676,7 +839,7 @@ enum BuiltinClothing {
                     float gap = hem - (750.0 - 635.0*panel.y);
                     _surface.diffuse.rgb *= 0.73 + 0.27*smoothstep(-4.0,14.0,gap);
                     """
-                    shaded.shaderModifiers = [.surface:cottonFinish(thread:false) + contact]
+                    shaded.shaderModifiers = [.surface:cottonFinish + contact]
                     materials[ObjectIdentifier(cloth)] = shaded
                 }
                 return .init(item:garment.item,fit:fit,materials:materials)
@@ -732,8 +895,79 @@ enum BuiltinClothing {
     }
 
     static func fit(_ item: WardrobeItem, on body: GarmentBody) -> GarmentFit? {
-        guard let url = item.file(item.spec.mesh) else { return nil }
-        return readPattern(url,on:body,trousers:isTrousers(item.id))
+        guard let url = item.file(item.spec.mesh),
+              var fit = readPattern(url,on:body,trousers:isTrousers(item.id)) else { return nil }
+        if item.id == tee, let waist = body.boneNames.firstIndex(of:"mixamorig:Spine"),
+           let chest = body.boneNames.firstIndex(of:"mixamorig:Spine1") {
+            fitCroppedTee(&fit,waist:UInt16(waist),chest:UInt16(chest))
+        }
+        return fit
+    }
+
+    /// The body, binding and two stitch rows share a cut. Leave the separate
+    /// waist panel, skin and the seams around the neck and armholes intact.
+    private static func fitCroppedTee(_ fit: inout GarmentFit, waist: UInt16, chest: UInt16) {
+        let panels = fit.parts.filter { ["cotton","binding","thread","fray"].contains($0.material.name ?? "") }
+        let triangles = panels.flatMap(\.triangles)
+        let fringe = Set(panels.first { $0.material.name == "fray" }?.triangles ?? [])
+        let before = faceNormals(fit.positions,triangles)
+        for id in Set(triangles) {
+            let i = Int(id), p = fit.positions[i]
+            if fit.uvs[i].y > 0.69 || fringe.contains(id) {
+                // Along and across the arm in the rest pose (tailor.py).
+                // Extend the underarm edge of the sleeve more than its cap.
+                let axis = SIMD2<Float>(0.83,-0.56)
+                let delta = SIMD2(abs(p.x)-0.064,p.y-0.925)
+                let along = simd_dot(axis,delta)
+                let outer = simd_dot(SIMD2(-axis.y,axis.x),delta)
+                let cuff = simd_smoothstep(Float(0.034),0.062,along)
+                let roll = fringe.contains(id) ? 0.0007*fit.uvs[i].y : 0
+                let length = 0.002 + 0.010*(1-simd_smoothstep(Float(-0.023),0.033,outer))
+                let shift = cuff*(length-roll-0.45*max(0,along-0.065))
+                fit.positions[i] += SIMD3(p.x < 0 ? -axis.x : axis.x,axis.y,0)*shift
+                continue
+            }
+            guard p.y < 0.881 else { continue }
+            let pull = 1 - simd_smoothstep(Float(0.801),0.881,p.y)
+            let fall = 1 - simd_smoothstep(Float(0.844),0.881,p.y)
+            let back = max(0, -p.z/0.062)
+            let side = abs(p.x)/0.073
+            fit.positions[i].x *= 1 - 0.020*pull
+            fit.positions[i].z *= 1 - (p.z > 0 ? 0.075*pull + 0.076*fall : 0.125*pull)
+            fit.positions[i].y -= (0.002 + 0.005*back*back - 0.002*side*side)*pull
+            // A bias fold falls from under the arm into the side seam.
+            // Roll its two lips into the jersey before recalculating normals.
+            let angle = fit.uvs[i].x * (2 * Float.pi)
+            let facing = cos(angle)
+            if facing > 0 {
+                let d = fit.uvs[i].y - 0.02 - 0.38*facing
+                let amount = simd_smoothstep(Float(0.08),0.40,facing)*(1-simd_smoothstep(Float(0.68),0.99,facing))
+                let fold = 0.0019*amount*(0.58*exp(-(d-0.077)*(d-0.077)/0.002)-exp(-d*d/0.0026))
+                fit.positions[i] += SIMD3(sin(angle),0,facing)*fold*pull
+            }
+            // The deepest folds on the inside of the binding still need a few
+            // millimetres of clearance over the 792 mm waist ring in tailor.py.
+            let radial = SIMD2(fit.positions[i].x,fit.positions[i].z+0.002)
+            let radius = simd_length(radial/SIMD2(0.062,0.043))
+            let ease = 0.75*max(0,1.14-radius)*(1-simd_smoothstep(Float(0.799),0.822,p.y))
+            fit.positions[i].x += radial.x*ease
+            fit.positions[i].z += radial.y*ease
+            // Share the waist's motion near the turned edge. Keep the four
+            // directional springs active, with less travel at the narrowest ring.
+            let follow = 0.90 * (1 - simd_smoothstep(Float(0.809),0.831,p.y))
+            guard follow > 0, let upper = (0..<4).first(where: { fit.joints[i][$0] == chest }) else { continue }
+            // Match the waist panel's Spine to Spine1 interpolation (tailor.py).
+            // Fold the least influence into Spine1 to stay within four weights.
+            let blend = simd_smoothstep(Float(0.784),0.831,fit.positions[i].y)
+            var w = fit.weights[i]*(1-follow)
+            var slot = upper == 0 ? 1 : 0
+            for k in 0..<4 where k != upper && w[k] < w[slot] { slot = k }
+            w[upper] += w[slot]+follow*blend
+            w[slot] = follow*(1-blend)
+            fit.joints[i][slot] = waist
+            fit.weights[i] = w
+        }
+        updateNormals(&fit.normals,from:before,to:faceNormals(fit.positions,triangles))
     }
 
     private static func readPattern(_ url: URL, on body: GarmentBody, trousers: Bool) -> GarmentFit? {
@@ -765,25 +999,99 @@ enum BuiltinClothing {
         let rows = stride(from:0,to:count*8,by:8)
         var positions = rows.map { SIMD3(vertices[$0],vertices[$0+1],vertices[$0+2]) }
         var normals = rows.map { SIMD3(vertices[$0+3],vertices[$0+4],vertices[$0+5]) }
+        let uvs = rows.map { SIMD2(vertices[$0+6],vertices[$0+7]) }
         if trousers, let denim = parts.first(where: { $0.material.name == "denim" }) {
-            liftSeat(&positions,&normals,triangles:denim.triangles)
+            liftSeat(&positions,&normals,uvs:uvs,triangles:denim.triangles)
         }
         return GarmentFit(positions:positions,normals:normals,
-                          uvs:rows.map { SIMD2(vertices[$0+6],vertices[$0+7]) },parts:parts,joints:joints,
+                          uvs:uvs,parts:parts,joints:joints,
                           weights:pattern.weights.withUnsafeBytes { Array($0.bindMemory(to:SIMD4<Float>.self)) },
                           anchors:[],hidden:[0:hidden],covers:[:],hidesLining:trousers,follow:.limbs,weightSource:.own)
     }
 
-    /// Round the seat of the jeans a little further back above the gluteal fold and draw the fold
-    /// up, in bind space. The offset depends on position only, so welded seams and the belt loops
-    /// move together. The seated target keeps its own shape, so the seat flattens on a chair.
-    private static func liftSeat(_ positions: inout [SIMD3<Float>], _ normals: inout [SIMD3<Float>], triangles: [UInt32]) {
+    /// Rise and depth in metres for upright jeans. Use only lateral position and
+    /// chart coordinates so DenimPose can remove this offset exactly at flexion.
+    static func standingOffset(x: Float, uv: SIMD2<Float>, fitted: Bool = false) -> SIMD3<Float> {
+        let h = 750 - 635*uv.y
+        guard h > 375, h < 722 else { return .zero }
+        let column = ((uv.x*1024).truncatingRemainder(dividingBy:512)-0.5)*64/511
+        let turn = 32-abs(column-32)
+        let rear = simd_smoothstep(Float(16),30,turn)
+        func bell(_ centre: Float, _ width: Float) -> Float {
+            let d = (h-centre)/width
+            return exp(-d*d)
+        }
+        // The seat turns in below the pockets. Below that turn the thigh
+        // stays nearly straight in profile before easing into the knee.
+        let angle = column*Float.pi/32
+        let side = sin(angle)
+        let outer = max(0,side)
+        let end = simd_smoothstep(Float(480),520,h)*(1-simd_smoothstep(Float(714),722,h))
+        let hip = (2.15*bell(600,36) - 4.7*bell(671,37))*outer*outer*end
+        let outseam = 1.1*simd_smoothstep(Float(375),460,h)*(1-simd_smoothstep(Float(534),595,h))
+        let inseam = 1.25*bell(438,43)*simd_smoothstep(Float(375),415,h)*(1-simd_smoothstep(Float(510),540,h))
+        let width = hip + side*(side > 0 ? outseam : inseam)
+        // DenimPose reads the fitted mesh. Recover the same lateral distance
+        // used for the depth and rise before adding the width above.
+        let across = abs(x)*1000 - (fitted ? width : 0)
+        let panel = simd_smoothstep(Float(0),34,across)
+        let crown = 9.65*bell(629,26)*panel + 4.2*bell(610,17)
+        let seam = 11.8*bell(618,31)*(1-panel)
+        // Round the outer half of the panel towards the pocket corner.
+        let shoulder = 12.8*bell(628,32)*simd_smoothstep(Float(32),68,across)
+        let yoke = 5.6*bell(694,19) - 1.6*bell(676,16)
+        let thigh = (6.7*bell(548,52) + 3.35*bell(592,17))*panel
+        let front = (1-simd_smoothstep(Float(0),16,turn))*7.8*bell(596,85)
+        // Lower the join of the two inseams, fading to zero at the side seams.
+        let drop = 6.4*bell(610,55)*(1-simd_smoothstep(Float(24),84,across))
+        let depth = (yoke + seam - crown - shoulder - thigh)*rear + front
+        let facing = cos(angle)
+        let legDepth = facing > 0
+            ? 8.7*simd_smoothstep(Float(375),444,h)*(1-simd_smoothstep(Float(466),605,h))
+            : 11.5*simd_smoothstep(Float(375),466,h)*(1-simd_smoothstep(Float(470),574,h))
+        return SIMD3(x < 0 ? -width : width,-drop*end,depth*end + legDepth*facing)*0.001
+    }
+
+    /// Carry each horizontal section forward as a unit, including the belt
+    /// hardware and the exposed waist. Fade out below the tee and above the seat.
+    private struct WaistShift {
+        let depth: Float
+        let slope: Float
+
+        init?(_ y: Float) {
+            let centre: Float = 0.733, radius: Float = 0.048, travel: Float = 0.0111
+            let t = 1 - abs(y-centre)/radius
+            guard t > 0 else { return nil }
+            depth = travel*t*t*(3-2*t)
+            slope = travel*6*t*(1-t)/(y < centre ? radius : -radius)
+        }
+
+        // Inverse transpose for z' = z + depth(y), preserving split normals.
+        func normal(_ n: SIMD3<Float>) -> SIMD3<Float> {
+            simd_normalize(SIMD3(n.x,n.y-slope*n.z,n.z))
+        }
+    }
+
+    private static func shiftWaist(_ positions: inout [SIMD3<Float>], _ normals: inout [SIMD3<Float>],
+                                   indices: some Sequence<Int>) {
+        for i in indices {
+            guard let shift = WaistShift(positions[i].y) else { continue }
+            positions[i].z += shift.depth
+            normals[i] = shift.normal(normals[i])
+        }
+    }
+
+    /// The base lift matches seat_offset in bake_hips.py. Apply the standing
+    /// contour separately so seated and flexed poses retain their solved shape.
+    private static func liftSeat(_ positions: inout [SIMD3<Float>], _ normals: inout [SIMD3<Float>],
+                                 uvs: [SIMD2<Float>], triangles: [UInt32]) {
         func ease(_ lo: Float, _ hi: Float, _ t: Float) -> Float {
             let s = min(1,max(0,(t-lo)/(hi-lo))); return s*s*(3-2*s)
         }
         // Front-to-back extent of the cloth in 10 mm bands, in millimetres.
         var back = [Int:Float](), front = [Int:Float]()
-        for i in Set(triangles).map(Int.init) {
+        let cloth = Set(triangles).map(Int.init)
+        for i in cloth {
             let p = positions[i]*1000, band = Int((p.y/10).rounded())
             back[band] = min(back[band] ?? p.z, p.z); front[band] = max(front[band] ?? p.z, p.z)
         }
@@ -802,7 +1110,14 @@ enum BuiltinClothing {
         }
         let before = faceNormals(positions,triangles)
         for i in positions.indices { positions[i] += offset(positions[i]) }
-        let after = faceNormals(positions,triangles)
+        for i in cloth {
+            positions[i] += standingOffset(x:positions[i].x,uv:uvs[i])
+        }
+        updateNormals(&normals,from:before,to:faceNormals(positions,triangles))
+        shiftWaist(&positions,&normals,indices:positions.indices)
+    }
+
+    private static func updateNormals(_ normals: inout [SIMD3<Float>], from before: [SIMD3<Float>], to after: [SIMD3<Float>]) {
         // Add the change in curvature to the authored normals, keeping their hard seams.
         for i in normals.indices {
             let change = after[i]-before[i]

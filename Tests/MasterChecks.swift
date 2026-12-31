@@ -104,6 +104,104 @@ func captureMasterSource(_ view: PetView, to dir: URL, contacts: Bool = false, t
     print("已导出 \(bones.count) 根骨骼，\(clips.count) 个动作，\(start) 帧")
 }
 
+/// Hip rotations of every action for Tools/bake_hips.py, 15 frames a second with the entry
+/// from standing. Both matrices are the skinning of a thigh relative to the pelvis, so they
+/// carry a bind space point. `seated` holds the whole palette of the settled side sit.
+/// Shoulders and arms of every action in the frame of the chest, for Tools/bake_sleeves.py.
+/// The first pose is the standing one, which becomes the rest shape of the short tee.
+func captureArmPoses(_ view: PetView, to dir: URL) throws {
+    let c = view.player.character
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    var outfit = Outfit()
+    outfit.worn["top"] = BuiltinClothing.tee
+    outfit.worn["bottom"] = BuiltinClothing.jeans
+    view.dress(outfit,items:BuiltinClothing.items)
+    let end = Date().addingTimeInterval(12)
+    while !view.outfitSettled && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+    guard view.outfitSettled, let inverse = c.schoolSkin?.boneInverseBindTransforms?.map({ simd_float4x4($0.scnMatrix4Value) }),
+          inverse.count == c.skinBones.count else { throw PetError("白 T 未装配") }
+    let joints = try ["Spine2","Spine1","Spine","LeftShoulder","RightShoulder","LeftArm","RightArm","LeftForeArm","RightForeArm"].map { part -> Int in
+        guard let i = c.skinBones.firstIndex(where:{ $0.name == "mixamorig:"+part }) else { throw PetError(part) }
+        return i
+    }
+    var poses = Data(), actions = [[String:Any]](), total = 0, now = 5000.0
+    for action in PetAction.allCases {
+        try autoreleasepool {
+            try c.prepare(action)
+            now += 60
+            view.player.resetToIdle(at:now)
+            view.player.play(action,at:now,repeating:true)
+            let length = view.player.entryDuration+c.duration(action)
+            var count = 0
+            for t in stride(from:0,to:length,by:1.0/15) {
+                view.tick(now+t)
+                let m = joints.map { c.skinBones[$0].simdWorldTransform*inverse[$0] }, chest = m[0].inverse
+                for k in 1..<m.count { withUnsafeBytes(of:chest*m[k]) { poses.append(contentsOf:$0) } }
+                count += 1
+            }
+            actions.append(["action":action.rawValue,"start":total,"count":count])
+            total += count
+            now += length
+        }
+    }
+    try poses.write(to:dir.appendingPathComponent("arms.bin"))
+    try inverse.withUnsafeBytes { try Data($0).write(to:dir.appendingPathComponent("inverse")) }
+    try JSONSerialization.data(withJSONObject:c.skinBones.map { $0.name ?? "" }).write(to:dir.appendingPathComponent("bones.json"))
+    try JSONSerialization.data(withJSONObject:actions).write(to:dir.appendingPathComponent("arms.json"))
+    print("手臂姿态 \(total) 帧")
+}
+
+func captureHipPoses(_ view: PetView, to dir: URL) throws {
+    let c = view.player.character
+    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+    var outfit = Outfit()
+    outfit.worn["top"] = BuiltinClothing.tee
+    outfit.worn["bottom"] = BuiltinClothing.jeans
+    view.dress(outfit,items:BuiltinClothing.items)
+    let end = Date().addingTimeInterval(12)
+    while !view.outfitSettled && Date() < end { RunLoop.main.run(until:Date().addingTimeInterval(0.01)) }
+    guard view.outfitSettled, let inverse = c.schoolSkin?.boneInverseBindTransforms?.map({ simd_float4x4($0.scnMatrix4Value) }),
+          inverse.count == c.skinBones.count else { throw PetError("牛仔裤未装配") }
+    let joints = try ["Hips","LeftUpLeg","RightUpLeg"].map { part -> Int in
+        guard let i = c.skinBones.firstIndex(where:{ $0.name == "mixamorig:"+part }) else { throw PetError(part) }
+        return i
+    }
+    var poses = Data(), actions = [[String:Any]](), total = 0, now = 5000.0
+    for action in PetAction.allCases {
+        try autoreleasepool {
+            try c.prepare(action)
+            now += 60
+            view.player.resetToIdle(at:now)
+            view.player.play(action,at:now,repeating:true)
+            let length = view.player.entryDuration+c.duration(action)
+            var count = 0
+            for t in stride(from:0,to:length,by:1.0/15) {
+                view.tick(now+t)
+                let m = joints.map { c.skinBones[$0].simdWorldTransform*inverse[$0] }
+                let pelvis = m[0].inverse
+                for k in 1...2 { withUnsafeBytes(of:pelvis*m[k]) { poses.append(contentsOf:$0) } }
+                count += 1
+            }
+            actions.append(["name":action.rawValue,"start":total,"count":count])
+            total += count
+            now += length
+        }
+    }
+    now += 60
+    view.player.resetToIdle(at:now)
+    view.player.play(.sit,at:now,repeating:true)
+    for t in stride(from:0,through:view.player.entryDuration+c.duration(.sit)*0.60,by:1.0/30) { view.tick(now+t) }
+    let root = c.root.simdWorldTransform.inverse
+    let seated = zip(c.skinBones,inverse).map { root*$0.simdWorldTransform*$1 }
+    try poses.write(to:dir.appendingPathComponent("hips.f4"))
+    try seated.withUnsafeBytes { try Data($0).write(to:dir.appendingPathComponent("seated.f4")) }
+    try inverse.withUnsafeBytes { try Data($0).write(to:dir.appendingPathComponent("inverse.f4")) }
+    let info: [String:Any] = ["bones":c.skinBones.map { $0.name ?? "" },"actions":actions,"frames":total]
+    try JSONSerialization.data(withJSONObject:info,options:[.prettyPrinted,.sortedKeys])
+        .write(to:dir.appendingPathComponent("hips.json"))
+    print("髋部姿态采样 \(total) 帧，\(actions.count) 个动作")
+}
+
 /// Measure the actual CPU-fitted panels, including interpolation on entry,
 /// descent, the hold and the ascent. Also retain side and rear reference images.
 func captureSquats(_ view: PetView, to dir: URL) throws {

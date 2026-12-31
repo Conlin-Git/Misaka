@@ -1,9 +1,9 @@
 import SceneKit
 import simd
 
-/// Correct the two built-in trouser cuts in posed space. A single weight at the
-/// pelvis cannot describe two legs folding independently. Keep the original
-/// welded borders and materials.
+/// Correct the two built-in trouser cuts in posed space. The seat and the thighs come from
+/// HipShape, the knees and the contact between the legs are resolved here. Keep the
+/// original welded borders and materials.
 final class DenimPose {
     typealias Point = SIMD3<Float>
     private struct Leg {
@@ -28,37 +28,15 @@ final class DenimPose {
         let amount: Float
         let neighbors: [Int]
     }
-    private var hipPanel: [StripPoint] = []
-    private struct Rail {
-        let vertex, before, after: Int
-        let weight, lower, slide: Float
-    }
-    private var rearRails = [Rail]()
-    private let formDepth = BodyMaster.bundled?.hipDepth ?? 0
+    private let hipShape: HipShape
+    private let standingOffsets: [Point]
+    private var hipTargets = [Int]()
+    private var hipOffsets = [Point]()
     private var folds: [StripPoint] = []
-    private var inseam: [StripPoint] = []
-    private var edges: [StripPoint] = []
-    private var junction: [StripPoint] = []
-    private var crotchJoin: [StripPoint] = []
-    private var riseFollow = [(vertex: Int, weight: Float)]()
     private var gluteWeights: [(vertex: Int, weight: Float, side: Float)] = []
     private var gluteOffset = Point.zero, gluteVelocity = Point.zero
     private var lastPelvisPos: Point?, lastPelvisRight: Point?, lastPelvisFwd: Point?, lastPelvisVel = Point.zero
     private var lastBounceTime: Double?
-    private var waistAnchors = [(Int,Float)]()
-    private static let seamTracks: [String:[Float]] = {
-        let file = BuiltinClothing.folder.appendingPathComponent("jeans-folds.bin")
-        guard let data=try? Data(contentsOf:file),
-              let tracks=try? PropertyListDecoder().decode([String:[Double]].self,from:data) else { return [:] }
-        return tracks.mapValues { $0.map(Float.init) }
-    }()
-    // Blender shape-key deltas in the pelvis frame. W is the left share,
-    // so both sides always move a shared centre vertex to the same point.
-    private var support = [(Int,SIMD4<Float>)]()
-    private var squatKey = [(vertex:Int, lift:Float, depth:Float)]()
-    private var thighKey = [(vertex:Int, lift:Float)]()
-    private var pocketUV = [(vertex:Int, shift:SIMD2<Float>)]()
-    private var seamCopies = [Int]()
     private var coordinates: [SIMD2<Float>]
     private var ankles = [[Int](),[Int]()]
     // The solver still works in the authored chart. Output two disjoint,
@@ -93,6 +71,19 @@ final class DenimPose {
               let pose=node.morpher?.targets.first?.sources(for:.vertex).first,
               let shading=node.morpher?.targets.first?.sources(for:.normal).first,
               let hips=character.skinBones.firstIndex(where:{$0.name=="mixamorig:Hips"}) else { return nil }
+        guard let shape=HipShape.load(panel.material.name=="fleece" ? "joggers" : "jeans") else { return nil }
+        hipShape=shape
+        if panel.material.name == "denim" {
+            var offsets = [Point](repeating:.zero,count:fit.positions.count)
+            for id in Set(panel.triangles) {
+                let i = Int(id)
+                guard fit.positions.indices.contains(i) else { return nil }
+                offsets[i] = BuiltinClothing.standingOffset(x:fit.positions[i].x,uv:fit.uvs[i],fitted:true)
+            }
+            standingOffsets = offsets
+        } else {
+            standingOffsets = []
+        }
         self.hips=hips
         self.original=node
         self.character=character
@@ -142,6 +133,9 @@ final class DenimPose {
                 teeHem.append(HemPoint(base: p, bent: deltas.bent, seated: deltas.seated, joints: j, weights: w))
             }
         }
+        for part in ["Hips","LeftUpLeg","RightUpLeg"] {
+            if let i=bones.firstIndex(where:{$0.name=="mixamorig:"+part}) {used.insert(i)}
+        }
         guard used.allSatisfy({bones.indices.contains($0)}) else {return nil}
         palette=used.sorted()
         positions=fit.positions
@@ -171,27 +165,7 @@ final class DenimPose {
                 welded[i] == i && fit.positions[i].y >= 0.635 && cloth.contains(UInt32(i))
             }
         }
-        seamCopies = welded.indices.filter { i in
-            let h=750-635*fit.uvs[i].y
-            return welded[i] != i && h>475 && h<615
-        }
         heights=grid[0].keys.sorted()
-        let pattern = panel.material.name == "fleece" ? "joggers" : "jeans"
-        let riseFile = BuiltinClothing.folder.appendingPathComponent(pattern + "-rise.bin")
-        if let data = try? Data(contentsOf:riseFile), data.count == positions.count {
-            for (i, weight) in data.enumerated() where weight > 0 && welded[i] == i {
-                riseFollow.append((i, Float(weight)/255))
-            }
-        }
-        let file=BuiltinClothing.folder.appendingPathComponent(pattern + "-pelvis.bin")
-        if let data=try? Data(contentsOf:file), data.count==positions.count*16 {
-            data.withUnsafeBytes { bytes in
-                for (i,delta) in bytes.bindMemory(to:SIMD4<Float>.self).enumerated()
-                    where welded[i]==i && simd_length_squared(delta.xyz)>0 {
-                    support.append((i,delta))
-                }
-            }
-        }
         guard [394,520,615,722].allSatisfy(heights.contains) else {return nil}
         for panel in grid {
             let rows=heights.compactMap {panel[$0]}
@@ -199,23 +173,11 @@ final class DenimPose {
             for i in rows.indices where rows[i].prefix(heights[i]>615 ? 33:64).contains(-1) {return nil}
             legs.append(Leg(hip:.zero,knee:.zero,ankle:.zero,bend:0,lift:0,rows:rows))
         }
-        // Longitudinal rails over the back and out onto the thigh. Build in
-        // welded space so the two charts share one correction at the seam.
-        var covered = Set<Int>()
-        for leg in legs {
-            for k in heights.indices where heights[k] >= 538 && heights[k] <= 712 {
-                let h = Float(heights[k])
-                let fade = ease(530,612,h)*(1-ease(668,717,h))
-                for col in 12...32 {
-                    let id = weld[leg.rows[k][col]]
-                    guard covered.insert(id).inserted else { continue }
-                    let weight = fade*ease(11,22,Float(col))
-                    let lower = ease(551,623,h)*(1-ease(633,684,h))
-                    rearRails.append(Rail(vertex:id,before:weld[leg.rows[k-1][col]],after:weld[leg.rows[k+1][col]],
-                                          weight:weight,lower:lower,
-                                          slide:0.32*ease(545,612,h)*(1-ease(631,683,h))))
-                }
-            }
+        for point in shape.chart {
+            guard let k=heights.firstIndex(of:point.height), legs.indices.contains(point.side),
+                  legs[point.side].rows[k].indices.contains(point.column),
+                  case let i=legs[point.side].rows[k][point.column], i>=0 else { return nil }
+            hipTargets.append(welded[i])
         }
         // Short diagonal creases where the two halves of the seam meet.
         // Only the side panels bunch up. Leave the front of the knee taut.
@@ -231,69 +193,25 @@ final class DenimPose {
                 if abs(depth)>0.00005 { gathers.append((k,j,depth)) }
             }
         }
-        // Tools/bake_squat.py stores the Blender correction in pelvis axes
-        // followed by a UV offset and wide-stance thigh lift. Move a sewn
-        // vertex once, keeping both sides of a UV split independent.
-        let keyFile = BuiltinClothing.folder.appendingPathComponent(pattern+"-squat.bin")
-        if let data = try? Data(contentsOf:keyFile), data.count == positions.count*20 {
-            data.withUnsafeBytes { bytes in
-                let f = bytes.bindMemory(to:Float.self)
-                for i in positions.indices {
-                    let k = i*5
-                    if welded[i] == i {
-                        if f[k] != 0 || f[k+1] != 0 { squatKey.append((i,f[k],f[k+1])) }
-                        if f[k+4] != 0 { thighKey.append((i,f[k+4])) }
-                    }
-                    if f[k+2] != 0 || f[k+3] != 0 {
-                        pocketUV.append((i,SIMD2(f[k+2],f[k+3])))
-                    }
-                }
-            }
-        }
-        // Share one neighbourhood across the front, back and inseam UV splits.
+        // Share one neighbourhood across the UV splits behind each knee.
         var neighbors = [Int:Set<Int>]()
         for i in stride(from:0,to:triangles.count,by:3) {
             let face = triangles[i..<i+3].map { welded[Int($0)] }
             for a in face {
                 let h = 750-635*fit.uvs[a].y
-                guard (h>448 && h<726) || (h>342 && h<448) else {continue}
+                guard h>342 && h<726 else {continue}
                 for b in face where a != b {neighbors[a,default:[]].insert(b)}
             }
         }
         for i in neighbors.keys.sorted() {
             let uv = fit.uvs[i], h = 750-635*uv.y
-            let amount = 0.68*ease(475,545,h)*ease(0,43,722-h)
             let adjacent=neighbors[i]!.sorted()
             let side=uv.x>=0.5 ? 0:1
-            let anchor=ease(450,584,h)*(1-ease(641,716,h))
-            if anchor>0 { waistAnchors.append((i,anchor)) }
             if h>=448 && h<=475 {continue}
             if h<450 {
                 let weight=0.72*ease(342,381,h)*ease(0,40,448-h)
                 folds.append(StripPoint(vertex:i,side:side,amount:weight,neighbors:adjacent))
                 continue
-            }
-            hipPanel.append(StripPoint(vertex:i,side:side,amount:amount,neighbors:adjacent))
-            // Shade across the turn of the back inseam and under the fly.
-            let column=(uv.x*1024-(side==0 ? 512:0)-0.5)*64/511
-            let inner=1-0.92*ease(3,15,column)*(1-ease(16,29,column))
-            let bias=0.82*ease(495,559,h)*(1-ease(652,720,h))*inner
-            if bias>0 {
-                junction.append(StripPoint(vertex:i,side:side,amount:bias*Float(adjacent.count)/8,neighbors:adjacent))
-            }
-            let back=ease(0,12,16-abs(column-32))*ease(530,580,h)*ease(0,42,650-h)
-            let fly=ease(0,10,16-min(column,64-column))*ease(522,579,h)*ease(0,16,722-h)
-            let bridge=ease(0,10,21-min(column,64-column))*ease(530,580,h)*ease(0,41,690-h)
-            if bridge>0 {inseam.append(StripPoint(vertex:i,side:side,amount:bridge*0.76,neighbors:adjacent))}
-            let soft=0.73*max(back,fly)
-            if soft>0 {edges.append(StripPoint(vertex:i,side:side,amount:soft,neighbors:adjacent))}
-            // Targeted crotch/inseam join band (h=575..645) to distribute high-angle
-            // split/kick/squat stretch smoothly across several rows instead of one 5mm step.
-            let crotchRing = ease(572,606,h)*(1-ease(618,648,h))
-            let crotchArc = max(ease(0,10,12-min(column,64-column)), ease(0,10,12-abs(column-32)))
-            let crotchW = 0.78*crotchRing*crotchArc
-            if crotchW>0.01 {
-                crotchJoin.append(StripPoint(vertex:i,side:side,amount:crotchW,neighbors:adjacent))
             }
             // Glute/seat region for subtle damped elastic follow-through during hip shakes,
             // squats and dance bounces. Fullest over each cheek, zero at waistband and seams.
@@ -402,37 +320,7 @@ final class DenimPose {
         }
     }
 
-    /// Draping the front from mid-thigh to the belt avoids the abrupt
-    /// reversal of the pocket and fly at high hip flexion.
-    private func rise(_ leg:Leg, up:Point, amount:Float) {
-        let alpha=ease(0.37,1.67,leg.lift)*amount
-        guard alpha>0 else {return}
-        let start=heights.firstIndex(of:520)!, end=heights.firstIndex(of:722)!
-        let mid=heights.firstIndex(of:615)!
-        for j in 0...32 {
-            let front=ease(0,1,1-Float(j)/21)
-            let a=positions[leg.rows[start][j]], b=positions[leg.rows[end][j]]
-            let m=positions[leg.rows[mid][j]]
-            var control=m+(m-(a+b)*0.5)*(0.74-0.70*front)
-            let kick=ease(1.84,2.14,leg.lift)*front
-            control+=((a+b)*0.5-control)*kick
-            for k in (start+1)..<end {
-                let id=leg.rows[k][j]
-                let t=Float(heights[k]-520)/202
-                let arc=quadratic(a,control,b,t)
-                let mix=alpha*(0.54+0.46*front)*ease(0,0.16,t)*ease(0,0.09,1-t)
-                positions[id] += (arc-positions[id])*mix
-                // During high kicks the pocket can double back through
-                // the belt. Reserve a narrow strip below its lower edge.
-                let overlap=simd_dot(positions[id]-b,up)+0.00034*Float(722-heights[k])
-                if overlap>0 {
-                    positions[id]-=up*(overlap*ease(630,680,Float(heights[k]))*alpha)
-                }
-            }
-        }
-    }
-
-    // Relax the fold between the two panels without moving the waistband.
+    // Relax the crease behind a folded knee.
     // Jacobi passes use the same snapshot for both legs. Reuse the normal
     // accumulator as temporary storage so playback has no per-pass buffers.
     private func relax(_ panel:[StripPoint], passes:Int, flex:SIMD2<Float>) {
@@ -475,7 +363,7 @@ final class DenimPose {
     // Project only the facing portions into their own half of the space
     // between the leg axes. The shared seam gets zero clearance. Work from
     // a fixed skeleton for both sides, even when the legs cross in a dance.
-    private func contact(_ leg:Leg, _ other:Leg, _ ankle:[Int], amount:Float) {
+    private func contact(_ leg:Leg, _ other:Leg, _ ankle:[Int], amount:Float, standing:Float) {
         func axis(_ p:Point, _ l:Leg)->Point {
             let a=nearest(p,l.hip,l.knee), b=nearest(p,l.knee,l.ankle)
             return simd_distance_squared(p,a)<simd_distance_squared(p,b) ? a:b
@@ -511,6 +399,9 @@ final class DenimPose {
             guard near || foldWeight>0 else {continue}
             let margin=0.0019*ease(0,42,615-h)
             let merge=ease(520,565,h)
+            // Keep the inner thigh smooth where the contact planes meet
+            // the rise. The sewn edge and the clearance in bent poses stay fixed.
+            let inset=0.00135*standing*ease(550,592,h)*ease(610,592,h)
             let side:Float=h<394 ? -1:1
             for (j,id) in row.enumerated() {
                 var p=positions[id]
@@ -531,106 +422,12 @@ final class DenimPose {
                         let root=positions[weld[join[j<16 ? 0:max(32,j)]]]
                         let depth=simd_dot(p-root,outward)
                         let gap=min(0.005,0.00036*(615-h))
-                        p+=outward*(max(0,gap-depth)*amount*merge)
+                        let shift=max(0,gap-depth)-inset*ease(0.019,0.006,depth)
+                        p+=outward*(shift*amount*merge)
                     }
                 }
                 positions[id]=p
             }
-        }
-    }
-
-    // Maintain a positive run of fabric along the inside front of each
-    // thigh as the two UV charts turn into a single sewn rise. Use both
-    // ends of the same posed row, keeping some of the original curvature.
-    private func tension(_ amount:Float) {
-        for leg in legs {
-            for k in heights.indices where heights[k]>=520 && heights[k]<=615 {
-                let row=leg.rows[k]
-                let a=positions[weld[row[48]]], b=positions[weld[row[0]]]
-                let mix=0.72*ease(514,590,Float(heights[k]))*amount
-                for j in 49...63 {
-                    let i=weld[row[j]]
-                    // The last row is shared. Apply tension there only once.
-                    if heights[k]==615 && i != row[j] {continue}
-                    let target=a+(b-a)*(Float(j-48)/16)
-                    positions[i]+=(target-positions[i])*mix
-                }
-            }
-        }
-    }
-
-    // The two thigh transforms can cancel the pitch of the pelvis at the
-    // sewn rise. Recover depth in the pelvis frame without changing the
-    // lateral clearance between panels. Leave room for a folded or raised leg.
-    private func followRise(_ frame: simd_float4x4, up: Point, front: Point,
-                            stride: Point, amount: Float) {
-        let lateral = simd_dot(stride, unit(frame.columns.0.xyz))
-        let split = simd_length(SIMD2(simd_dot(stride, up), simd_dot(stride, front)))
-        // Deep flexion needs a wider stance before there is space for the
-        // rise to move. A long stride also needs slack on the lifted side.
-        let lift = max(legs[0].lift, legs[1].lift)
-        let folded = ease(1.30, 1.76, lift)
-        let open = ease(0.25+0.42*folded, 0.94+0.25*folded, lateral) * (1-ease(0.25,1.20,split))
-        let relaxed = 0.16 * (1-ease(0.70,1.35,lift))
-        let wide = 0.86 - 0.26*folded
-        let strength = (relaxed + (wide-relaxed)*open) * amount
-        guard strength > 0 else { return }
-        for (i, weight) in riseFollow {
-            let target = (frame * SIMD4(fit.positions[i],1)).xyz
-            let delta = target - positions[i]
-            let depth = simd_dot(delta,front) + gluteOffset.z
-            // A little vertical support keeps the lower curve from folding
-            // back on itself as the thighs rotate toward the waist.
-            let support = 0.60 * simd_dot(delta,up)
-            positions[i] += (front * depth + up * support) * (weight * strength)
-        }
-    }
-
-    // Bending the hip makes linear skinning lose the volume under the
-    // pockets. Restore it in pelvis axes independently of world orientation.
-    private func restorePelvis(_ frame:simd_float4x4, amount:Float) {
-        let left=ease(0.42,1.80,legs[0].lift)
-        let right=ease(0.42,1.80,legs[1].lift)
-        guard max(left,right)>0 else {return}
-        // Bias towards shared flexion. A high kick must leave room for
-        // the inside panel of the supporting leg to pass underneath.
-        let coupled=min(left,right)
-        let squatBoost = 1 + 0.22*ease(0.55,1.25,coupled)
-        for (i,delta) in support {
-            let flex=right+(left-right)*delta.w
-            let weight=(0.70*coupled+0.30*flex)*squatBoost*amount
-            positions[i]+=(frame*SIMD4(delta.xyz,0)).xyz*weight
-        }
-    }
-
-    /// Distribute the bend across consecutive rows. The original baked
-    /// volume adjustment is already included, so trim only its lower lobe.
-    /// Corrections are in the pelvis frame and vanish at the waistband.
-    private func roundRear(up: Point, front: Point, amount: Float) {
-        guard amount > 0, formDepth > 0 else { return }
-        for rail in rearRails {
-            let p = fit.positions[rail.vertex]
-            let lateral = ease(0.007,0.037,abs(p.x))*(1-ease(0.067,0.105,abs(p.x)))
-            let lift = (0.034+0.12*lateral)*rail.lower
-            let depth = 0.05*lateral*(1-rail.lower)
-            positions[rail.vertex] += (up*lift + front*depth)*(formDepth*amount*rail.weight)
-        }
-        // Give the tightest arc an extra fraction of a row from the flat
-        // run under the thigh. Endpoints and centre welds stay shared.
-        for rail in rearRails {
-            let tangent = positions[rail.after]-positions[rail.before]
-            sums[rail.vertex] = positions[rail.vertex]+tangent*(rail.slide*rail.weight*amount)
-        }
-        for rail in rearRails { positions[rail.vertex] = sums[rail.vertex] }
-        // Round the corners without moving the original ends of the strip.
-        // Simultaneous updates keep the result independent of winding order.
-        for _ in 0..<5 {
-            for rail in rearRails {
-                let p = positions[rail.vertex]
-                let mid = (positions[rail.before]+positions[rail.after])*0.5
-                sums[rail.vertex] = p+(mid-p)*(0.49*amount*rail.weight)
-            }
-            for rail in rearRails { positions[rail.vertex] = sums[rail.vertex]; sums[rail.vertex] = .zero }
         }
     }
 
@@ -697,87 +494,74 @@ final class DenimPose {
         }
     }
 
-    // In a close squat the fronts of the thighs rise on either side
-    // of the fly. Give that centre fold room below the waistband.
-    private func lap(_ up:Point, amount:Float) {
-        guard amount>0 else {return}
-        for (legIndex, leg) in legs.enumerated() {
-            for k in heights.indices where heights[k]>430 && heights[k]<722 {
-                let h=Float(heights[k]), row=leg.rows[k]
-                let front=ease(430,565,h)*ease(0,84,722-h)
-                let centre=ease(470,610,h)*ease(0,56,722-h)
-                for j in 0..<(h>615 ? 33:64) {
-                    let id=row[j]
-                    if legIndex == 1 && weld[id] != id { continue }
-                    let x=abs(fit.positions[id].x)
-                    let dip=1-ease(0,0.050,x)
-                    let wrap=ease(0,18,18-abs(Float(j)-32))
-                    let top=ease(0,15,15-Float(min(j,64-j)))
-                    let fold=(0.013*front+0.025*dip*centre)*top
-                    let bottom=0.012*dip*wrap*centre
-                    positions[id]+=up*((bottom-fold)*amount)
-                }
-            }
-        }
-    }
-
-    /// Where two legs join, the last 5 mm of a seam can take up most
-    /// of the stretch of a split. Give the seam a share of the texture
-    /// proportional to its posed length. Fade the shift around each leg
-    /// so adjacent columns follow the same thread, with no change to
-    /// the knee, waistband, zipper or welded geometry.
-    private func pocketSource(squat:Float, amount:Float) -> SCNGeometrySource {
-        guard let a=heights.firstIndex(of:475), let b=heights.firstIndex(of:615), b>a else { return uv }
+    /// Denim does not stretch along the warp. It slides over the seat: the yoke and the pockets keep
+    /// their size below the waistband and the plain cloth of the thigh takes up the difference.
+    /// Each column is measured from the belt to the knee in the current shape.
+    private func slidingSource(amount: Float) -> SCNGeometrySource {
+        guard let low=heights.firstIndex(of:394), let join=heights.firstIndex(of:615),
+              let top=heights.firstIndex(of:722), amount>0 else { return uv }
         coordinates=fit.uvs
-        var lengths=[Float](repeating:0,count:b-a+1)
+        let count=top-low+1
+        var posed=[Float](repeating:0,count:count), sewn=posed
         for leg in legs {
-            for seam in [0,32] {
-                func length(_ k:Int) -> Float {
-                    simd_distance(positions[leg.rows[k][seam]],positions[leg.rows[k-1][seam]])
+            var front=posed, back=posed
+            for j in 0...32 {
+                // Columns 0 and 32 turn into row 615 on the underside. Hold
+                // the stitched edge on both charts, including the copy at 64,
+                // and let the rest of the fabric slide normally.
+                let slide: Float = standingOffsets.isEmpty ? 1 : ease(1,4,Float(min(j,32-j)))
+                // Distances from the belt, down the cloth.
+                for n in 1..<count {
+                    let k=top-n
+                    let a=weld[leg.rows[k+1][j]], b=weld[leg.rows[k][j]]
+                    posed[n]=posed[n-1]+simd_distance(positions[a],positions[b])
+                    sewn[n]=sewn[n-1]+simd_distance(fit.positions[a],fit.positions[b])
                 }
-                let mix=0.83*amount*ease(0.007,0.015,length(b))
-                guard mix>0 else { continue }
-                for k in a+1...b { lengths[k-a]=lengths[k-a-1]+length(k) }
-                let scale=140/max(lengths[b-a],0.0001)
-                let width=seam==0 ? 16:12
-                for k in (a+1)..<b {
-                    let delta=(Float(heights[k]-475)-scale*lengths[k-a])*mix/635
-                    for j in (1-width)..<width {
-                        let col=(seam+j+64)%64
-                        coordinates[leg.rows[k][col]].y+=delta*(1-ease(0,Float(width),Float(abs(j))))
+                let length=sewn[count-1]
+                let rear=ease(9,20,Float(j))
+                // Share of the slack taken at a distance from the belt, starting below the pockets.
+                func give(_ r:Float)->Float {
+                    (ease(0.118,0.178,r)*rear+ease(0.046,0.105,r)*(1-rear))*ease(0,0.060,length-r)
+                }
+                let step=length/64
+                var total:Float=0
+                for i in 0..<64 {total+=give((Float(i)+0.5)*step)*step}
+                let rate=max(-0.6,min(1.5,(posed[count-1]-length)/max(total,0.001)))*amount
+                // Walk both lengths together. Rows between two samples are interpolated.
+                var reach:Float=0, cloth:Float=0, n=1, row=0
+                for i in 0..<64 {
+                    let run=step*(1+rate*give((Float(i)+0.5)*step))
+                    while n<count && (posed[n]<=reach+run || i==63) {
+                        let target=cloth+step*min(1,max(0,(posed[n]-reach)/max(run,1e-6)))
+                        while row<count-2 && sewn[row+1]<target {row+=1}
+                        let t=min(1,max(0,(target-sewn[row])/max(1e-6,sewn[row+1]-sewn[row])))
+                        let height=Float(heights[top-row])+t*Float(heights[top-row-1]-heights[top-row])
+                        let shift=(Float(heights[top-n])-height)*amount*slide/635
+                        if j==0 {front[n]=shift}
+                        if j==32 {back[n]=shift}
+                        coordinates[leg.rows[top-n][j]].y+=shift
+                        n+=1
                     }
+                    reach+=run;cloth+=step
+                }
+            }
+            // The inside of the leg hangs between the two centre seams.
+            for k in low...join {
+                for j in 33..<64 {
+                    let t=Float(j-32)/32
+                    var shift=back[top-k]*(1-t)+front[top-k]*t
+                    // There is no cloth above the join on this part of the chart.
+                    let room=max(0,Float(602-heights[k]))*0.8/635
+                    let inside=ease(0,6,Float(min(j-32,64-j)))
+                    shift+=(max(shift,-room)-shift)*inside
+                    coordinates[leg.rows[k][j]].y+=shift
                 }
             }
         }
-        for i in seamCopies { coordinates[i].y=coordinates[weld[i]].y }
-        // Hip flexion starts the fold. Once both knees tuck in, keep the
-        // stitched panel at full length even in a wide, turned-out stance.
-        let takeUp = max(squat,ease(0.34,1.66,min(legs[0].lift,legs[1].lift))*amount)
-        for (i,shift) in pocketUV { coordinates[i] += shift*takeUp }
         let output = clothIDs?.map { coordinates[$0] } ?? coordinates
         return SCNGeometrySource(data:output.withUnsafeBytes { Data($0) },semantic:.texcoord,
             vectorCount:output.count,usesFloatComponents:true,componentsPerVector:2,
             bytesPerComponent:4,dataOffset:0,dataStride:MemoryLayout<SIMD2<Float>>.stride)
-    }
-
-    // Secondary folds at the shared front/back join during floor work.
-    // Positive keys retain the pelvis silhouette, negative keys distribute
-    // compression along the inside seam. Only the cloth changes here.
-    private func easeSeam(_ action:PetAction?, _ time:Double?, _ frame:simd_float4x4, amount:Float) {
-        guard amount>0, let action,let time,let track=Self.seamTracks[action.rawValue], !track.isEmpty else {return}
-        let t=max(0,min(time*30,Double(track.count-1)))
-        let i=Int(t)
-        let strength=(track[i]+(track[min(i+1,track.count-1)]-track[i])*Float(t-Double(i)))*amount
-        if strength>0 {
-            for (i,weight) in waistAnchors {
-                let target=(frame*SIMD4(fit.positions[i],1)).xyz
-                positions[i]+=(target-positions[i])*(weight*strength)
-            }
-        } else if strength<0 {
-            let steps=min(64,-strength)
-            let n=Int(ceil(steps))
-            relax(junction,passes:n,flex:SIMD2(repeating:steps/Float(n)))
-        }
     }
 
     /// Only the long tee hangs over the trousers. The vest is inside the
@@ -964,8 +748,11 @@ final class DenimPose {
                             acos(min(1, max(-1, simd_dot(front, spineFront)))))
         }
         let gluteMotion = updateGluteSpring(transforms[hips], time: time)
+        // The seat also changes when a leg swings back or out to the side.
+        let swing=max(simd_distance(unit(legs[0].knee-legs[0].hip),-up),simd_distance(unit(legs[1].knee-legs[1].hip),-up))
         let blend=max(ease(0.35,0.52,max(legs[0].bend,legs[1].bend)),
                       ease(0.2,0.37,max(legs[0].lift,legs[1].lift)),
+                      ease(0.26,0.44,swing),
                       1-ease(0.20,0.222,simd_distance(legs[0].knee,legs[1].knee)),
                       1-ease(0.15,0.17,simd_distance(legs[0].ankle,legs[1].ankle)),
                       ease(0.03,0.12,spineTilt),
@@ -974,8 +761,12 @@ final class DenimPose {
         let active=amount>0
         original.isHidden=active;draw.isHidden = !active
         guard active else { return }
+        // Fade the standing contour before skinning. Both panels use one weight
+        // across the rise, including when just one leg is lifted.
+        let release = standingOffsets.isEmpty ? 0 : ease(0.44,1.02,swing)*(1-seat)
         for i in positions.indices {
-            let pt=fit.positions[i]+(seated[i]-fit.positions[i])*seat
+            var pt=fit.positions[i]+(seated[i]-fit.positions[i])*seat
+            if release > 0 { pt -= release*standingOffsets[i] }
             let indices=fit.joints[i], w=fit.weights[i]
             var m=transforms[Int(indices.x)]*w.x
             for k in 1...3 where w[k]>0 { m += transforms[Int(indices[k])]*w[k] }
@@ -986,51 +777,26 @@ final class DenimPose {
             normals[i]=unit((m*SIMD4(n,0)).xyz)
             sums[i] = .zero
         }
-        for leg in legs {knee(leg,amount:amount);rise(leg,up:up,amount:amount)}
+        hipShape.offsets(HipShape.pose(pelvis:transforms[hips],left:transforms[chains[0][0]],right:transforms[chains[1][0]]),into:&hipOffsets)
+        for (i,offset) in zip(hipTargets,hipOffsets) {
+            positions[i]+=(transforms[hips]*SIMD4(offset*amount,0)).xyz
+        }
+        // The knee reads whole rows, including the copies along the UV splits.
+        for i in positions.indices where i != weld[i] {positions[i]=positions[weld[i]]}
+        for leg in legs {knee(leg,amount:amount)}
         for i in legs.indices {separate(legs[i],from:legs[1-i],amount:amount)}
-        let flex=SIMD2(ease(0.30,1.5,legs[0].lift),ease(0.30,1.5,legs[1].lift))
         let fold=SIMD2(ease(2.2,2.48,legs[0].bend),ease(2.2,2.48,legs[1].bend))
-        relax(hipPanel,passes:16,flex:flex*amount)
         // While crossing, the raised shin still passes over the other
         // knee. Keep contact firm until the baked seat can take the load.
         let pressure = blend*(1-ease(0.87,1,seat))
-        for i in legs.indices {contact(legs[i],legs[1-i],ankles[i],amount:pressure)}
-        relax(edges,passes:13,flex:SIMD2(repeating:max(flex.max(),0.5)*amount))
+        let standing:Float = standingOffsets.isEmpty ? 0 : (1-seat)*(1-ease(0.16,0.44,swing))
+        for i in legs.indices {contact(legs[i],legs[1-i],ankles[i],amount:pressure,standing:standing)}
         relax(folds,passes:6,flex:fold*amount)
         // At full flexion the two sides of the back crease can lie on
         // top of one another. Spread just this last part of the bend.
         let closed=SIMD2(ease(2.70,2.75,legs[0].bend),ease(2.70,2.75,legs[1].bend))
         relax(folds,passes:12,flex:closed*amount)
-        // Only a long stride pulls the front inseams taut. Leave the
-        // relaxed weave intact while standing or bending both legs together.
-        let left=unit(legs[0].knee-legs[0].hip)
-        let right=unit(legs[1].knee-legs[1].hip)
-        let spread=ease(0.62,1.04,simd_distance(left,right))*amount
-        if spread>0 {
-            relax(inseam,passes:5,flex:SIMD2(repeating:spread))
-            tension(spread)
-        }
-        restorePelvis(transforms[hips],amount:amount)
-        let crouch = ease(0.65,1.85,min(legs[0].lift,legs[1].lift))*amount
-        lap(up,amount:crouch*(1-ease(0.24,0.5,simd_distance(left,right))))
-        easeSeam(action,time,transforms[hips],amount:amount)
-        followRise(transforms[hips], up:up, front:front, stride:left-right, amount:amount)
-        let crotchFlex = max(spread, max(flex.x, flex.y)*amount)
-        if crotchFlex > 0.05 {
-            relax(crotchJoin, passes: 8, flex: SIMD2(repeating: min(1, crotchFlex * 1.15)))
-        }
-        let squat: Float = formDepth == 0 ? 0 : ease(1.02,1.54,min(legs[0].lift,legs[1].lift))
-            * ease(1.18,1.94,min(legs[0].bend,legs[1].bend)) * amount
-        roundRear(up:up,front:front,amount:squat)
-        if squat > 0 {
-            let opening = squat * ease(0.36,1.15,simd_distance(left,right))
-            if opening > 0 {
-                for (i,lift) in thighKey { positions[i] += up*(lift*opening) }
-            }
-            for (i,lift,depth) in squatKey {
-                positions[i] += (up*lift + front*depth)*squat
-            }
-        }
+        let squat=ease(1.02,1.54,min(legs[0].lift,legs[1].lift))*amount
         applyGluteBounce(transforms[hips], amount: (1-seat)*(1-0.8*squat))
         tuckUnderTee(pelvis:transforms[hips],transforms:transforms,seat:seat,lift:hemLift)
         for i in positions.indices where i != weld[i] {positions[i]=positions[weld[i]]}
@@ -1056,7 +822,7 @@ final class DenimPose {
         }
         let points = clothIDs?.map { positions[$0] } ?? positions
         let shading = clothIDs?.map { normals[$0] } ?? normals
-        let mesh=SCNGeometry(sources:[source(points,.vertex),source(shading,.normal),pocketSource(squat:squat,amount:amount)],elements:geometry.elements)
+        let mesh=SCNGeometry(sources:[source(points,.vertex),source(shading,.normal),slidingSource(amount:amount)],elements:geometry.elements)
         mesh.materials=geometry.materials
         draw.geometry=mesh
     }

@@ -21,7 +21,7 @@ colors = {
 
 
 def jersey(folder):
-    image = bpy.data.images.load(str((folder/'cotton.png').resolve()))
+    image = bpy.data.images.load(str((folder/'cotton.jpg').resolve()))
     image.name = 'Cotton jersey'
     image.pack()
 
@@ -163,14 +163,50 @@ def panel(src, finishes, name, order=None):
     return obj
 
 
-def sew_jersey(obj):
+def ease_armholes(bm):
+    # The cloth around each armhole settles into the curve of the seam. Relax the first
+    # rings on both sides of it, holding the seam itself and everything further away.
+    ring = {v for f in bm.faces if f.material_index==3 for v in f.verts}
+    level = {v:0 for v in ring}
+    front = ring
+    for step in range(1,6):
+        front = {e.other_vert(v) for v in front for e in v.link_edges} - set(level)
+        front = {v for v in front if all(f.material_index in (0,3) for f in v.link_faces)}
+        level.update({v:step for v in front})
+    # Next to the seam the sleeve keeps its first narrow row, or the stitching drawn on that
+    # row widens with it. The sleeve charts lie below v = .69 in the atlas.
+    uv = bm.loops.layers.uv.active
+    sleeve = {v for v,k in level.items() if k==1 and 1-v.link_loops[0][uv].uv.y>.69}
+    # The shoulder is a ridge. Averaging would let it sag between the neck and the sleeve.
+    def ridge(z):
+        t = min(1,max(0,(z-.922)/.018))
+        return 1-.9*t*t*(3-2*t)
+    free = [(v,(0,.55,.5,.42,.30,.16)[k]*(ridge(v.co.z) if abs(v.co.x)<.0745 else 1)) for v,k in level.items() if k and v not in sleeve]
+    for _ in range(26):
+        moved = [(v,v.co.lerp(sum((e.other_vert(v).co for e in v.link_edges),Vector())/len(v.link_edges),w)) for v,w in free]
+        for v,co in moved:
+            v.co = co
+
+
+def sew_jersey(obj, cropped=False):
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     bmesh.ops.remove_doubles(bm,verts=list(bm.verts),dist=1e-6)
+    if cropped:
+        ease_armholes(bm)
+        # Hold the seam where it is sewn. Subdivision would pull it down under the arm and
+        # leave a ledge beside it that shows once the arm goes up.
+        crease = bm.edges.layers.float.new('crease_edge')
+        uv = bm.loops.layers.uv.active
+        for edge in bm.edges:
+            if len(edge.link_faces) == 2 and len({1-f.loops[0][uv].uv.y>.69 for f in edge.link_faces}) == 2:
+                # Full strength under the arm, none over the shoulder.
+                z = max(v.co.z for v in edge.verts)
+                edge[crease] = .9*min(1,max(0,(.918-z)/.016))
     # Ease only the cap and the underarm junction. Keep turned edges crisp.
     join = [v for v in bm.verts if .86<v.co.z<.948 and .052<abs(v.co.x)<.094
             and not any(f.material_index==3 for f in v.link_faces)]
-    for _ in range(2):
+    for _ in range(0 if cropped else 2):
         bmesh.ops.smooth_vert(bm,verts=join,factor=.38,use_axis_x=True,use_axis_y=True,use_axis_z=True)
     assert all(len(edge.link_faces) in (1,2) for edge in bm.edges)
     border = {e for e in bm.edges if e.is_boundary}
@@ -197,36 +233,78 @@ def sew_jersey(obj):
     sub.uv_smooth = 'PRESERVE_BOUNDARIES'
 
 
+# Folds of the short tee: a path of (angle in degrees, height in mm) from the hem up, 0 at the
+# front and positive to her left, then depth and half width in mm. One broad fold falls just
+# left of the centre and a faint one beside it. A long bias fold runs from under the chest to
+# each side seam. Two cross the back from the armholes to the middle of the hem.
+FOLDS = [([(4,789),(4,830),(7,884)],3.8,6.2), ([(-9,789),(-10,812)],1.2,5.0),
+         ([(38,789),(43,844),(51,912)],4.4,11.5), ([(-50,789),(-54,836),(-64,884)],2.4,4.8),
+         ([(-33,789),(-30,834)],1.6,6.0), ([(95,792),(83,820),(58,886)],5.6,8.5),
+         ([(-92,798),(-72,846),(-49,892)],7.0,9.5), ([(-101,862),(-84,872),(-66,884)],3.2,5.5),
+         ([(-177,794),(-160,850),(-140,918)],6.6,11.0), ([(-150,794),(-135,836),(-121,880)],5.0,8.5),
+         ([(147,794),(127,830),(107,872)],4.0,6.0), ([(173,789),(170,836)],1.6,8.0)]
+
+
+def drape(angle, y):
+    """Depth of the folds in mm at an angle around the body and a height. Works on arrays."""
+    total = np.zeros(np.broadcast(angle,y).shape)
+    for path, depth, width in FOLDS:
+        a, h = np.array(path,float).T
+        centre = np.interp(y,h,a)
+        d = ((angle-centre+180) % 360-180)*np.pi/180*72
+        t = np.clip((y-h[0])/(h[-1]-h[0]),0,1)
+        # Fullest a little above the hem, spent by the time it reaches the chest or the armhole.
+        amount = depth*np.maximum(np.cos(t*np.pi/2),0)**.9*(.74+.26*np.sin(np.pi*np.minimum(t*2.4,1)))
+        w = width*(.92+.45*t)
+        total += amount*(-np.exp(-(d/w)**2)+.40*np.exp(-((d-1.8*w)/(1.25*w))**2)+.40*np.exp(-((d+1.8*w)/(1.25*w))**2))
+    return total
+
+
+def sleeve_folds(degrees, f, raised, side):
+    """Depth in mm of the folds of a sleeve. 0 is the front, 90 outside, 180 the back and 270 against
+    the ribs. f runs from the armhole to the cuff, raised from a hanging to a lifted arm."""
+    def valley(path, depth, width):
+        a, k = np.array(path,float).T
+        d = ((degrees-np.interp(f,k,a)+180) % 360-180)*np.pi/180*29
+        def ease(lo, hi, x):
+            t = np.clip((x-lo)/(hi-lo),0,1)
+            return t*t*(3-2*t)
+        on = ease(k[0]-.05,k[0]+.24,f)*(ease(k[-1]+.25,k[-1],f) if k[-1]<1 else 1)
+        w = width*(.75+.5*f)
+        return depth*on*(-np.exp(-(d/w)**2)+.45*np.exp(-((d-1.8*w)/(1.2*w))**2)+.45*np.exp(-((d+1.8*w)/(1.2*w))**2))
+    # Hanging: a pull runs from the armpit over the front and the back, one crease drops from the cap.
+    hang = valley([(-40,.12),(-6,.56),(20,1)],2.3,8.0)+valley([(222,.12),(188,.56),(162,1)],2.2,8.0)
+    hang = hang+valley([(120,.16),(126,.6),(131,1)],2.4,7.5)+valley([(66,.36),(60,1)],1.0,7.0)+valley([(-62,.08),(-46,.42)],1.3,5.5)
+    # Raised: the cloth is drawn from the shoulder down to the underarm.
+    lift = valley([(72,.10),(30,.5),(-14,.92)],1.8,6.0)+valley([(110,.10),(150,.5),(194,.92)],1.8,6.0)+valley([(88,.12),(86,.55)],1.2,6.5)
+    return hang*(1-raised)+lift*raised
+
+
 def sculpt(obj):
-    # Sculpt in the normal direction using a shape key. Soft, natural cotton
-    # jersey drape folds matching the 4-view reference: gentle vertical waves
-    # falling into the boxy hem and subtle tension folds near the underarm.
+    # Folds of the body move straight out from its axis. The turned hem and the layer behind
+    # it share one offset, so the edge stays a clean line. Sleeves follow their own normal.
     obj.shape_key_add(name='Cut')
-    drape = obj.shape_key_add(name='Cotton drape')
-    drape.value = 1
+    key = obj.shape_key_add(name='Cotton drape')
+    key.value = 1
     obj.data.update()
     for v in obj.data.vertices:
         x,z,y = v.co*1000
         a = abs(x)
-        front = -z
         side = 1 if x>0 else -1
-        delta = 0
-        if a<84 and 790<=y<926:
-            # Gentle diagonal release fold from the underarm crease.
-            tension = exp(-((a-58)/20)**2)
-            distance = y-(862+.52*(a-50)+side*1.4)
-            delta += tension*(1.55*exp(-((distance-8)/7)**2)-1.75*exp(-(distance/6.5)**2))
-            delta += tension*.75*sin((distance+side)*.20)*exp(-((distance-1)/32)**2)
-            # Soft vertical drape folds falling naturally into the relaxed boxy hem.
-            vertical = a-(46+.18*(y-790)+side*3.2)
-            delta += (1.95*exp(-((vertical-7)/7.5)**2)-1.55*exp(-(vertical/6.2)**2))*exp(-((y-816)/42)**2)
-            # Subtle secondary hem wave across front and back.
-            delta += .75*sin(x*.19+side*.022*y+.4)*exp(-((y-808)/34)**2)
-            delta *= (.72 if front<0 else 1)*min(1,max(0,(y-790)/10))
-        if a>84 and 845<y<950:
-            # Soft natural drape on the relaxed short sleeve.
-            delta += .95*sin(a*.26+y*.15+side)*exp(-((a-106)/18)**2-((y-900)/28)**2)
-        drape.data[v.index].co += v.normal*(.001*delta)
+        if a<86 and y<926:
+            angle = np.arctan2(x,-z+2)
+            fade = 1-min(1,max(0,(y-862)/50))**2
+            delta = float(drape(np.degrees(angle),y))*fade
+            # Short pulls from the underarm towards the chest.
+            for lift, slope, depth in ((868,.42,.8),(857,.62,.6)):
+                d = y-(lift+slope*(a-62))
+                delta += depth*(-exp(-(d/4.6)**2)+.5*exp(-((d-8)/5.5)**2))*exp(-((a-64)/13)**2)*(1 if z<0 else .7)
+            key.data[v.index].co += Vector((np.sin(angle),-np.cos(angle),0))*(.001*delta)
+        elif a>84 and 835<y<950:
+            # The sleeve hangs from its cap in two soft pipes.
+            t = (a-64)*.83-(y-925)*.56
+            r = np.arctan2(-z-20,(a-64)*.56+(y-925)*.83)
+            key.data[v.index].co += v.normal*(.001*1.1*np.sin(3*r+side*.6)*exp(-((t-62)/24)**2))
 
 
 def export(obj, dest):
@@ -349,9 +427,9 @@ def refine_jeans(src):
 
 def finish(src,name):
     if name=='tee':
-        finishes = ['cotton','binding','thread','armhole']
+        finishes = ['cotton','binding','thread','armhole','fray']
         obj = panel(src,finishes,'01  Cropped tee')
-        sew_jersey(obj)
+        sew_jersey(obj,cropped=True)
         sculpt(obj)
         panel(src,['skin','midriff'],'02  Neck, arms and waist')
         extract(src,finishes)
