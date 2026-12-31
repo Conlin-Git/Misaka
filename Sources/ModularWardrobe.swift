@@ -135,7 +135,7 @@ struct ModularOutfit {
               bend.bodyCount == plan.count else { return nil }
         let pants = separated != nil
         let tee = clothes.contains { BuiltinClothing.isTee($0.item) }
-        let sneakers = clothes.contains { $0.item == BuiltinClothing.sneakers }
+        let sneakers = clothes.contains { BuiltinClothing.isSneaker($0.item) }
         let bare = clothes.contains { $0.item == BuiltinClothing.bareLegs }
         let socks = clothes.contains { $0.item == BuiltinClothing.socks } || (!pants && !bare)
         let source: GarmentFit
@@ -184,13 +184,17 @@ struct ModularOutfit {
         for layer in Layer.allCases {
             let triangles = streams[Int(layer.rawValue)]
             if triangles.isEmpty { continue }
-            let material = BuiltinClothing.schoolPanel(surface.material, layer:layer)
+            let material = BuiltinClothing.schoolPanel(surface.material, layer:layer,
+                barefoot:clothes.contains { $0.item == BuiltinClothing.feet })
             var parts = [GarmentMesh.Part(triangles:triangles,material:material)]
             if layer == .legwear, let sockStyle {
                 parts[0].material = BuiltinClothing.variation(material,sockStyle)
             }
             if layer == .bottom, let lining { parts.append(lining) }
             var piece = OutfitPiece(layer:layer,source:"school",mesh:source,parts:parts)
+            if layer == .legwear, clothes.contains(where: { $0.item == BuiltinClothing.courtShoes }) {
+                BuiltinClothing.gatherAnkles(&piece.fit.positions)
+            }
             if pants && layer == .body, let hem = school.boneNames.firstIndex(of:"ShirtHem"),
                let hips = school.boneNames.firstIndex(of:"mixamorig:Hips") {
                 for i in piece.fit.joints.indices {
@@ -226,12 +230,13 @@ struct ModularOutfit {
                 switch part.material.name {
                 case "midriff", "waistExtension", "skin", "bareLeg": owner = .body
                 case "waistband": owner = .bottom
-                case "instep": owner = socks ? .legwear : .body
+                case "instep", "ankle": owner = socks ? .legwear : .body
+                case "topline": owner = .shoes
                 default:
                     if BuiltinClothing.isTee(id) { owner = .top }
                     else if BuiltinClothing.isTrousers(id) { owner = .bottom }
-                    else if id == BuiltinClothing.socks { owner = .legwear }
-                    else if id == BuiltinClothing.maryJanes || id == BuiltinClothing.sneakers { owner = .shoes }
+                    else if id == BuiltinClothing.socks || id == BuiltinClothing.feet { owner = .legwear }
+                    else if id == BuiltinClothing.maryJanes || BuiltinClothing.isSneaker(id) { owner = .shoes }
                     else { return nil }
                 }
                 groups[owner,default:[]].append(part)
@@ -420,10 +425,18 @@ extension BuiltinClothing {
     // Skirts and trousers start from two different school atlases. Keep the
     // corresponding UV transform, and use triangle ownership to isolate wool
     // and knit from skin, hair and shoes, regardless of their painted colour.
-    static func schoolPanel(_ source: SCNMaterial, layer: OutfitPiece.Layer) -> SCNMaterial {
+    static func schoolPanel(_ source: SCNMaterial, layer: OutfitPiece.Layer, barefoot: Bool = false) -> SCNMaterial {
         let panel = source.copy() as! SCNMaterial
         panel.diffuse.maxAnisotropy = 16
         panel.shaderModifiers = layer == .bottom ? [.surface:woolFinish(waist:false)] : nil
+        if layer == .shoes && barefoot {
+            // The atlas paints a little of the white sock over the rim of the loafers.
+            panel.shaderModifiers = [.surface:"""
+                #pragma body
+                float knit = smoothstep(0.10,0.24,_surface.diffuse.b);
+                _surface.diffuse.rgb = mix(_surface.diffuse.rgb,float3(0.105,0.022,0.010),knit);
+                """]
+        }
         if layer == .body || layer == .shoes {
             panel.multiply.contents = nil
         } else if OutfitPainter.cgImage(panel.multiply.contents) == nil {
@@ -460,7 +473,7 @@ extension BuiltinClothing {
                 switch original.name {
                 case "sock", "sockRib": template = socks
                 case "cotton", "binding", "thread", "armhole", "ivory", "fleece",
-                     "denim", "loops", "patent", "piping", "sneakers": template = garment.item
+                     "denim", "loops", "patent", "piping", "sneakers", "court": template = garment.item
                 default: continue
                 }
                 if let variant = patterns[template] { materials[key] = variation(original,variant) }

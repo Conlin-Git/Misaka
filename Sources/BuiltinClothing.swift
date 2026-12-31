@@ -10,6 +10,35 @@ enum BuiltinClothing {
     static func isTrousers(_ id:String) -> Bool { id == jeans || id == joggers }
     static let maryJanes = "otoha-patent-mary-janes"
     static let sneakers = "otoha-white-sneakers"
+    static let courtShoes = "otoha-white-court-shoes"
+    /// Laced shoes with their own collar, which replace the loafer and its sock rim.
+    static func isSneaker(_ id:String) -> Bool { id == sneakers || id == courtShoes }
+    /// The slouched school sock is wider than the opening of a low shoe. Tuck it in just below
+    /// the edge, which is lowest at the sides, and let the folds hang over it.
+    static func gatherAnkles(_ positions: inout [SIMD3<Float>]) {
+        for i in positions.indices where positions[i].y < 0.130 {
+            let p = positions[i]
+            let axis = SIMD2<Float>(p.x < 0 ? -0.061 : 0.061,-0.029)
+            let offset = SIMD2(p.x,p.z)-axis, radius = simd_length(offset)
+            guard radius > 0.001 else { continue }
+            let ahead = offset.y/radius
+            let front = ahead > 0 ? ahead*ahead : 0, back = ahead < 0 ? ahead*ahead : 0
+            let edge = 0.055+0.027*front+0.019*back
+            let limit = 0.0203+0.0075*front+0.0050*back+0.036*simd_smoothstep(edge,edge+0.040,p.y)
+            let inside = axis+offset/pow(1+pow(radius/limit,6),1/6)
+            positions[i].x = inside.x; positions[i].z = inside.y
+        }
+    }
+    /// The feet belong to the legs, not to a garment the wearer can pick.
+    static let feet = "otoha-feet"
+    /// Every low shoe can ship a foot fitted to its opening, as NAME-foot.mesh next to NAME.mesh
+    /// (see Tools/bake_feet.py). An empty slot shows the school loafers. An imported shoe has none
+    /// and keeps the plain ankle, which its own shape has to cover.
+    private static func foot(for shoe: WardrobeItem?, on body: GarmentBody) -> GarmentFit? {
+        if let shoe, !shoe.isBuiltin { return nil }
+        let name = shoe?.spec.mesh.map { ($0 as NSString).deletingPathExtension } ?? "loafers"
+        return readPattern(folder.appendingPathComponent(name+"-foot.mesh"),on:body,trousers:false)
+    }
     static let socks = "otoha-white-socks"
     static let bareLegs = "otoha-bare-legs"
     static let folder = Bundle.main.resourceURL!.appendingPathComponent("Clothing")
@@ -27,7 +56,8 @@ enum BuiltinClothing {
         WardrobeItem(id:joggers,folder:folder,spec:.init(name:"浅蓝抽绳束脚卫裤",slot:.bottom,mesh:"joggers.mesh"))
     ]
     static let sneakerItem = WardrobeItem(id:sneakers,folder:folder,spec:.init(name:"白色系带运动鞋",slot:.shoes,mesh:"sneakers.mesh"))
-    static let items = denimSet + legwearSet + loungeSet + [sneakerItem]
+    static let courtShoeItem = WardrobeItem(id:courtShoes,folder:folder,spec:.init(name:"白色低帮板鞋",slot:.shoes,mesh:"court-shoes.mesh"))
+    static let items = denimSet + legwearSet + loungeSet + [sneakerItem,courtShoeItem]
 
     // The source has separate UV islands along the arm. A pair of
     // coincident points must still rotate as one at the elbow and wrist.
@@ -311,6 +341,7 @@ enum BuiltinClothing {
     private static let ivoryRelief = relief("ivory")
     private static let fleeceRelief = relief("fleece")
     private static let denimRelief = relief("denim")
+    private static let courtRelief = relief("court-shoes")
 
     private static func material(_ finish: String) -> SCNMaterial {
         let m = SCNMaterial()
@@ -333,6 +364,14 @@ enum BuiltinClothing {
             cloth("sneakers.jpg",nil)
             m.specular.contents = color(29,29,30)
             m.shininess = 0.12
+        case "court":
+            cloth("court-shoes.jpg",courtRelief)
+            m.specular.contents = color(38,38,40)
+            m.shininess = 0.16
+        case "laceTag":
+            cloth("court-shoes.jpg",courtRelief)
+            m.specular.contents = color(190,186,182)
+            m.shininess = 0.42
         case "ivory", "fleece":
             cloth(finish + ".png",finish == "ivory" ? ivoryRelief : fleeceRelief)
             m.specular.contents = color(27,25,24)
@@ -468,6 +507,26 @@ enum BuiltinClothing {
                 _surface.diffuse.rgb *= 1.0 + aa * (0.036 + 0.028 * cuff) * rib;
                 _surface.diffuse.rgb += float3(0.02, 0.02, 0.02) * fuzz;
                 """]
+        case "topline":
+            m.diffuse.contents = color(82,34,21)
+            m.specular.contents = color(38,30,27)
+            m.shininess = 0.14
+        case "ankle":
+            // Same skin as the leg it is grafted on. The bones flush slightly, and the
+            // hollows beside the tendon stay in soft shade.
+            m.diffuse.contents = color(238,194,170)
+            m.specular.contents = NSColor(calibratedWhite:0.055,alpha:1)
+            m.shaderModifiers = [.surface:"""
+                #pragma body
+                float2 at = _surface.diffuseTexcoord;
+                float2 outer = (at - float2(0.286,0.388)) / float2(0.062,0.080);
+                float2 inner = (at - float2(0.778,0.440)) / float2(0.068,0.085);
+                float bone = exp(-dot(outer,outer)) + exp(-dot(inner,inner));
+                float2 left = (at - float2(0.386,0.48)) / float2(0.045,0.20);
+                float2 right = (at - float2(0.614,0.48)) / float2(0.045,0.20);
+                float hollow = exp(-dot(left,left)) + exp(-dot(right,right));
+                _surface.diffuse.rgb *= 1.0 - bone*float3(0.004,0.050,0.052) - hollow*float3(0.035,0.066,0.070);
+                """]
         case "bareLeg":
             m.diffuse.contents = color(238,194,170)
             m.specular.contents = NSColor(calibratedWhite:0.055,alpha:1)
@@ -535,13 +594,17 @@ enum BuiltinClothing {
 
     /// Adapt exposed panels across all mix-and-match combinations, keeping cached
     /// fits intact. A tucked vest exposes the original waistband and fastenings.
-    static func layer(_ garments: [GarmentLibrary.Dressed], on body: GarmentBody, uniformTop: Bool) -> [GarmentLibrary.Dressed] {
+    static func layer(_ garments: [GarmentLibrary.Dressed], on body: GarmentBody, uniformTop: Bool,
+                      shoe: WardrobeItem?) -> [GarmentLibrary.Dressed] {
         let pants = garments.contains { isTrousers($0.item) }
         let longTee = garments.contains { $0.item == loungeTee }
         let hasSocks = garments.contains { $0.item == socks }
         let hasBareLegs = garments.contains { $0.item == bareLegs }
         let wearingSocks = hasSocks || (!pants && !hasBareLegs)
-        return garments.map { garment in
+        // The slouched school socks go down into the shoe by themselves.
+        let foot = pants || hasBareLegs ? foot(for:shoe,on:body) : nil
+        let ankles = foot != nil
+        var layers = garments.map { garment -> GarmentLibrary.Dressed in
             if !pants && isTee(garment.item) {
                 var fit = garment.fit
                 if longTee, let cloth = fit.parts.first(where: { $0.material.name == "ivory" }),
@@ -599,7 +662,7 @@ enum BuiltinClothing {
             }
             if isTrousers(garment.item) {
                 var fit = garment.fit
-                if hasSocks {
+                if hasSocks || ankles {
                     // Socks replace the bare ankles inside cropped jeans, preventing Z-fighting.
                     fit.parts.removeAll { $0.material.name == "skin" }
                 }
@@ -623,10 +686,27 @@ enum BuiltinClothing {
                 fit.parts.removeAll()
                 return .init(item:bareLegs,fit:fit,materials:garment.materials)
             }
-            if garment.item == socks && !pants {
+            if garment.item == bareLegs && ankles {
+                var fit = garment.fit
+                for i in fit.parts.indices {
+                    let all = fit.parts[i].triangles
+                    fit.parts[i].triangles = stride(from:0,to:all.count,by:3).flatMap { t -> ArraySlice<UInt32> in
+                        let face = all[t..<t+3]
+                        return face.contains { fit.positions[Int($0)].y < 0.1541 } ? [] : face
+                    }
+                }
+                return .init(item:bareLegs,fit:fit,materials:garment.materials)
+            }
+            if garment.item == socks && (!pants || ankles) {
                 var fit = garment.fit
                 fit.parts.removeAll()
                 return .init(item:socks,fit:fit,materials:garment.materials)
+            }
+            if garment.item == maryJanes, ankles {
+                // The fitted foot runs from the shin to the instep in one piece.
+                var fit = garment.fit
+                fit.parts.removeAll { $0.material.name == "instep" }
+                return .init(item:maryJanes,fit:fit,materials:garment.materials)
             }
             if garment.item == maryJanes, wearingSocks,
                let instep = garment.fit.parts.first(where: { $0.material.name == "instep" }) {
@@ -636,6 +716,19 @@ enum BuiltinClothing {
             }
             return garment
         }
+        if var form = foot, !form.parts.isEmpty {
+            if pants {
+                // Stop just inside the cuff, where crossing legs press the cloth together.
+                let all = form.parts[0].triangles
+                form.parts[0].triangles = stride(from:0,to:all.count,by:3).flatMap { t -> ArraySlice<UInt32> in
+                    let face = all[t..<t+3]
+                    return face.contains { form.positions[Int($0)].y > 0.132 } ? [] : face
+                }
+            }
+            if wearingSocks { form.parts[0].material = material("sockRib") }
+            layers.append(.init(item:feet,fit:form,materials:[:]))
+        }
+        return layers
     }
 
     static func fit(_ item: WardrobeItem, on body: GarmentBody) -> GarmentFit? {

@@ -441,9 +441,10 @@ final class PetView: NSView {
             let uniformTop = !garments.contains { item in
                 item.spec.slot == .top && fitted.contains { $0.item == item.id }
             }
-            let layered = BuiltinClothing.layer(fitted,on:body,uniformTop:uniformTop)
+            let layered = BuiltinClothing.layer(fitted,on:body,uniformTop:uniformTop,
+                shoe:garments.first { $0.spec.slot == .shoes })
             let dressed = BuiltinClothing.style(originals.map { layered.map($0.dressed) } ?? layered,with:patterns)
-            let status = Dictionary(dressed.map { (patterns[$0.item]?.id ?? $0.item,$0.fit.status) },
+            let status = Dictionary(dressed.filter { $0.item != BuiltinClothing.feet }.map { (patterns[$0.item]?.id ?? $0.item,$0.fit.status) },
                                     uniquingKeysWith:{a,_ in a})
             var hidden=[Int:IndexSet]()
             for garment in dressed { for (part,set) in garment.fit.hidden {hidden[part,default:[]].formUnion(set)} }
