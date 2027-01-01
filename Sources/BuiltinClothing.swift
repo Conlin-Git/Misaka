@@ -399,7 +399,15 @@ enum BuiltinClothing {
             float seamShade = (1.0-smoothstep(599.0,620.0,h0))*smoothstep(557.0,593.0,h0)
                             * (1.0-smoothstep(0.0,18.0,x));
             float light = 1.0 + rear*backShade + front*frontShade - contact;
-            _surface.diffuse.rgb *= mix(1.0,light*(1.0-0.39*seamShade),stand*envelope);
+            // Follow the wash in the atlas. Taper the light along the leg and
+            // around the side seams, keeping some reflected light at the inseam.
+            float innerLeg = 1.0-smoothstep(0.0,54.0,x);
+            float top = 590.0 + 5.0*innerLeg + 8.0*max(0.0,-sn);
+            float thigh = smoothstep(432.0,490.0+30.0*sn*sn,h0)
+                        * (1.0-smoothstep(530.0+16.0*innerLeg,top,h0))
+                        * smoothstep(0.0,mix(0.88,0.24,innerLeg),-cs);
+            float shaded = mix(1.0,light*(1.0-0.39*seamShade),stand*envelope);
+            _surface.diffuse.rgb *= mix(shaded,1.36+0.36*innerLeg,stand*thigh);
         }
         """
 
